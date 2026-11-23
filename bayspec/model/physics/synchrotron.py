@@ -2,8 +2,10 @@
 
 Implements exact analytic-split conservative electron cooling in a decaying
 magnetic field (Uhm & Zhang 2014, Nature Physics, 10, 351; Zhang et al. 2016,
-ApJ, 816, 72) and comoving synchrotron emissivity using the full single-electron
-kernel :math:`F(x) = x \\int_x^\\infty K_{5/3}(t)\\,\\mathrm{d}t`.
+ApJ, 816, 72), comoving synchrotron emissivity using the full single-electron
+kernel :math:`F(x) = x \\int_x^\\infty K_{5/3}(t)\\,\\mathrm{d}t`, and
+spherical-shell equal-arrival-time-surface (EATS) integration (Yang et al.
+2023, ApJL, 947, L11; Yan et al. 2024, ApJ, 962, 85).
 
 This module intentionally avoids importing ``bayspec.model``, ``bayspec.data``,
 or ``astropy`` so the numerical physics core stays decoupled from wrapper and
@@ -845,6 +847,679 @@ def calc_uzsync_flux_density(
         adiabatic=adiabatic,
         n_gamma=n_gamma,
         n_quad=n_quad,
+        n_energy=n_energy,
+    )
+    F_nu_cgs = phtspec * H_PLANCK * np.asarray(E, dtype=np.float64)
+    if np.ndim(phtspec) == 0:
+        F_nu_cgs = float(F_nu_cgs)
+
+    if unit == 'mJy':
+        return F_nu_cgs * ERG_S_CM2_HZ_TO_MJY
+
+    return F_nu_cgs
+
+
+def _powerlaw_gamma_integral(gamma_m, gamma_max, p):
+    r"""Return :math:`\int_{\gamma_m}^{\gamma_{\max}} \gamma^{-p}\,\mathrm{d}\gamma` smoothly."""
+
+    om = 1.0 - float(p)
+    lg = float(np.log(gamma_max / gamma_m))
+    if abs(om) > 1.0e-6:
+        val = (float(gamma_m) ** om) * lg * float(np.expm1(om * lg) / (om * lg))
+    else:
+        val = (float(gamma_m) ** om) * lg * (1.0 + om * lg * (0.5 + om * lg / 6.0))
+
+    return val
+
+
+def convert_injection_norm(value, from_mode, to_mode, gamma_m, gamma_max, Gamma, p):
+    r"""Convert electron injection normalization among ``'rate'``, ``'Q0_s'``, and ``'Q0_cm'``.
+
+    Modes:
+        - ``'rate'``: total comoving injection rate :math:`R_{\rm inj,0}` in :math:`\mathrm{s}^{-1}`.
+        - ``'Q0_s'``: coefficient :math:`Q_0` in :math:`Q(\gamma'_e, t') = Q_0 (t'/t'_0)^q \gamma_e^{\prime -p}` (:math:`\mathrm{s}^{-1}`).
+        - ``'Q0_cm'``: coefficient :math:`Q_0` in :math:`Q'(\gamma'_e, R) = Q_0 (R/R_0)^q \gamma_e^{\prime -p}` (:math:`\mathrm{cm}^{-1}`, Yan et al. 2024).
+    """
+
+    valid_modes = ('rate', 'Q0_s', 'Q0_cm')
+    if from_mode not in valid_modes or to_mode not in valid_modes:
+        raise ValueError(f'norm_mode must be one of {valid_modes}.')
+
+    if from_mode == to_mode:
+        return float(value)
+
+    Gamma_f = float(Gamma)
+    beta = float(np.sqrt(1.0 - 1.0 / (Gamma_f * Gamma_f)))
+    pl_int = _powerlaw_gamma_integral(gamma_m, gamma_max, p)
+    vel_fac = beta * C_LIGHT * Gamma_f
+
+    if from_mode == 'rate':
+        rate = float(value)
+    elif from_mode == 'Q0_s':
+        rate = float(value) * pl_int
+    else:
+        rate = float(value) * pl_int * vel_fac
+
+    if to_mode == 'rate':
+        return rate
+
+    if to_mode == 'Q0_s':
+        return rate / pl_int
+
+    return rate / (pl_int * vel_fac)
+
+
+@nb.njit(cache=True)
+def _build_eatssync_radius_grid(R_0, R_top, dR_min_ep, R_inj_stop, n_radius):
+    """Build a radial grid log-spaced in ``dR = R - R_0``, with an exact node at ``R_inj_stop``."""
+
+    dR_top = R_top - R_0
+    dR_lo = 1.0e-3 * dR_min_ep
+    dR_cap = 1.0e-5 * dR_top
+    if dR_cap < dR_lo:
+        dR_lo = dR_cap
+    if dR_lo <= 0.0:
+        dR_lo = 1.0e-6 * dR_top
+
+    log_lo = np.log(dR_lo)
+    log_hi = np.log(dR_top)
+
+    R_grid = np.empty(n_radius, dtype=np.float64)
+    log_dR_grid = np.empty(n_radius, dtype=np.float64)
+    R_grid[0] = R_0
+    log_dR_grid[0] = -1.0e300
+
+    dR_inj = R_inj_stop - R_0
+    n_pos = n_radius - 1
+    if dR_inj > dR_lo * (1.0 + 1.0e-12) and dR_inj < dR_top * (1.0 - 1.0e-12):
+        log_inj = np.log(dR_inj)
+        frac = (log_inj - log_lo) / (log_hi - log_lo)
+        n1 = int(frac * (n_pos - 1) + 0.5)
+        if n1 < 6:
+            n1 = 6
+        if n1 > n_pos - 7:
+            n1 = n_pos - 7
+        n2 = (n_pos - 1) - n1
+
+        for i in range(n1 + 1):
+            ld = log_lo + (i / n1) * (log_inj - log_lo)
+            log_dR_grid[1 + i] = ld
+            R_grid[1 + i] = R_0 + np.exp(ld)
+        log_dR_grid[1 + n1] = log_inj
+        R_grid[1 + n1] = R_inj_stop
+
+        for i in range(1, n2 + 1):
+            ld = log_inj + (i / n2) * (log_hi - log_inj)
+            log_dR_grid[1 + n1 + i] = ld
+            R_grid[1 + n1 + i] = R_0 + np.exp(ld)
+        log_dR_grid[n_radius - 1] = log_hi
+        R_grid[n_radius - 1] = R_top
+    else:
+        for i in range(n_pos):
+            ld = log_lo + (i / (n_pos - 1)) * (log_hi - log_lo)
+            log_dR_grid[1 + i] = ld
+            R_grid[1 + i] = R_0 + np.exp(ld)
+        log_dR_grid[n_radius - 1] = log_hi
+        R_grid[n_radius - 1] = R_top
+
+    return R_grid, log_dR_grid
+
+
+@nb.njit(cache=True)
+def _eval_eatssync_epochs_nb(
+    E_kev,
+    unique_t,
+    t_idx,
+    B0,
+    alpha_B,
+    gamma_m,
+    gamma_max,
+    Gamma,
+    p,
+    q,
+    t_inj,
+    R_0,
+    R_inj0,
+    redshift,
+    DL,
+    theta_j,
+    adiabatic,
+    n_gamma,
+    n_radius,
+    n_energy,
+    gl_u,
+    gl_wt,
+    eats_u,
+    eats_wt,
+    log_x_min,
+    inv_dlog_x,
+    log_exp_F_tab,
+):
+    """Evaluate spherical-shell EATS synchrotron photon spectrum across unique observer epochs."""
+
+    n_pts = E_kev.shape[0]
+    n_ep = unique_t.shape[0]
+    out = np.empty(n_pts, dtype=np.float64)
+
+    beta = np.sqrt(1.0 - 1.0 / (Gamma * Gamma))
+    dr_per_s = beta * (1.0 + beta) * Gamma * Gamma * C_LIGHT / (1.0 + redshift)
+
+    R_max_ep = np.empty(n_ep, dtype=np.float64)
+    R_min_ep = np.empty(n_ep, dtype=np.float64)
+    R_top = R_0
+    dR_min_ep = 1.0e300
+
+    has_theta = theta_j > 0.0
+    if has_theta:
+        sin_half = np.sin(0.5 * theta_j)
+        theta_denom = 1.0 + 2.0 * beta * Gamma * Gamma * (1.0 + beta) * sin_half * sin_half
+    else:
+        theta_denom = 1.0
+
+    for k in range(n_ep):
+        if unique_t[k] <= 0.0:
+            for i in range(n_pts):
+                out[i] = np.nan
+            return out
+
+        dRk = dr_per_s * unique_t[k]
+        Rm = R_0 + dRk
+        R_max_ep[k] = Rm
+        if Rm > R_top:
+            R_top = Rm
+        if dRk < dR_min_ep:
+            dR_min_ep = dRk
+
+        if has_theta:
+            r_th = Rm / theta_denom
+            R_min_ep[k] = r_th if r_th > R_0 else R_0
+        else:
+            R_min_ep[k] = R_0
+
+    R_inj_stop = R_0 + dr_per_s * t_inj
+
+    # Global energy bounds across all requested points
+    E_min_all = 1.0e300
+    E_max_all = 0.0
+    for i in range(n_pts):
+        Ei = E_kev[i]
+        if Ei < E_min_all:
+            E_min_all = Ei
+        if Ei > E_max_all:
+            E_max_all = Ei
+
+    # Required comoving frequency span: nu' = (1+z)/(Gamma*(1+beta)) * (R_max / R) * nu_obs
+    nu_base = KEV_TO_HZ * (1.0 + redshift) / (Gamma * (1.0 + beta))
+    max_ratio = 1.0
+    for k in range(n_ep):
+        rat = R_max_ep[k] / R_min_ep[k]
+        if rat > max_ratio:
+            max_ratio = rat
+
+    nu_p_min = nu_base * E_min_all * 0.99
+    nu_p_max = nu_base * E_max_all * max_ratio * 1.01
+    n_nu = n_energy if n_energy > 120 else 120
+    log_nu_min = np.log(nu_p_min)
+    log_nu_max = np.log(nu_p_max)
+    inv_dlog_nu = (n_nu - 1) / (log_nu_max - log_nu_min)
+    nu_grid = np.empty(n_nu, dtype=np.float64)
+    for m in range(n_nu):
+        nu_grid[m] = np.exp(log_nu_min + m / inv_dlog_nu)
+
+    # 1. Solve electron cooling ONCE on the shared radial grid
+    R_grid, log_dR_grid = _build_eatssync_radius_grid(R_0, R_top, dR_min_ep, R_inj_stop, n_radius)
+    gamma_grid, dgamma, Ne_grid = _solve_electron_distribution_nb(
+        R_grid,
+        B0,
+        alpha_B,
+        gamma_m,
+        gamma_max,
+        Gamma,
+        p,
+        q,
+        R_inj0,
+        R_0,
+        R_0,
+        R_inj_stop,
+        adiabatic,
+        1.0,
+        n_gamma,
+        gl_u,
+        gl_wt,
+    )
+
+    # 2. Precompute comoving synchrotron power P'(nu', R_i) ONCE on 2D (R, nu') grid
+    P_tab = np.zeros((n_radius, n_nu), dtype=np.float64)
+    for i in range(1, n_radius):
+        Bi = B0 * ((R_grid[i] / R_0) ** (-alpha_B))
+        P_tab[i] = compute_comoving_power(
+            nu_grid, Bi, gamma_grid, dgamma, Ne_grid[i], log_x_min, inv_dlog_x, log_exp_F_tab
+        )
+
+    # 3. Integrate EATS over [R_min, R_max] for each unique observer epoch
+    eats_pref_base = (
+        (1.0 + redshift) * Gamma * (1.0 + beta) * (1.0 + beta) / (8.0 * np.pi * beta * DL * DL)
+    )
+    n_e_gl = eats_u.shape[0]
+    n_nu_last = n_nu - 1
+    dR_first = R_grid[1] - R_0
+
+    for k in range(n_ep):
+        cnt = 0
+        E_lo = 1.0e300
+        E_hi = 0.0
+        for i in range(n_pts):
+            if t_idx[i] == k:
+                Ei = E_kev[i]
+                cnt += 1
+                if Ei < E_lo:
+                    E_lo = Ei
+                if Ei > E_hi:
+                    E_hi = Ei
+        if cnt == 0:
+            continue
+
+        R_lo_k = R_min_ep[k]
+        R_hi_k = R_max_ep[k]
+        pref_k = eats_pref_base / (R_hi_k * R_hi_k)
+
+        use_split = (R_inj_stop > R_lo_k * (1.0 + 1.0e-12)) and (
+            R_inj_stop < R_hi_k * (1.0 - 1.0e-12)
+        )
+
+        direct = cnt <= n_energy or E_hi <= E_lo * (1.0 + 1.0e-12)
+        if direct:
+            n_ek = cnt
+            E_eval = np.empty(n_ek, dtype=np.float64)
+            pos = 0
+            for i in range(n_pts):
+                if t_idx[i] == k:
+                    E_eval[pos] = E_kev[i]
+                    pos += 1
+        else:
+            n_ek = n_energy
+            log_E_lo = np.log(E_lo)
+            log_E_hi = np.log(E_hi)
+            inv_dlogE = (n_ek - 1) / (log_E_hi - log_E_lo)
+            E_eval = np.empty(n_ek, dtype=np.float64)
+            for m in range(n_ek):
+                E_eval[m] = np.exp(log_E_lo + m / inv_dlogE)
+
+        # Gauss-Legendre nodes in ln(R) (split at R_inj_stop when inside the EATS range)
+        if use_split:
+            n_tot_q = 2 * n_e_gl
+            R_q = np.empty(n_tot_q, dtype=np.float64)
+            W_q = np.empty(n_tot_q, dtype=np.float64)
+            l0 = np.log(R_lo_k)
+            lm = np.log(R_inj_stop)
+            l1 = np.log(R_hi_k)
+            dl1 = lm - l0
+            dl2 = l1 - lm
+            for qi in range(n_e_gl):
+                rq1 = np.exp(l0 + dl1 * eats_u[qi])
+                R_q[qi] = rq1
+                W_q[qi] = dl1 * eats_wt[qi] * rq1 * rq1
+                rq2 = np.exp(lm + dl2 * eats_u[qi])
+                R_q[n_e_gl + qi] = rq2
+                W_q[n_e_gl + qi] = dl2 * eats_wt[qi] * rq2 * rq2
+        else:
+            n_tot_q = n_e_gl
+            R_q = np.empty(n_tot_q, dtype=np.float64)
+            W_q = np.empty(n_tot_q, dtype=np.float64)
+            l0 = np.log(R_lo_k)
+            l1 = np.log(R_hi_k)
+            dl = l1 - l0
+            for qi in range(n_e_gl):
+                rq = np.exp(l0 + dl * eats_u[qi])
+                R_q[qi] = rq
+                W_q[qi] = dl * eats_wt[qi] * rq * rq
+
+        # Precompute radial interpolation brackets along R_grid
+        r_idx_q = np.empty(n_tot_q, dtype=np.int64)
+        r_frac_q = np.empty(n_tot_q, dtype=np.float64)
+        nu_fac_q = np.empty(n_tot_q, dtype=np.float64)
+        cur = 1
+        for qi in range(n_tot_q):
+            rq = R_q[qi]
+            dRq = rq - R_0
+            if dRq <= dR_first:
+                r_idx_q[qi] = 0
+                r_frac_q[qi] = (dRq / dR_first) if dRq > 0.0 else 0.0
+            else:
+                ldq = np.log(dRq)
+                while cur < n_radius - 2 and log_dR_grid[cur + 1] < ldq:
+                    cur += 1
+                r_idx_q[qi] = cur
+                denom = log_dR_grid[cur + 1] - log_dR_grid[cur]
+                f = (ldq - log_dR_grid[cur]) / denom if denom > 0.0 else 0.0
+                if f < 0.0:
+                    f = 0.0
+                elif f > 1.0:
+                    f = 1.0
+                r_frac_q[qi] = f
+            nu_fac_q[qi] = nu_base * (R_hi_k / rq)
+
+        N_eval = np.empty(n_ek, dtype=np.float64)
+        for m in range(n_ek):
+            Em = E_eval[m]
+            acc = 0.0
+            for qi in range(n_tot_q):
+                nu_p = Em * nu_fac_q[qi]
+                pos_nu = (np.log(nu_p) - log_nu_min) * inv_dlog_nu
+                if pos_nu <= 0.0:
+                    j_nu = 0
+                    f_nu = 0.0
+                elif pos_nu >= n_nu_last:
+                    j_nu = n_nu_last - 1
+                    f_nu = 1.0
+                else:
+                    j_nu = int(pos_nu)
+                    f_nu = pos_nu - j_nu
+
+                ri = r_idx_q[qi]
+                fr = r_frac_q[qi]
+
+                p10 = P_tab[ri + 1, j_nu]
+                p11 = P_tab[ri + 1, j_nu + 1]
+                if p10 > 0.0 and p11 > 0.0:
+                    p1 = np.exp(np.log(p10) + f_nu * (np.log(p11) - np.log(p10)))
+                else:
+                    p1 = p10 + f_nu * (p11 - p10)
+
+                if ri == 0:
+                    p_val = fr * p1
+                else:
+                    p00 = P_tab[ri, j_nu]
+                    p01 = P_tab[ri, j_nu + 1]
+                    if p00 > 0.0 and p01 > 0.0:
+                        p0 = np.exp(np.log(p00) + f_nu * (np.log(p01) - np.log(p00)))
+                    else:
+                        p0 = p00 + f_nu * (p01 - p00)
+
+                    if p0 > 0.0 and p1 > 0.0:
+                        p_val = np.exp(np.log(p0) + fr * (np.log(p1) - np.log(p0)))
+                    else:
+                        p_val = p0 + fr * (p1 - p0)
+
+                acc += W_q[qi] * p_val
+
+            F_nu = pref_k * acc
+            N_eval[m] = F_nu / (H_PLANCK * Em)
+
+        if direct:
+            pos = 0
+            for i in range(n_pts):
+                if t_idx[i] == k:
+                    out[i] = N_eval[pos]
+                    pos += 1
+        else:
+            n_last = n_ek - 1
+            for i in range(n_pts):
+                if t_idx[i] == k:
+                    pos_f = (np.log(E_kev[i]) - log_E_lo) * inv_dlogE
+                    if pos_f <= 0.0:
+                        out[i] = N_eval[0]
+                    elif pos_f >= n_last:
+                        out[i] = N_eval[n_last]
+                    else:
+                        idx = int(pos_f)
+                        frac = pos_f - idx
+                        n0 = N_eval[idx]
+                        n1 = N_eval[idx + 1]
+                        if n0 > 0.0 and n1 > 0.0:
+                            out[i] = np.exp(np.log(n0) + frac * (np.log(n1) - np.log(n0)))
+                        else:
+                            out[i] = n0 + frac * (n1 - n0)
+
+    return out
+
+
+def calc_eatssync_electrons(
+    coord,
+    B0,
+    alpha_B,
+    gamma_m,
+    Gamma,
+    p,
+    q,
+    t_inj,
+    R_0,
+    norm_val,
+    redshift=1.0,
+    norm_mode='rate',
+    gamma_max=1.0e8,
+    adiabatic=True,
+    gamma_min=1.0,
+    n_gamma=200,
+    n_quad=16,
+    coord_type='t_src',
+):
+    r"""Compute comoving electron spectra :math:`\mathrm{d}N'_e/\mathrm{d}\gamma'_e` for ``eatssync``.
+
+    Args:
+        coord: Scalar or array of epochs/radii interpreted by ``coord_type``:
+            ``'t_src'`` (source-frame elapsed time since ``R_0`` in s, as in Yan et al. 2024 Fig. 2d),
+            ``'t_obs'`` (observer-frame elapsed time since injection onset in s),
+            or ``'R'`` (shell radius in cm, strictly ``> R_0``).
+    """
+
+    if coord_type not in ('t_src', 't_obs', 'R'):
+        raise ValueError("coord_type must be 't_src', 't_obs', or 'R'.")
+
+    c_arr = np.asarray(coord, dtype=np.float64)
+    scalar = c_arr.ndim == 0
+    if scalar:
+        c_arr = c_arr[np.newaxis]
+
+    Gamma_f = float(Gamma)
+    beta = float(np.sqrt(1.0 - 1.0 / (Gamma_f * Gamma_f)))
+    R_0_f = float(R_0)
+
+    if coord_type == 't_src':
+        if np.any(c_arr <= 0.0):
+            raise ValueError('t_src must be strictly positive.')
+        R_targets = R_0_f + beta * C_LIGHT * c_arr
+    elif coord_type == 't_obs':
+        if np.any(c_arr <= 0.0):
+            raise ValueError('t_obs must be strictly positive.')
+        dr_per_s = beta * (1.0 + beta) * Gamma_f * Gamma_f * C_LIGHT / (1.0 + float(redshift))
+        R_targets = R_0_f + dr_per_s * c_arr
+    else:
+        if np.any(c_arr <= R_0_f):
+            raise ValueError('R must be strictly greater than R_0.')
+        R_targets = c_arr.copy()
+
+    dr_per_s = beta * (1.0 + beta) * Gamma_f * Gamma_f * C_LIGHT / (1.0 + float(redshift))
+    R_inj_stop = R_0_f + dr_per_s * float(t_inj) if float(t_inj) > 0.0 else R_0_f
+    R_inj0 = convert_injection_norm(
+        norm_val, norm_mode, 'rate', gamma_m, gamma_max, Gamma_f, float(p)
+    )
+
+    gamma_grid, _, Ne_grid = solve_electron_distribution(
+        R_targets,
+        float(B0),
+        float(alpha_B),
+        float(gamma_m),
+        float(gamma_max),
+        Gamma_f,
+        float(p),
+        float(q),
+        R_inj0,
+        R_0_f,
+        R_0_f,
+        R_inj_stop=R_inj_stop,
+        adiabatic=bool(adiabatic),
+        gamma_min=float(gamma_min),
+        n_gamma=int(n_gamma),
+        n_quad=int(n_quad),
+    )
+    B_targets = float(B0) * (R_targets / R_0_f) ** (-float(alpha_B))
+    t_src_out = (R_targets - R_0_f) / (beta * C_LIGHT)
+
+    if scalar:
+        return (
+            gamma_grid,
+            Ne_grid[0],
+            float(R_targets[0]),
+            float(B_targets[0]),
+            float(t_src_out[0]),
+        )
+
+    return gamma_grid, Ne_grid, R_targets, B_targets, t_src_out
+
+
+def calc_eatssync_phtspec(
+    E,
+    t_obs,
+    B0,
+    alpha_B,
+    gamma_m,
+    Gamma,
+    p,
+    q,
+    t_inj,
+    R_0,
+    norm_val,
+    redshift,
+    DL,
+    norm_mode='rate',
+    gamma_max=1.0e8,
+    theta_j=None,
+    adiabatic=True,
+    n_gamma=180,
+    n_quad=12,
+    n_radius=120,
+    n_eats=48,
+    n_energy=120,
+):
+    r"""Compute the Yang+23 / Yan+24 EATS synchrotron photon spectrum :math:`N(E, t_{\rm obs})`.
+
+    Returns photon flux density in :math:`\mathrm{ph\,cm^{-2}\,s^{-1}\,keV^{-1}}`.
+    """
+
+    E_arr = np.asarray(E, dtype=np.float64)
+    t_arr = np.asarray(t_obs, dtype=np.float64)
+    scalar = E_arr.ndim == 0 and t_arr.ndim == 0
+
+    E_b, t_b = np.broadcast_arrays(E_arr, t_arr)
+    orig_shape = E_b.shape
+    E_flat = np.ascontiguousarray(E_b.ravel(), dtype=np.float64)
+    t_flat = np.ascontiguousarray(t_b.ravel(), dtype=np.float64)
+
+    theta_val = -1.0 if theta_j is None else float(theta_j)
+    if (
+        not (redshift > 0.0 and DL > 0.0 and R_0 > 0.0 and t_inj > 0.0)
+        or not (B0 > 0.0 and Gamma > 1.0 and norm_val > 0.0)
+        or not (1.0 <= gamma_m < gamma_max)
+        or (theta_j is not None and not (0.0 < theta_val <= np.pi))
+        or not (
+            int(n_gamma) >= 10
+            and int(n_quad) >= 4
+            and int(n_radius) >= 16
+            and int(n_eats) >= 8
+            and int(n_energy) >= 4
+        )
+        or np.any(E_flat <= 0.0)
+        or np.any(t_flat <= 0.0)
+    ):
+        return np.nan if scalar else np.full(orig_shape, np.nan, dtype=np.float64)
+
+    R_inj0 = convert_injection_norm(
+        norm_val, norm_mode, 'rate', gamma_m, gamma_max, float(Gamma), float(p)
+    )
+    unique_t, t_idx = np.unique(t_flat, return_inverse=True)
+    gl_u, gl_wt = get_gauss_legendre_unit(n_quad)
+    eats_u, eats_wt = get_gauss_legendre_unit(n_eats)
+    log_x_min, inv_dlog_x, log_exp_F_tab = get_synchrotron_F_table()
+
+    out = _eval_eatssync_epochs_nb(
+        E_flat,
+        np.ascontiguousarray(unique_t, dtype=np.float64),
+        np.ascontiguousarray(t_idx, dtype=np.int64),
+        float(B0),
+        float(alpha_B),
+        float(gamma_m),
+        float(gamma_max),
+        float(Gamma),
+        float(p),
+        float(q),
+        float(t_inj),
+        float(R_0),
+        float(R_inj0),
+        float(redshift),
+        float(DL),
+        theta_val,
+        bool(adiabatic),
+        int(n_gamma),
+        int(n_radius),
+        int(n_energy),
+        gl_u,
+        gl_wt,
+        eats_u,
+        eats_wt,
+        log_x_min,
+        inv_dlog_x,
+        log_exp_F_tab,
+    )
+
+    if scalar:
+        return float(out[0])
+
+    return out.reshape(orig_shape)
+
+
+def calc_eatssync_flux_density(
+    E,
+    t_obs,
+    B0,
+    alpha_B,
+    gamma_m,
+    Gamma,
+    p,
+    q,
+    t_inj,
+    R_0,
+    norm_val,
+    redshift,
+    DL,
+    norm_mode='rate',
+    gamma_max=1.0e8,
+    theta_j=None,
+    adiabatic=True,
+    n_gamma=180,
+    n_quad=12,
+    n_radius=120,
+    n_eats=48,
+    n_energy=120,
+    unit='mJy',
+):
+    r"""Compute the Yang+23 / Yan+24 EATS flux density :math:`F_\nu` in ``'mJy'`` or ``'cgs'``."""
+
+    if unit not in ('mJy', 'cgs'):
+        raise ValueError("unit must be 'mJy' or 'cgs'.")
+
+    phtspec = calc_eatssync_phtspec(
+        E,
+        t_obs,
+        B0,
+        alpha_B,
+        gamma_m,
+        Gamma,
+        p,
+        q,
+        t_inj,
+        R_0,
+        norm_val,
+        redshift,
+        DL,
+        norm_mode=norm_mode,
+        gamma_max=gamma_max,
+        theta_j=theta_j,
+        adiabatic=adiabatic,
+        n_gamma=n_gamma,
+        n_quad=n_quad,
+        n_radius=n_radius,
+        n_eats=n_eats,
         n_energy=n_energy,
     )
     F_nu_cgs = phtspec * H_PLANCK * np.asarray(E, dtype=np.float64)

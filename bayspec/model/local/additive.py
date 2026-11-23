@@ -28,6 +28,8 @@ from ..model import Additive
 from ..physics.synchrotron import (
     ERG_S_CM2_HZ_TO_MJY,
     H_PLANCK,
+    calc_eatssync_electrons,
+    calc_eatssync_phtspec,
     calc_uzsync_electrons,
     calc_uzsync_phtspec,
 )
@@ -2020,6 +2022,279 @@ class uzsync(Additive):
             return F_nu_cgs * ERG_S_CM2_HZ_TO_MJY
 
         return F_nu_cgs
+
+
+class eatssync(Additive):
+    r"""Time-evolving spherical-shell synchrotron model with EATS integration.
+
+    Implements the expanding-shell fast/moderately-fast-cooling synchrotron
+    model with equal-arrival-time-surface (EATS) integration of Yang et al.
+    (2023, ApJL, 947, L11) and Yan et al. (2024, ApJ, 962, 85), backed by
+    the pure-Python Numba solver in :mod:`bayspec.model.physics.synchrotron`.
+
+    The ``norm_mode`` config selects the electron injection normalization
+    parameter: ``'rate'`` (default, decorrelated total comoving rate
+    ``log$R_{inj,0}$`` in s\ :sup:`-1`), ``'Q0_cm'`` (``log$Q_0$`` in
+    cm\ :sup:`-1`, matching Yan et al. 2024 Table 2 and Yang et al. 2023
+    Table B1), or ``'Q0_s'`` (``log$Q_0$`` in s\ :sup:`-1`).
+    """
+
+    def __init__(self):
+        """Initialise eatssync configs; normalization parameter switches on ``norm_mode``."""
+
+        self.expr = 'eatssync'
+        self.comment = 'Yang+23 / Yan+24 EATS time-evolving synchrotron model'
+
+        self.config = OrderedDict()
+        self.config['redshift'] = Cfg(1.0)
+        self.config['log_gmax'] = Cfg(8.0)
+        self.config['theta_j'] = Cfg(None)
+        self.config['adiabatic'] = Cfg(True)
+        self.config['norm_mode'] = Cfg('rate')
+        self.config['n_gamma'] = Cfg(180)
+        self.config['n_quad'] = Cfg(12)
+        self.config['n_radius'] = Cfg(120)
+        self.config['n_eats'] = Cfg(48)
+        self.config['n_energy'] = Cfg(120)
+
+    @cached_property(lambda self: self.config['norm_mode'].value)
+    def params(self):
+        """Return the parameter dict chosen by the ``norm_mode`` config flag."""
+
+        mode = self.config['norm_mode'].value
+        params = OrderedDict()
+        params[r'log$B_0$'] = Par(1.5, unif(-1, 4))
+        params[r'$\alpha_B$'] = Par(1.5, unif(0, 3))
+        params[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
+        params[r'log$\Gamma$'] = Par(2.2, unif(1, 3.5))
+        params[r'$p$'] = Par(3.0, unif(1.5, 6.0))
+        params[r'$t_{inj}$'] = Par(3.0, unif(0.01, 50.0))
+        params[r'$q$'] = Par(0.0, unif(-2, 10), frozen=True)
+        params[r'log$R_0$'] = Par(15.0, unif(12, 17))
+
+        if mode == 'rate':
+            params[r'log$R_{inj,0}$'] = Par(48.0, unif(40, 56))
+        elif mode == 'Q0_cm':
+            params[r'log$Q_0$'] = Par(50.0, unif(30, 65))
+        elif mode == 'Q0_s':
+            params[r'log$Q_0$'] = Par(60.0, unif(40, 75))
+        else:
+            raise ValueError("Invalid norm_mode config; expected 'rate', 'Q0_cm', or 'Q0_s'.")
+
+        params[r'$t_0$'] = Par(0.0, unif(-20, 20), frozen=True)
+
+        return params
+
+    @cached_property(lambda self: self.config['redshift'].value)
+    def luminosity_distance(self):
+        """Luminosity distance in cm at the configured redshift (Planck18 cosmology)."""
+
+        redshift = self.config['redshift'].value
+        if redshift <= 0:
+            return np.nan
+
+        return Planck18.luminosity_distance(redshift).to(u.cm).value
+
+    def _get_norm_value(self):
+        """Read the active linear normalization value for the configured ``norm_mode``."""
+
+        mode = self.config['norm_mode'].value
+        if mode == 'rate':
+            return 10.0 ** self.params[r'log$R_{inj,0}$'].value
+
+        return 10.0 ** self.params[r'log$Q_0$'].value
+
+    def _resolve_t_hat(self, E_arr, T):
+        """Resolve observer elapsed time ``t_hat = T - t_0`` matching ``E_arr``."""
+
+        if T is None:
+            raise ValueError('T is required for eatssync.')
+
+        T_arr = np.asarray(T)
+        if T_arr.dtype == object:
+            if any(ti is None for ti in T_arr.ravel()):
+                raise ValueError('T contains None; eatssync requires numeric observer times.')
+            T_arr = T_arr.astype(float)
+        else:
+            T_arr = np.asarray(T, dtype=float)
+
+        t0 = self.params[r'$t_0$'].value
+        if E_arr.ndim == 0:
+            if T_arr.ndim != 0:
+                raise ValueError('E and T must have the same shape')
+            return float(T_arr) - t0
+
+        if T_arr.ndim == 0:
+            return np.full_like(E_arr, float(T_arr) - t0, dtype=float)
+
+        if E_arr.shape != T_arr.shape:
+            raise ValueError('E and T must have the same shape')
+
+        return T_arr - t0
+
+    def func(self, E, T, O=None):  # noqa: E741
+        """Return the eatssync EATS photon flux density at energies ``E`` and time ``T``."""
+
+        E_arr = np.asarray(E, dtype=float)
+        t_hat = self._resolve_t_hat(E_arr, T)
+
+        redshift = self.config['redshift'].value
+        gamma_max = 10.0 ** self.config['log_gmax'].value
+        theta_j = self.config['theta_j'].value
+        adiabatic = self.config['adiabatic'].value
+        norm_mode = self.config['norm_mode'].value
+        n_gamma = int(self.config['n_gamma'].value)
+        n_quad = int(self.config['n_quad'].value)
+        n_radius = int(self.config['n_radius'].value)
+        n_eats = int(self.config['n_eats'].value)
+        n_energy = int(self.config['n_energy'].value)
+        DL = self.luminosity_distance
+
+        B0 = 10.0 ** self.params[r'log$B_0$'].value
+        alpha_B = self.params[r'$\alpha_B$'].value
+        gamma_m = 10.0 ** self.params[r'log$\gamma_m$'].value
+        Gamma = 10.0 ** self.params[r'log$\Gamma$'].value
+        p = self.params[r'$p$'].value
+        t_inj = self.params[r'$t_{inj}$'].value
+        q = self.params[r'$q$'].value
+        R_0 = 10.0 ** self.params[r'log$R_0$'].value
+        norm_val = self._get_norm_value()
+
+        phtspec = calc_eatssync_phtspec(
+            E_arr,
+            t_hat,
+            B0,
+            alpha_B,
+            gamma_m,
+            Gamma,
+            p,
+            q,
+            t_inj,
+            R_0,
+            norm_val,
+            redshift,
+            DL,
+            norm_mode=norm_mode,
+            gamma_max=gamma_max,
+            theta_j=theta_j,
+            adiabatic=adiabatic,
+            n_gamma=n_gamma,
+            n_quad=n_quad,
+            n_radius=n_radius,
+            n_eats=n_eats,
+            n_energy=n_energy,
+        )
+
+        return phtspec
+
+    def elecspec(self, t_obs=None, t_src=None, R=None, gamma_min=1.0):
+        r"""Return comoving electron spectra :math:`\mathrm{d}N'_e/\mathrm{d}\gamma'_e`.
+
+        Supply exactly one of ``t_obs`` (observer time in s, shifted by ``t_0``),
+        ``t_src`` (source-frame elapsed time since ``R_0`` in s, as in Yan et al.
+        2024 Fig. 2d), or ``R`` (shell radius in cm, strictly ``> R_0``).
+
+        Returns:
+            Dict with keys ``'gamma'``, ``'Ne'``, ``'R'``, ``'B'``, and ``'t_src'``.
+        """
+
+        n_given = sum(arg is not None for arg in (t_obs, t_src, R))
+        if n_given != 1:
+            raise ValueError('Provide exactly one of t_obs, t_src, or R.')
+
+        if t_obs is not None:
+            coord_arr = np.asarray(t_obs, dtype=float) - self.params[r'$t_0$'].value
+            coord = float(coord_arr) if coord_arr.ndim == 0 else coord_arr
+            coord_type = 't_obs'
+        elif t_src is not None:
+            coord = t_src
+            coord_type = 't_src'
+        else:
+            coord = R
+            coord_type = 'R'
+
+        gamma_grid, Ne_grid, R_val, B_val, t_src_val = calc_eatssync_electrons(
+            coord,
+            10.0 ** self.params[r'log$B_0$'].value,
+            self.params[r'$\alpha_B$'].value,
+            10.0 ** self.params[r'log$\gamma_m$'].value,
+            10.0 ** self.params[r'log$\Gamma$'].value,
+            self.params[r'$p$'].value,
+            self.params[r'$q$'].value,
+            self.params[r'$t_{inj}$'].value,
+            10.0 ** self.params[r'log$R_0$'].value,
+            self._get_norm_value(),
+            redshift=self.config['redshift'].value,
+            norm_mode=self.config['norm_mode'].value,
+            gamma_max=10.0 ** self.config['log_gmax'].value,
+            adiabatic=self.config['adiabatic'].value,
+            gamma_min=gamma_min,
+            n_gamma=int(self.config['n_gamma'].value),
+            n_quad=int(self.config['n_quad'].value),
+            coord_type=coord_type,
+        )
+
+        return {
+            'gamma': gamma_grid,
+            'Ne': Ne_grid,
+            'R': R_val,
+            'B': B_val,
+            't_src': t_src_val,
+        }
+
+    def flux_density(self, E, T, unit='mJy'):
+        r"""Return the EATS synchrotron flux density :math:`F_\nu` in ``'mJy'`` or ``'cgs'``."""
+
+        if unit not in ('mJy', 'cgs'):
+            raise ValueError("unit must be 'mJy' or 'cgs'.")
+
+        phtspec = self.func(E, T)
+        F_nu_cgs = phtspec * H_PLANCK * np.asarray(E, dtype=float)
+        if np.ndim(phtspec) == 0:
+            F_nu_cgs = float(F_nu_cgs)
+
+        if unit == 'mJy':
+            return F_nu_cgs * ERG_S_CM2_HZ_TO_MJY
+
+        return F_nu_cgs
+
+    def lightcurve(self, response_list, time_list, tarr):
+        """Return model-predicted detector count-rate spectra across ``tarr``.
+
+        Evaluates every epoch in ``tarr`` in a single batched pass over the
+        shared electron-cooling grid before folding each epoch through its
+        nearest response matrix in ``response_list``.
+        """
+
+        tarr_arr = np.asarray(tarr, dtype=float)
+        time_arr = np.asarray(time_list, dtype=float)
+        idx = np.argmin(np.abs(tarr_arr[:, None] - time_arr[None, :]), axis=1)
+
+        ngrid = 5
+        scale = np.linspace(0.0, 1.0, ngrid, dtype=float)
+
+        egrids = []
+        tgrids = []
+        bin_counts = []
+        for ti, j in zip(tarr_arr, idx, strict=False):
+            ebin = response_list[j].phbin
+            eg = ebin[:, [0]] + (ebin[:, [1]] - ebin[:, [0]]) * scale
+            np.maximum(eg, 1.0e-10, out=eg)
+            eg_flat = eg.ravel()
+            egrids.append(eg_flat)
+            tgrids.append(np.full_like(eg_flat, ti, dtype=float))
+            bin_counts.append(ebin.shape[0])
+
+        flat_phtflux = self.integ(np.concatenate(egrids), np.concatenate(tgrids), ngrid)
+
+        lc = []
+        offset = 0
+        for nbin, j in zip(bin_counts, idx, strict=False):
+            phtflux = flat_phtflux[offset : offset + nbin]
+            offset += nbin
+            lc.append(np.dot(phtflux, response_list[j].drm))
+
+        return lc
 
 
 class zxhsync(Additive):
