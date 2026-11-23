@@ -25,6 +25,12 @@ from ...util.param import Cfg, Par
 from ...util.prior import unif
 from ...util.tools import cached_property
 from ..model import Additive
+from ..physics.synchrotron import (
+    ERG_S_CM2_HZ_TO_MJY,
+    H_PLANCK,
+    calc_uzsync_electrons,
+    calc_uzsync_phtspec,
+)
 
 docs_path = dirname(dirname(dirname(abspath(__file__)))) + '/docs'
 
@@ -1797,6 +1803,223 @@ class hleband(Additive):
         )
 
         return phtspec[0] if scalar else phtspec
+
+
+class uzsync(Additive):
+    """Fast-cooling synchrotron emission in a decaying magnetic field.
+
+    Implements the single-zone model of Uhm & Zhang (2014, Nature Physics,
+    10, 351) and Zhang et al. (2016, ApJ, 816, 72) backed by the pure-Python
+    Numba solver in :mod:`bayspec.model.physics.synchrotron`.
+
+    With ``time_dependent=True`` (default), ``func(E, T)`` evaluates the
+    spectrum at observer cooling age ``t_hat = T - t_0`` (with ``t_0`` frozen
+    at ``0.0`` by default). Set ``time_dependent=False`` for single-epoch
+    fitting with a free cooling age parameter ``t_hat``.
+    """
+
+    def __init__(self):
+        """Initialise uzsync configs; parameters switch on ``time_dependent``."""
+
+        self.expr = 'uzsync'
+        self.comment = 'Uhm & Zhang (2014) decaying-B synchrotron model'
+
+        self.config = OrderedDict()
+        self.config['redshift'] = Cfg(1.0)
+        self.config['r_0'] = Cfg(1.0e15)
+        self.config['r_start'] = Cfg(1.0e14)
+        self.config['log_gmax'] = Cfg(8.0)
+        self.config['adiabatic'] = Cfg(True)
+        self.config['time_dependent'] = Cfg(True)
+        self.config['n_gamma'] = Cfg(200)
+        self.config['n_quad'] = Cfg(16)
+        self.config['n_energy'] = Cfg(120)
+
+    @cached_property(lambda self: self.config['time_dependent'].value)
+    def params(self):
+        """Return the parameter dict chosen by the ``time_dependent`` config flag."""
+
+        params = OrderedDict()
+        params[r'log$B_0$'] = Par(1.5, unif(0, 3))
+        params[r'$b$'] = Par(1.0, unif(0, 2.5))
+        params[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
+        params[r'log$\Gamma$'] = Par(2.5, unif(1, 3.5))
+        params[r'$p$'] = Par(2.8, unif(1.5, 6.0))
+        params[r'$q$'] = Par(0.0, unif(-2, 5))
+        params[r'log$R_{inj,0}$'] = Par(47.0, unif(40, 54))
+
+        if self.config['time_dependent'].value is True:
+            params[r'$t_0$'] = Par(0.0, unif(-20, 20), frozen=True)
+
+        elif self.config['time_dependent'].value is False:
+            params[r'$\hat{t}$'] = Par(1.0, unif(0.01, 20.0))
+
+        else:
+            raise ValueError('Invalid value for time_dependent config.')
+
+        return params
+
+    @cached_property(lambda self: self.config['redshift'].value)
+    def luminosity_distance(self):
+        """Luminosity distance in cm at the configured redshift (Planck18 cosmology)."""
+
+        redshift = self.config['redshift'].value
+        if redshift <= 0:
+            return np.nan
+
+        return Planck18.luminosity_distance(redshift).to(u.cm).value
+
+    def _resolve_t_hat(self, E_arr, T):
+        """Resolve observer cooling age ``t_hat`` for the configured time mode."""
+
+        time_dependent = self.config['time_dependent'].value
+        if time_dependent is True:
+            if T is None:
+                raise ValueError(
+                    'T is required when time_dependent is True; '
+                    'set time_dependent=False to use the t_hat parameter'
+                )
+
+            T_arr = np.asarray(T)
+            if T_arr.dtype == object:
+                if any(ti is None for ti in T_arr.ravel()):
+                    raise ValueError(
+                        'T contains None while time_dependent is True; '
+                        'set time_dependent=False to use the t_hat parameter'
+                    )
+                T_arr = T_arr.astype(float)
+            else:
+                T_arr = np.asarray(T, dtype=float)
+
+            t0 = self.params[r'$t_0$'].value
+            if E_arr.ndim == 0:
+                if T_arr.ndim != 0:
+                    raise ValueError('E and T must have the same shape')
+                return float(T_arr) - t0
+
+            if T_arr.ndim == 0:
+                return np.full_like(E_arr, float(T_arr) - t0, dtype=float)
+
+            if E_arr.shape != T_arr.shape:
+                raise ValueError('E and T must have the same shape')
+
+            return T_arr - t0
+
+        if time_dependent is False:
+            return float(self.params[r'$\hat{t}$'].value)
+
+        raise ValueError('Invalid value for time_dependent config.')
+
+    def func(self, E, T=None, O=None):  # noqa: E741
+        """Return the uzsync photon flux density at energies ``E`` and time ``T``."""
+
+        E_arr = np.asarray(E, dtype=float)
+        t_hat = self._resolve_t_hat(E_arr, T)
+
+        redshift = self.config['redshift'].value
+        r_0 = self.config['r_0'].value
+        r_start = self.config['r_start'].value
+        gamma_max = 10.0 ** self.config['log_gmax'].value
+        adiabatic = self.config['adiabatic'].value
+        n_gamma = int(self.config['n_gamma'].value)
+        n_quad = int(self.config['n_quad'].value)
+        n_energy = int(self.config['n_energy'].value)
+        DL = self.luminosity_distance
+
+        B0 = 10.0 ** self.params[r'log$B_0$'].value
+        b = self.params[r'$b$'].value
+        gamma_m = 10.0 ** self.params[r'log$\gamma_m$'].value
+        Gamma = 10.0 ** self.params[r'log$\Gamma$'].value
+        p = self.params[r'$p$'].value
+        q = self.params[r'$q$'].value
+        R_inj0 = 10.0 ** self.params[r'log$R_{inj,0}$'].value
+
+        phtspec = calc_uzsync_phtspec(
+            E_arr,
+            t_hat,
+            B0,
+            b,
+            gamma_m,
+            Gamma,
+            p,
+            q,
+            R_inj0,
+            redshift,
+            DL,
+            r_0=r_0,
+            r_start=r_start,
+            gamma_max=gamma_max,
+            adiabatic=adiabatic,
+            n_gamma=n_gamma,
+            n_quad=n_quad,
+            n_energy=n_energy,
+        )
+
+        return phtspec
+
+    def elecspec(self, t_obs=None, gamma_min=1.0):
+        r"""Return the comoving electron distribution :math:`\mathrm{d}N'_e/\mathrm{d}\gamma'_e`.
+
+        Args:
+            t_obs: Observer-frame time(s) in seconds since injection start (or
+                since ``t_0`` when ``time_dependent=True``). If ``None`` and
+                ``time_dependent=False``, defaults to the ``t_hat`` parameter.
+            gamma_min: Lower bound of the electron Lorentz-factor grid.
+
+        Returns:
+            Dict with keys ``'gamma'``, ``'Ne'``, ``'R'``, ``'B'``, and ``'t_hat'``.
+        """
+
+        if t_obs is None:
+            if self.config['time_dependent'].value is False:
+                t_hat = float(self.params[r'$\hat{t}$'].value)
+            else:
+                raise ValueError('t_obs is required when time_dependent is True')
+        else:
+            t_arr = np.asarray(t_obs, dtype=float)
+            if self.config['time_dependent'].value is True:
+                t_hat = t_arr - self.params[r'$t_0$'].value
+            else:
+                t_hat = t_arr
+            if t_hat.ndim == 0:
+                t_hat = float(t_hat)
+
+        gamma_grid, Ne_grid, R_val, B_val = calc_uzsync_electrons(
+            t_hat,
+            10.0 ** self.params[r'log$B_0$'].value,
+            self.params[r'$b$'].value,
+            10.0 ** self.params[r'log$\gamma_m$'].value,
+            10.0 ** self.params[r'log$\Gamma$'].value,
+            self.params[r'$p$'].value,
+            self.params[r'$q$'].value,
+            10.0 ** self.params[r'log$R_{inj,0}$'].value,
+            redshift=self.config['redshift'].value,
+            r_0=self.config['r_0'].value,
+            r_start=self.config['r_start'].value,
+            gamma_max=10.0 ** self.config['log_gmax'].value,
+            adiabatic=self.config['adiabatic'].value,
+            gamma_min=gamma_min,
+            n_gamma=int(self.config['n_gamma'].value),
+            n_quad=int(self.config['n_quad'].value),
+        )
+
+        return {'gamma': gamma_grid, 'Ne': Ne_grid, 'R': R_val, 'B': B_val, 't_hat': t_hat}
+
+    def flux_density(self, E, T=None, unit='mJy'):
+        r"""Return the synchrotron flux density :math:`F_\nu` in ``'mJy'`` or ``'cgs'``."""
+
+        if unit not in ('mJy', 'cgs'):
+            raise ValueError("unit must be 'mJy' or 'cgs'.")
+
+        phtspec = self.func(E, T)
+        F_nu_cgs = phtspec * H_PLANCK * np.asarray(E, dtype=float)
+        if np.ndim(phtspec) == 0:
+            F_nu_cgs = float(F_nu_cgs)
+
+        if unit == 'mJy':
+            return F_nu_cgs * ERG_S_CM2_HZ_TO_MJY
+
+        return F_nu_cgs
 
 
 class zxhsync(Additive):

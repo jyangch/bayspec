@@ -33,3 +33,6 @@ unfixable = ["F841", "F601", "F811", "B006",  "RUF100"]
 [tool.ruff.lint.isort]
 combine-as-imports = true
 force-sort-within-sections = true
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
