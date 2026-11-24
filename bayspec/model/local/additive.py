@@ -1727,6 +1727,13 @@ class hlecpl(Additive):
 
         return phtspec[0] if scalar else phtspec
 
+    def _valid_time_interval(self, t1, t2):
+
+        t0 = self.params[r'$t_0$'].value
+        tc = self.params[r'$t_c$'].value
+
+        return bool(tc > t0 and t1 >= tc)
+
 
 class hleband(Additive):
     """High-latitude-emission curvature model for a Band function (time-dependent)."""
@@ -1805,6 +1812,13 @@ class hleband(Additive):
         )
 
         return phtspec[0] if scalar else phtspec
+
+    def _valid_time_interval(self, t1, t2):
+
+        t0 = self.params[r'$t_0$'].value
+        tc = self.params[r'$t_c$'].value
+
+        return bool(tc > t0 and t1 >= tc)
 
 
 class uzsync(Additive):
@@ -1929,6 +1943,13 @@ class uzsync(Additive):
             return float(self.params[r'$\hat{t}$'].value)
 
         raise ValueError('Invalid value for time_dependent config.')
+
+    def _valid_time_interval(self, t1, t2):
+
+        if self.config['time_dependent'].value is True:
+            return bool(t1 >= self.params[r'$t_0$'].value)
+
+        return True
 
     def func(self, E, T=None, O=None):  # noqa: E741
         """Return the uzsync photon flux density at energies ``E`` and time ``T``."""
@@ -2185,6 +2206,10 @@ class eatssync(Additive):
 
         return T_arr - t0
 
+    def _valid_time_interval(self, t1, t2):
+
+        return bool(t1 >= self.params[r'$t_0$'].value)
+
     def func(self, E, T, O=None):  # noqa: E741
         """Return the eatssync EATS photon flux density at energies ``E`` and time ``T``."""
 
@@ -2338,8 +2363,8 @@ class eatssync(Additive):
         t0 = self.params[r'$t_0$'].value
         valid_mask = np.isfinite(tarr_arr) & ((tarr_arr - t0) > 0.0)
 
-        ngrid = 5
-        scale = np.linspace(0.0, 1.0, ngrid, dtype=float)
+        negrid = 5
+        scale = np.linspace(0.0, 1.0, negrid, dtype=float)
 
         egrids = []
         tgrids = []
@@ -2359,7 +2384,7 @@ class eatssync(Additive):
         if not valid_entries:
             return lc
 
-        flat_phtflux = self.integ(np.concatenate(egrids), np.concatenate(tgrids), ngrid)
+        flat_phtflux = self.integ(np.concatenate(egrids), np.concatenate(tgrids), negrid)
 
         offset = 0
         for pos, nbin, j in valid_entries:

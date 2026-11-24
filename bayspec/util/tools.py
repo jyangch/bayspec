@@ -407,6 +407,93 @@ def trapz_2d(y, x):
     return out
 
 
+@functools.lru_cache(maxsize=64)
+def _leggauss_cached(n):
+    """Return cached ``n``-point Gauss-Legendre nodes and weights on ``[-1, 1]``."""
+
+    return np.polynomial.legendre.leggauss(n)
+
+
+def _is_real_scalar(val):
+    """Return ``True`` for finite real numeric scalars (excluding booleans)."""
+
+    return (
+        isinstance(val, (int, float, np.integer, np.floating))
+        and not isinstance(val, bool)
+        and np.isfinite(val)
+    )
+
+
+def parse_time(time):
+    """Validate and normalize a scalar time tag or ``(t1, t2)`` time interval.
+
+    Args:
+        time: ``None``, a finite real scalar, or a 2-element sequence
+            ``(t1, t2)`` with ``t1 < t2``.
+
+    Returns:
+        ``None``, a Python ``int``/``float``, or a canonical
+        ``(float(t1), float(t2))`` tuple.
+
+    Raises:
+        ValueError: If ``time`` is neither ``None``, a finite scalar, nor a
+            valid ``(t1, t2)`` interval with ``t1 < t2``.
+    """
+
+    if time is None:
+        return None
+
+    if _is_real_scalar(time):
+        return int(time) if isinstance(time, (int, np.integer)) else float(time)
+
+    if isinstance(time, (tuple, list, np.ndarray)):
+        if isinstance(time, np.ndarray) and time.ndim != 1:
+            raise ValueError('<time> interval must be a 1D sequence of length 2')
+        if len(time) != 2:
+            raise ValueError('<time> interval must contain exactly two values (t1, t2)')
+        t1, t2 = time[0], time[1]
+        if not (_is_real_scalar(t1) and _is_real_scalar(t2)):
+            raise ValueError('<time> interval bounds must be finite real numbers')
+        t1, t2 = float(t1), float(t2)
+        if not (t1 < t2):
+            raise ValueError('<time> interval must satisfy t1 < t2')
+        return (t1, t2)
+
+    raise ValueError('<time> parameter should be None, int/float, or a (t1, t2) interval')
+
+
+def time_quad(time, ntgrid=5):
+    """Build time evaluation nodes and normalized averaging weights.
+
+    Args:
+        time: ``None``, a finite scalar time, or a ``(t1, t2)`` interval.
+        ntgrid: Number of Gauss-Legendre nodes used when ``time`` is an
+            interval (ignored for ``None`` or scalar times).
+
+    Returns:
+        A ``(tnodes, tweights)`` pair of 1D arrays with ``sum(tweights) == 1``.
+
+    Raises:
+        ValueError: If ``time`` is invalid or ``ntgrid`` is not a positive int.
+    """
+
+    if not isinstance(ntgrid, (int, np.integer)) or isinstance(ntgrid, bool) or int(ntgrid) < 1:
+        raise ValueError('<ntgrid> parameter should be a positive integer')
+
+    parsed = parse_time(time)
+    if parsed is None:
+        return np.array([None], dtype=object), np.array([1.0], dtype=float)
+
+    if isinstance(parsed, tuple):
+        t1, t2 = parsed
+        xi, wi = _leggauss_cached(int(ntgrid))
+        tnodes = 0.5 * ((1.0 - xi) * t1 + (1.0 + xi) * t2)
+        tweights = 0.5 * wi
+        return tnodes, tweights
+
+    return np.array([float(parsed)], dtype=float), np.array([1.0], dtype=float)
+
+
 def _ic_diagnostics(result, criterion, npoint):
     """Describe available predictive diagnostics without asserting convergence."""
 

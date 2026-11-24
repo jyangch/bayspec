@@ -29,7 +29,14 @@ from ..util.group import build_grouping
 from ..util.info import Info
 from ..util.pgstat_marg import pgstat_marg_saturation
 from ..util.significance import pgsig_inv, ppsig_inv
-from ..util.tools import SuperDict, cached_property, clear_cached_property, json_dump
+from ..util.tools import (
+    SuperDict,
+    cached_property,
+    clear_cached_property,
+    json_dump,
+    parse_time,
+    time_quad,
+)
 from .response import Auxiliary, BalrogResponse, Redistribution, Response
 from .spectrum import Background, Source
 
@@ -47,16 +54,15 @@ class Data:
     ``_re_`` infix uses the re-binned channel grid; the ``_error`` suffix
     returns 1-sigma uncertainties; the ``_f64`` suffix forces ``float64``):
 
-    - ``ebin``, ``ewidth``, ``nbin``, ``tarr``, ``ngrid``, ``egrid``,
-      ``tgrid``, ``bin_start``, ``bin_stop``;
+    - ``ebin``, ``ewidth``, ``nebin``, ``negrid``, ``ntgrid``, ``tnodes``,
+      ``tweights``, ``egrid``, ``tgrid``, ``ebin_start``, ``ebin_stop``;
     - ``src_efficiency``, ``bkg_efficiency``, ``alpha``;
     - ``src_counts`` / ``src_counts_f64`` / ``src_re_counts`` /
       ``src_errors`` / ``src_errors_f64`` / ``src_re_errors``;
     - ``bkg_counts`` / ``bkg_counts_f64`` / ``bkg_re_counts`` /
       ``bkg_errors`` / ``bkg_errors_f64`` / ``bkg_re_errors``;
     - ``rsp_chbin``, ``rsp_re_chbin``, ``rsp_chbin_mean``,
-      ``rsp_re_chbin_mean``, ``rsp_chbin_width``,
-      ``rsp_re_chbin_width``, ``rsp_chbin_tarr``, ``rsp_re_chbin_tarr``;
+      ``rsp_re_chbin_mean``, ``rsp_chbin_width``, ``rsp_re_chbin_width``;
     - ``rsp_drm``, ``rsp_re_drm``, ``corr_rsp_drm``, ``corr_rsp_re_drm``,
       ``corr_src_efficiency``/``_f64``, ``corr_bkg_efficiency``/``_f64``;
     - ``src_ctsrate``/``_error``, ``src_ctsspec``/``_error`` and their
@@ -150,7 +156,6 @@ class Data:
         self.notcs = [unit.notc for unit in self.data.values()]
         self.grpgs = [unit.grpg for unit in self.data.values()]
         self.rebns = [unit.rebn for unit in self.data.values()]
-        self.times = [unit.time for unit in self.data.values()]
         self.weights = np.array([unit.weight for unit in self.data.values()])
         self.cdicts = OrderedDict([(name, unit.config) for name, unit in self.data.items()])
         self.pdicts = OrderedDict([(name, unit.params) for name, unit in self.data.items()])
@@ -323,45 +328,84 @@ class Data:
         return self.ebin[:, 1] - self.ebin[:, 0]
 
     @cached_property()
-    def nbin(self):
+    def nebin(self):
 
-        return [unit.nbin for unit in self.data.values()]
-
-    @cached_property()
-    def bin_start(self):
-
-        return np.cumsum([0, *self.nbin])[:-1]
+        return [unit.nebin for unit in self.data.values()]
 
     @cached_property()
-    def bin_stop(self):
+    def ebin_start(self):
 
-        return np.cumsum([0, *self.nbin])[1:]
-
-    @cached_property()
-    def tarr(self):
-
-        return np.hstack([unit.tarr for unit in self.data.values()])
+        return np.cumsum([0, *self.nebin])[:-1]
 
     @cached_property()
-    def ngrid(self):
+    def ebin_stop(self):
 
-        return 5
+        return np.cumsum([0, *self.nebin])[1:]
 
-    @cached_property()
+    @property
+    def _unit_updates(self):
+
+        return tuple(unit._UPDATE for unit in self.data.values())
+
+    @property
+    def times(self):
+
+        return [unit.time for unit in self.data.values()]
+
+    @cached_property(lambda self: self._unit_updates)
+    def negrid(self):
+
+        return [unit.negrid for unit in self.data.values()]
+
+    @cached_property(lambda self: self._unit_updates)
+    def ntgrid(self):
+
+        return [unit.ntgrid for unit in self.data.values()]
+
+    @cached_property(lambda self: self._unit_updates)
+    def tnodes(self):
+
+        return [unit.tnodes for unit in self.data.values()]
+
+    @cached_property(lambda self: self._unit_updates)
+    def tweights(self):
+
+        return [unit.tweights for unit in self.data.values()]
+
+    @cached_property(lambda self: self._unit_updates)
     def egrid(self):
 
-        scale = np.linspace(0.0, 1.0, self.ngrid, dtype=float)
+        if not self.data:
+            return np.empty(0, dtype=float)
 
-        egrid = self.ebin[:, [0]] + (self.ebin[:, [1]] - self.ebin[:, [0]]) * scale
+        return np.concatenate([unit.egrid for unit in self.data.values()])
 
-        np.maximum(egrid, 1e-10, out=egrid)
-
-        return egrid.ravel()
-
-    @cached_property()
+    @cached_property(lambda self: self._unit_updates)
     def tgrid(self):
 
-        return np.repeat(self.tarr[:, None], self.ngrid, axis=1).ravel()
+        if not self.data:
+            return np.empty(0, dtype=float)
+
+        return np.concatenate([unit.tgrid for unit in self.data.values()])
+
+    @cached_property(lambda self: self._unit_updates)
+    def _integ_grid(self):
+
+        if not self.data:
+            return None
+
+        units = tuple(self.data.values())
+        egrid = np.concatenate([unit.egrid for unit in units])
+        tgrid = np.concatenate([unit.tgrid for unit in units])
+        negrid = [unit.negrid for unit in units]
+        tweights = [unit.tweights for unit in units]
+        times = [unit.time for unit in units]
+        has_interval = any(isinstance(time, tuple) for time in times)
+        uniform = all(n == negrid[0] for n in negrid) and all(
+            np.array_equal(tw, tweights[0]) for tw in tweights
+        )
+
+        return egrid, tgrid, negrid, tweights, times, has_interval, uniform
 
     @cached_property()
     def src_efficiency(self):
@@ -467,16 +511,6 @@ class Data:
     def rsp_re_chbin_width(self):
 
         return [unit.rsp_re_chbin_width for unit in self.data.values()]
-
-    @cached_property()
-    def rsp_chbin_tarr(self):
-
-        return [unit.rsp_chbin_tarr for unit in self.data.values()]
-
-    @cached_property()
-    def rsp_re_chbin_tarr(self):
-
-        return [unit.rsp_re_chbin_tarr for unit in self.data.values()]
 
     @cached_property(lambda self: self.pvalues)
     def rsp_drm(self):
@@ -893,14 +927,15 @@ class DataUnit:
     ``_re_`` infix toggles between the grouping-based grid and the
     rebinning-based grid. The family covers:
 
-    - ``ebin``, ``ewidth``, ``nbin``, ``tarr``, ``ngrid``, ``egrid``,
-      ``tgrid`` -- energy/time grids used by the model convolution;
+    - ``ebin``, ``ewidth``, ``nebin``, ``negrid``, ``ntgrid``, ``tnodes``,
+      ``tweights``, ``egrid``, ``tgrid`` -- energy/time grids used by the
+      model convolution;
     - ``src_efficiency``, ``bkg_efficiency``, ``alpha`` -- exposure and
       backscale combinations;
     - ``src_counts``/``_re_`` and ``src_errors``/``_re_``, matching
       ``bkg_counts``/``bkg_errors`` -- grouping-aggregated counts/errors;
-    - ``rsp_chbin``/``_re_``, their ``_mean``/``_width``/``_tarr`` --
-      channel-bin views of the response;
+    - ``rsp_chbin``/``_re_``, their ``_mean``/``_width`` -- channel-bin
+      views of the response;
     - ``rsp_drm``/``_re_`` plus ``corr_rsp_drm``/``_re_`` -- response
       matrices (``corr_`` applies the ``rsp`` factor);
     - ``corr_src_efficiency``/``corr_bkg_efficiency`` -- efficiencies
@@ -929,6 +964,8 @@ class DataUnit:
         rebn=None,
         time=None,
         weight=1,
+        negrid=5,
+        ntgrid=5,
     ):
         """Initialise a unit and run the first :meth:`_update` pass.
 
@@ -948,8 +985,12 @@ class DataUnit:
                 the same thresholds can then make the optimal bins coarser.
             rebn: Optional rebinning rule dict accepting
                 ``min_evt``/``min_nevt``/``min_sigma``/``max_bin``.
-            time: Optional time tag used by time-dependent models.
+            time: Optional scalar time tag or ``(t1, t2)`` interval with
+                ``t1 < t2`` for time-averaged model convolution.
             weight: Likelihood weight for this unit.
+            negrid: Number of energy sub-grid points per photon bin (default 5).
+            ntgrid: Number of Gauss-Legendre time quadrature nodes when
+                ``time`` is an interval (default 5).
         """
 
         self._src = src
@@ -963,6 +1004,8 @@ class DataUnit:
         self._rebn = rebn
         self._time = time
         self._weight = weight
+        self._negrid = negrid
+        self._ntgrid = ntgrid
 
         self._update()
 
@@ -1360,13 +1403,58 @@ class DataUnit:
     @time.setter
     def time(self, new_time):
 
-        self._time = new_time
-        self._update()
+        self._time = parse_time(new_time)
+        self._UPDATE = object()
+        clear_cached_property(self, 'tnodes', 'tweights', 'egrid', 'tgrid')
 
     def _update_time(self):
 
-        if self._time is not None and not isinstance(self._time, (int, float)):
-            raise ValueError('<time> parameter should be int or float')
+        self._time = parse_time(self._time)
+
+    @staticmethod
+    def _parse_negrid(value):
+
+        if not isinstance(value, (int, np.integer)) or isinstance(value, bool) or int(value) < 2:
+            raise ValueError('<negrid> parameter should be an integer >= 2')
+
+        return int(value)
+
+    @staticmethod
+    def _parse_ntgrid(value):
+
+        if not isinstance(value, (int, np.integer)) or isinstance(value, bool) or int(value) < 1:
+            raise ValueError('<ntgrid> parameter should be a positive integer')
+
+        return int(value)
+
+    @property
+    def negrid(self):
+
+        return self._negrid
+
+    @negrid.setter
+    def negrid(self, new_negrid):
+
+        self._negrid = self._parse_negrid(new_negrid)
+        self._UPDATE = object()
+        clear_cached_property(self, 'egrid', 'tgrid')
+
+    @property
+    def ntgrid(self):
+
+        return self._ntgrid
+
+    @ntgrid.setter
+    def ntgrid(self, new_ntgrid):
+
+        self._ntgrid = self._parse_ntgrid(new_ntgrid)
+        self._UPDATE = object()
+        clear_cached_property(self, 'tnodes', 'tweights', 'egrid', 'tgrid')
+
+    def _update_grid(self):
+
+        self._negrid = self._parse_negrid(self._negrid)
+        self._ntgrid = self._parse_ntgrid(self._ntgrid)
 
     @property
     def weight(self):
@@ -1410,6 +1498,7 @@ class DataUnit:
         self._update_rsp()
         self._update_stat()
         self._update_time()
+        self._update_grid()
         self._update_weight()
 
         if self.completeness:
@@ -1475,6 +1564,8 @@ class DataUnit:
         info_dict['grpg'] = self.grpg
         info_dict['time'] = self.time
         info_dict['weight'] = self.weight
+        info_dict['negrid'] = self.negrid
+        info_dict['ntgrid'] = self.ntgrid
 
         info_dict = OrderedDict(
             [('Property', list(info_dict.keys())), (self.name, list(info_dict.values()))]
@@ -1583,35 +1674,41 @@ class DataUnit:
         return self.ebin[:, 1] - self.ebin[:, 0]
 
     @cached_property()
-    def nbin(self):
+    def nebin(self):
 
         return self.rsp_ins.phbin.shape[0]
 
     @cached_property()
-    def tarr(self):
+    def tnodes(self):
 
-        return np.repeat(self.time, self.nbin)
+        return time_quad(self.time, self.ntgrid)[0]
 
     @cached_property()
-    def ngrid(self):
+    def tweights(self):
 
-        return 5
+        return time_quad(self.time, self.ntgrid)[1]
 
     @cached_property()
     def egrid(self):
 
-        scale = np.linspace(0.0, 1.0, self.ngrid, dtype=float)
-
+        scale = np.linspace(0.0, 1.0, self.negrid, dtype=float)
         egrid = self.ebin[:, [0]] + (self.ebin[:, [1]] - self.ebin[:, [0]]) * scale
-
         np.maximum(egrid, 1e-10, out=egrid)
 
-        return egrid.ravel()
+        ntnode = len(self.tnodes)
+        if ntnode == 1:
+            return egrid.ravel()
+
+        return np.repeat(egrid[:, None, :], ntnode, axis=1).ravel()
 
     @cached_property()
     def tgrid(self):
 
-        return np.repeat(self.tarr[:, None], self.ngrid, axis=1).ravel()
+        ntnode = len(self.tnodes)
+        if ntnode == 1:
+            return np.repeat(self.tnodes[0], self.nebin * self.negrid)
+
+        return np.tile(np.repeat(self.tnodes, self.negrid), self.nebin)
 
     @cached_property()
     def src_efficiency(self):
@@ -1727,16 +1824,6 @@ class DataUnit:
     def rsp_re_chbin_width(self):
 
         return np.diff(self.rsp_re_chbin, axis=1).reshape(1, -1)[0]
-
-    @cached_property()
-    def rsp_chbin_tarr(self):
-
-        return np.repeat(self.time, self.rsp_chbin_mean.shape[0])
-
-    @cached_property()
-    def rsp_re_chbin_tarr(self):
-
-        return np.repeat(self.time, self.rsp_re_chbin_mean.shape[0])
 
     @cached_property(lambda self: self.pvalues[-2:])
     def rsp_drm(self):

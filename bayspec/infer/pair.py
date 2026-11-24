@@ -103,43 +103,30 @@ class Pair:
 
     def _convolve(self):
 
-        flat_phtflux = self.model.integ(self.data.egrid, self.data.tgrid, self.data.ngrid)
-        phtflux = [
-            flat_phtflux[i:j]
-            for (i, j) in zip(self.data.bin_start, self.data.bin_stop, strict=False)
+        return [
+            np.dot(pf, drm)
+            for (pf, drm) in zip(
+                self.model._integ_data(self.data), self.data.corr_rsp_drm, strict=False
+            )
         ]
-        ctsrate = [
-            np.dot(pf, drm) for (pf, drm) in zip(phtflux, self.data.corr_rsp_drm, strict=False)
-        ]
-
-        return ctsrate
 
     def _convolve_f64(self):
 
-        flat_phtflux = self.model.integ(self.data.egrid, self.data.tgrid, self.data.ngrid)
-        phtflux = [
-            flat_phtflux[i:j]
-            for (i, j) in zip(self.data.bin_start, self.data.bin_stop, strict=False)
-        ]
-        ctsrate = [
+        return [
             np.dot(pf, drm).astype(np.float64)
-            for (pf, drm) in zip(phtflux, self.data.corr_rsp_drm, strict=False)
+            for (pf, drm) in zip(
+                self.model._integ_data(self.data), self.data.corr_rsp_drm, strict=False
+            )
         ]
-
-        return ctsrate
 
     def _re_convolve(self):
 
-        flat_phtflux = self.model.integ(self.data.egrid, self.data.tgrid, self.data.ngrid)
-        phtflux = [
-            flat_phtflux[i:j]
-            for (i, j) in zip(self.data.bin_start, self.data.bin_stop, strict=False)
+        return [
+            np.dot(pf, drm)
+            for (pf, drm) in zip(
+                self.model._integ_data(self.data), self.data.corr_rsp_re_drm, strict=False
+            )
         ]
-        re_ctsrate = [
-            np.dot(pf, drm) for (pf, drm) in zip(phtflux, self.data.corr_rsp_re_drm, strict=False)
-        ]
-
-        return re_ctsrate
 
     @property
     def conv_ctsrate(self):
@@ -187,56 +174,32 @@ class Pair:
     def phtspec_at_rsp(self):
         """Photon spectrum sampled at the response channel midpoints."""
 
-        return [
-            self.model.phtspec(E, T)
-            for (E, T) in zip(self.data.rsp_chbin_mean, self.data.rsp_chbin_tarr, strict=False)
-        ]
+        return self.model._spec_at_rsp(self.model.phtspec, self.data)
 
     @property
     def re_phtspec_at_rsp(self):
 
-        return [
-            self.model.phtspec(E, T)
-            for (E, T) in zip(
-                self.data.rsp_re_chbin_mean, self.data.rsp_re_chbin_tarr, strict=False
-            )
-        ]
+        return self.model._spec_at_rsp(self.model.phtspec, self.data, rebin=True)
 
     @property
     def flxspec_at_rsp(self):
 
-        return [
-            self.model.flxspec(E, T)
-            for (E, T) in zip(self.data.rsp_chbin_mean, self.data.rsp_chbin_tarr, strict=False)
-        ]
+        return self.model._spec_at_rsp(self.model.flxspec, self.data)
 
     @property
     def re_flxspec_at_rsp(self):
 
-        return [
-            self.model.flxspec(E, T)
-            for (E, T) in zip(
-                self.data.rsp_re_chbin_mean, self.data.rsp_re_chbin_tarr, strict=False
-            )
-        ]
+        return self.model._spec_at_rsp(self.model.flxspec, self.data, rebin=True)
 
     @property
     def ergspec_at_rsp(self):
 
-        return [
-            self.model.ergspec(E, T)
-            for (E, T) in zip(self.data.rsp_chbin_mean, self.data.rsp_chbin_tarr, strict=False)
-        ]
+        return self.model._spec_at_rsp(self.model.ergspec, self.data)
 
     @property
     def re_ergspec_at_rsp(self):
 
-        return [
-            self.model.ergspec(E, T)
-            for (E, T) in zip(
-                self.data.rsp_re_chbin_mean, self.data.rsp_re_chbin_tarr, strict=False
-            )
-        ]
+        return self.model._spec_at_rsp(self.model.ergspec, self.data, rebin=True)
 
     @staticmethod
     def _x_to_y(y, x):
@@ -306,8 +269,10 @@ class Pair:
 
         ctsrate = [np.sum(cr) for cr in self.data.net_ctsrate]
         ergflux = [
-            np.sum([self.model.ergflux(emin, emax, 1000, time) for emin, emax in notc])
-            for notc, time in zip(self.data.notcs, self.data.times, strict=False)
+            np.sum([self.model.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in notc])
+            for notc, time, ntgrid in zip(
+                self.data.notcs, self.data.times, self.data.ntgrid, strict=False
+            )
         ]
 
         return [flux / rate for (flux, rate) in zip(ergflux, ctsrate, strict=False)]
@@ -318,8 +283,10 @@ class Pair:
 
         ctsrate = [np.sum(cr) for cr in self.conv_ctsrate]
         ergflux = [
-            np.sum([self.model.ergflux(emin, emax, 1000, time) for emin, emax in notc])
-            for notc, time in zip(self.data.notcs, self.data.times, strict=False)
+            np.sum([self.model.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in notc])
+            for notc, time, ntgrid in zip(
+                self.data.notcs, self.data.times, self.data.ntgrid, strict=False
+            )
         ]
 
         return [flux / rate for (flux, rate) in zip(ergflux, ctsrate, strict=False)]

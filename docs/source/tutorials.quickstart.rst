@@ -301,8 +301,8 @@ It covers the three stages of a typical session:
 
 .. code:: ipython3
 
-    ergflux = model.best_ergflux(emin=10, emax=1000, ngrid=1000)
-    ergflux_sample = model.ergflux_sample(emin=10, emax=1000, ngrid=1000)
+    ergflux = model.best_ergflux(emin=10, emax=1000, negrid=1000)
+    ergflux_sample = model.ergflux_sample(emin=10, emax=1000, negrid=1000)
     
     print(ergflux)
     print(ergflux_sample)
