@@ -696,7 +696,7 @@ class Plot:
 
             obs_y = cls.data.net_ctsrate
             obs_y_e = cls.data.net_ctsrate_error
-            mo_y = cls.model.conv_ctsrate
+            mo_y = cls.conv_ctsrate
             res_y = list(map(lambda oi, mi, si: (oi - mi) / si, obs_y, mo_y, obs_y_e))
 
         elif style == 'CE':
@@ -704,7 +704,7 @@ class Plot:
 
             obs_y = cls.data.net_ctsspec
             obs_y_e = cls.data.net_ctsspec_error
-            mo_y = cls.model.conv_ctsspec
+            mo_y = cls.conv_ctsspec
             res_y = list(map(lambda oi, mi, si: (oi - mi) / si, obs_y, mo_y, obs_y_e))
 
         elif style == 'NE':
