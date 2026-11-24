@@ -10,6 +10,7 @@ covariance-driven bootstrap sampling.
 
 from collections import OrderedDict
 from collections.abc import Callable
+from contextlib import contextmanager
 import ctypes
 import json
 import os
@@ -260,6 +261,7 @@ class Infer:
 
         pid = 0
         all_params = list()
+        idpid = self.idpid
 
         for i, md in enumerate(self.Model + self.Data):
             cls = 'model' if i < self.nparis else 'data'
@@ -268,9 +270,19 @@ class Infer:
                 for pl, pr in params.items():
                     pid += 1
 
-                    self_id = self.idpid[str(id(pr))]
-                    mate_id = [self.idpid[str(id(mate))] for mate in pr.mates]
-                    mates = self_id.union(*mate_id)
+                    visited = {id(pr)}
+                    stack = list(pr.mates)
+                    mates = set(idpid[str(id(pr))])
+                    while stack:
+                        cur = stack.pop()
+                        cid = id(cur)
+                        if cid in visited:
+                            continue
+                        visited.add(cid)
+                        key = str(cid)
+                        if key in idpid:
+                            mates.update(idpid[key])
+                        stack.extend(cur.mates)
                     mates.remove(str(pid))
 
                     all_params.append(
@@ -290,36 +302,70 @@ class Infer:
 
         return all_params
 
+    def _struct_state(self):
+        """Return lightweight signature of bound configs and parameter structure."""
+
+        cfgs = tuple(
+            (id(cg), getattr(cg, 'version', 0))
+            for md in (self.Model + self.Data)
+            for config in md.cdicts.values()
+            for cg in config.values()
+        )
+        pars = tuple(
+            (id(pr), getattr(pr, 'struct_version', 0))
+            for md in (self.Model + self.Data)
+            for params in md.pdicts.values()
+            for pr in params.values()
+        )
+
+        return (cfgs, pars)
+
+    def _sync_free(self):
+        """Refresh cached ``free_*`` views if any bound config, freeze, or link changed."""
+
+        if not hasattr(self, '_struct_snapshot'):
+            return
+
+        if self._struct_state() != self._struct_snapshot:
+            self._you_free()
+
     def _you_free(self):
         """Rebuild the ``free_*`` caches by walking ``all_params`` once.
 
-        A parameter is free if it is not ``frozen`` and no earlier slot
-        that shares its underlying :class:`Par` has already claimed the
-        free-parameter slot.
+        A parameter component is frozen if any active slot in its linked
+        connected component is ``frozen``, regardless of model ordering.
+        Otherwise, the first slot in each unfrozen component claims the
+        free-parameter representative.
         """
 
-        unfree_par = set()
+        all_params = self.all_params
+        par_map = self.par
+
+        frozen_pids = set()
+        for param in all_params:
+            if param['Frozen']:
+                frozen_pids.add(param['par#'])
+                frozen_pids.update(param['Mates'])
+
+        claimed = set(frozen_pids)
         self._free_par = SuperDict()
         self._free_params = list()
 
-        for param in self.all_params:
+        for param in all_params:
             pid = param['par#']
-
-            if param['Frozen']:
-                unfree_par.update(param['Mates'])
-
-            else:
-                if pid not in unfree_par:
-                    self._free_par[pid] = self.par[pid]
-                    self._free_params.append(param)
-                    unfree_par.update(param['Mates'])
-                else:
-                    unfree_par.update(param['Mates'])
+            if pid not in claimed:
+                self._free_par[pid] = par_map[pid]
+                self._free_params.append(param)
+                claimed.add(pid)
+                claimed.update(param['Mates'])
 
         self._free_plabels = [param['Parameter'] for param in self._free_params]
         self._free_pvalues = [param['Value'] for param in self._free_params]
         self._free_pranges = [par.range for par in self._free_par.values()]
         self._free_nparams = len(self._free_plabels)
+
+        if hasattr(self, 'Model') and hasattr(self, 'Data'):
+            self._struct_snapshot = self._struct_state()
 
     def link(self, pids):
         """Link every :class:`Par` in ``pids`` so they share value/prior/posterior.
@@ -353,17 +399,23 @@ class Infer:
     def free_par(self):
         """:class:`SuperDict` of the free :class:`Par` instances keyed by ``par#``."""
 
+        self._sync_free()
+
         return self._free_par
 
     @property
     def free_params(self):
         """Rows from :attr:`all_params` restricted to the free parameters."""
 
+        self._sync_free()
+
         return self._free_params
 
     @property
     def free_plabels(self):
         """LaTeX-decorated labels of the free parameters, in canonical order."""
+
+        self._sync_free()
 
         return self._free_plabels
 
@@ -373,7 +425,7 @@ class Infer:
 
         return [
             pl.replace('$', '').replace('{', '').replace('}', '').replace('\\', '')
-            for pl in self._free_plabels
+            for pl in self.free_plabels
         ]
 
     @property
@@ -398,17 +450,23 @@ class Infer:
     def free_pvalues(self):
         """Current values of every free parameter."""
 
+        self._sync_free()
+
         return self._free_pvalues
 
     @property
     def free_pranges(self):
         """Per-parameter ``(low, high)`` plausible ranges used by minimisers."""
 
+        self._sync_free()
+
         return self._free_pranges
 
     @property
     def free_nparams(self):
         """Number of free parameters."""
+
+        self._sync_free()
 
         return self._free_nparams
 
@@ -573,138 +631,124 @@ class Infer:
     @property
     def data_phtspec(self):
 
-        return [value for data in self.Data for value in data.deconv_phtspec]
+        return [value for pair in self.Pair for value in pair.deconv_phtspec]
 
     @property
     def data_re_phtspec(self):
 
-        return [value for data in self.Data for value in data.deconv_re_phtspec]
+        return [value for pair in self.Pair for value in pair.deconv_re_phtspec]
 
     @property
     def data_phtspec_error(self):
 
-        return [value for data in self.Data for value in data.deconv_phtspec_error]
+        return [value for pair in self.Pair for value in pair.deconv_phtspec_error]
 
     @property
     def data_re_phtspec_error(self):
 
-        return [value for data in self.Data for value in data.deconv_re_phtspec_error]
+        return [value for pair in self.Pair for value in pair.deconv_re_phtspec_error]
 
     @property
     def data_flxspec(self):
 
-        return [value for data in self.Data for value in data.deconv_flxspec]
+        return [value for pair in self.Pair for value in pair.deconv_flxspec]
 
     @property
     def data_re_flxspec(self):
 
-        return [value for data in self.Data for value in data.deconv_re_flxspec]
+        return [value for pair in self.Pair for value in pair.deconv_re_flxspec]
 
     @property
     def data_flxspec_error(self):
 
-        return [value for data in self.Data for value in data.deconv_flxspec_error]
+        return [value for pair in self.Pair for value in pair.deconv_flxspec_error]
 
     @property
     def data_re_flxspec_error(self):
 
-        return [value for data in self.Data for value in data.deconv_re_flxspec_error]
+        return [value for pair in self.Pair for value in pair.deconv_re_flxspec_error]
 
     @property
     def data_ergspec(self):
 
-        return [value for data in self.Data for value in data.deconv_ergspec]
+        return [value for pair in self.Pair for value in pair.deconv_ergspec]
 
     @property
     def data_re_ergspec(self):
 
-        return [value for data in self.Data for value in data.deconv_re_ergspec]
+        return [value for pair in self.Pair for value in pair.deconv_re_ergspec]
 
     @property
     def data_ergspec_error(self):
 
-        return [value for data in self.Data for value in data.deconv_ergspec_error]
+        return [value for pair in self.Pair for value in pair.deconv_ergspec_error]
 
     @property
     def data_re_ergspec_error(self):
 
-        return [value for data in self.Data for value in data.deconv_re_ergspec_error]
+        return [value for pair in self.Pair for value in pair.deconv_re_ergspec_error]
 
     @property
     def model_ctsrate(self):
 
-        return [value for model in self.Model for value in model.conv_ctsrate]
+        return [value for pair in self.Pair for value in pair.conv_ctsrate]
 
     @property
     def model_re_ctsrate(self):
 
-        return [value for model in self.Model for value in model.conv_re_ctsrate]
+        return [value for pair in self.Pair for value in pair.conv_re_ctsrate]
 
     @property
     def model_ctsspec(self):
 
-        return [value for model in self.Model for value in model.conv_ctsspec]
+        return [value for pair in self.Pair for value in pair.conv_ctsspec]
 
     @property
     def model_re_ctsspec(self):
 
-        return [value for model in self.Model for value in model.conv_re_ctsspec]
+        return [value for pair in self.Pair for value in pair.conv_re_ctsspec]
 
     @property
     def model_phtspec(self):
 
-        return [value for model in self.Model for value in model.phtspec_at_rsp]
+        return [value for pair in self.Pair for value in pair.phtspec_at_rsp]
 
     @property
     def model_re_phtspec(self):
 
-        return [value for model in self.Model for value in model.re_phtspec_at_rsp]
+        return [value for pair in self.Pair for value in pair.re_phtspec_at_rsp]
 
     @property
     def model_flxspec(self):
 
-        return [value for model in self.Model for value in model.flxspec_at_rsp]
+        return [value for pair in self.Pair for value in pair.flxspec_at_rsp]
 
     @property
     def model_re_flxspec(self):
 
-        return [value for model in self.Model for value in model.re_flxspec_at_rsp]
+        return [value for pair in self.Pair for value in pair.re_flxspec_at_rsp]
 
     @property
     def model_ergspec(self):
 
-        return [value for model in self.Model for value in model.ergspec_at_rsp]
+        return [value for pair in self.Pair for value in pair.ergspec_at_rsp]
 
     @property
     def model_re_ergspec(self):
 
-        return [value for model in self.Model for value in model.re_ergspec_at_rsp]
+        return [value for pair in self.Pair for value in pair.re_ergspec_at_rsp]
 
     @property
     def residual(self):
         """Per-unit sigma residuals aggregated across every pair."""
 
-        return list(
-            map(
-                lambda oi, mi, si: (oi - mi) / si,
-                self.data_ctsrate,
-                self.model_ctsrate,
-                self.data_ctsrate_error,
-            )
-        )
+        return [value for pair in self.Pair for value in pair.residual]
 
     @property
     def re_residual(self):
         """Per-unit sigma residuals on the re-binned grid."""
 
-        return list(
-            map(
-                lambda oi, mi, si: (oi - mi) / si,
-                self.data_re_ctsrate,
-                self.model_re_ctsrate,
-                self.data_re_ctsrate_error,
-            )
-        )
+        return [value for pair in self.Pair for value in pair.re_residual]
 
     @property
     def prior_list(self):
@@ -722,10 +766,11 @@ class Infer:
     def logprior(self):
         """Joint log-prior; ``-inf`` when the prior vanishes."""
 
-        if self.prior == 0:
+        prior = self.prior
+        if prior == 0:
             return -np.inf
         else:
-            return np.log(self.prior)
+            return np.log(prior)
 
     @property
     def weight_list(self):
@@ -864,8 +909,53 @@ class Infer:
     def at_par(self, theta):
         """Write free-parameter values from the 1-indexed sequence ``theta``."""
 
+        free_par = self.free_par
+        if len(theta) != len(free_par):
+            raise ValueError(f'Expected {len(free_par)} free parameter values, got {len(theta)}.')
+
         for i, thi in enumerate(theta):
-            self.free_par[i + 1].val = thi
+            free_par[i + 1].val = thi
+
+    @staticmethod
+    def _same_val(a, b):
+        """Compare scalar or array parameter values safely."""
+
+        if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+            try:
+                return np.array_equal(a, b, equal_nan=True)
+            except TypeError:
+                return np.array_equal(a, b)
+
+        return a == b or (a != a and b != b)
+
+    @contextmanager
+    def _temp_state(self, theta=None, cfg_vals=None, par_vals=None):
+        """Temporarily apply configs/parameters and unconditionally restore live state."""
+
+        live_cfgs = [(cg, cg.val) for cg, _ in (cfg_vals or ())]
+        live_pars = {}
+        for pr, _ in par_vals or ():
+            live_pars.setdefault(id(pr), (pr, pr.val))
+        for pr in self.free_par.values():
+            live_pars.setdefault(id(pr), (pr, pr.val))
+
+        try:
+            for cg, val in cfg_vals or ():
+                if not self._same_val(cg.val, val):
+                    cg.val = val
+            for pr, val in par_vals or ():
+                if not self._same_val(pr.val, val):
+                    pr.val = val
+            if theta is not None:
+                self.at_par(theta)
+            yield
+        finally:
+            for cg, val in live_cfgs:
+                if not self._same_val(cg.val, val):
+                    cg.val = val
+            for pr, val in live_pars.values():
+                if not self._same_val(pr.val, val):
+                    pr.val = val
 
     @property
     def logprior_func(self):
@@ -929,10 +1019,11 @@ class Infer:
         """
 
         if self.prior_transform_func is None:
+            free_par = self.free_par
             theta = np.array(cube)
 
             for i, cui in enumerate(cube):
-                theta[i] = self.free_par[i + 1].prior.ppf(cui)
+                theta[i] = free_par[i + 1].prior.ppf(cui)
 
             return theta
 
@@ -1008,6 +1099,18 @@ class BayesInfer(Infer):
         super().__init__(pairs=pairs)
 
         self.inference_type = 'Bayesian Inference'
+
+    def _clear_sampler_outputs(self):
+        """Drop sampler-specific outputs from any previous run on this instance."""
+
+        for attr in (
+            'posterior_sample',
+            'logevidence',
+            'logevidence_err',
+            'mcmc_chain',
+            'sampler_type',
+        ):
+            self.__dict__.pop(attr, None)
 
     def multinest_prior_transform(self, cube):
         """MultiNest-facing wrapper around :meth:`prior_transform`."""
@@ -1148,6 +1251,7 @@ class BayesInfer(Infer):
 
         from .analyzer import Posterior
 
+        self._clear_sampler_outputs()
         self.sampler_type = 'nested'
 
         self._you_free()
@@ -1280,6 +1384,7 @@ class BayesInfer(Infer):
 
         from .analyzer import Posterior
 
+        self._clear_sampler_outputs()
         self.sampler_type = 'mcmc'
 
         self._you_free()

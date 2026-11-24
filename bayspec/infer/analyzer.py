@@ -20,7 +20,7 @@ from scipy.special import logsumexp
 
 from ..util.info import Info
 from ..util.post import Post
-from ..util.tools import clear_memoized, json_dump, memoized
+from ..util.tools import SuperDict, clear_memoized, json_dump, memoized
 from .infer import BayesInfer, Infer, MaxLikeFit
 
 
@@ -77,11 +77,172 @@ class SampleAnalyzer(Infer):
         if not isinstance(new_infer, Infer):
             raise TypeError('expected an instance of Infer')
 
-        self._infer = new_infer
-        self.__dict__.update(new_infer.__dict__)
+        new_infer._sync_free()
 
-        self._check_sample()
-        self._allot_post()
+        old_dict = self.__dict__.copy()
+        old_bound = set(old_dict.get('_bound_keys', ()))
+        base_keys = set(old_dict) - old_bound
+        old_pars = [(pr, pr.val, pr.post) for pr in getattr(new_infer, '_free_par', {}).values()]
+        try:
+            for key in old_bound:
+                self.__dict__.pop(key, None)
+            clear_memoized(self)
+
+            self._infer = new_infer
+            self.__dict__.update(new_infer.__dict__)
+
+            # Snapshot free-parameter metadata so later config edits or refits on the
+            # underlying models cannot rebind or overwrite this historical result.
+            if hasattr(new_infer, '_pairs'):
+                self._pairs = list(new_infer._pairs)
+            if hasattr(new_infer, '_free_par'):
+                self._free_par = SuperDict(new_infer._free_par.items())
+            if hasattr(new_infer, '_free_params'):
+                self._free_params = [dict(row) for row in new_infer._free_params]
+            if hasattr(new_infer, '_free_plabels'):
+                self._free_plabels = list(new_infer._free_plabels)
+            if hasattr(new_infer, '_free_pvalues'):
+                self._free_pvalues = list(new_infer._free_pvalues)
+            if hasattr(new_infer, '_free_pranges'):
+                self._free_pranges = list(new_infer._free_pranges)
+            if hasattr(new_infer, '_free_nparams'):
+                self._free_nparams = new_infer._free_nparams
+
+            self._check_sample()
+            self._allot_post()
+            self._capture_snapshot()
+            self._bound_keys = (set(self.__dict__) - base_keys) | {'_bound_keys'}
+        except Exception:
+            self.__dict__.clear()
+            self.__dict__.update(old_dict)
+            for pr, val, post in old_pars:
+                if not self._same_val(pr.val, val):
+                    pr.val = val
+                pr.post = post
+            raise
+
+    def _custom_stat_snapshot(self):
+        """Build a self-consistent summary table when a custom likelihood callback is active."""
+
+        best_stat = -2.0 * float(self.max_loglike)
+        npt = int(self.npoint)
+        dof = int(self.dof)
+
+        return OrderedDict(
+            [
+                ('Data', ['Custom', 'Total']),
+                ('Model', ['Custom', 'Total']),
+                ('Statistic', ['custom_loglike', 'stat/dof']),
+                ('Value', [best_stat, f'{best_stat:.3f}/{dof:d}']),
+                ('Bins', [npt, npt]),
+            ]
+        )
+
+    def _capture_stat_snapshot(self):
+        """Freeze the fit-statistic table without forcing built-in calls on custom likelihoods."""
+
+        if getattr(self, '_loglike_func', None) is not None:
+            self._stat_snapshot = self._custom_stat_snapshot()
+            return
+
+        if hasattr(self, 'Data') and hasattr(self, 'Model') and hasattr(self, 'Pair'):
+            with self._temp_state(theta=self.par_best):
+                self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
+
+    def _capture_snapshot(self):
+        """Capture immutable configuration, parameter, replay, and statistic snapshots."""
+
+        if hasattr(self, 'Model') and hasattr(self, 'Data'):
+            self._all_config_snapshot = [dict(row) for row in super().all_config]
+            self._all_params_snapshot = [
+                dict(row, Mates=set(row['Mates'])) for row in super().all_params
+            ]
+            self._cfg_snapshot = [(cg, cg.val) for cg in self.cfg.values()]
+            self._par_snapshot = [(pr, pr.val) for pr in self.par.values()]
+
+        self._capture_stat_snapshot()
+
+    def _replay_state(self, theta=None):
+        """Return a context manager that replays this snapshot's state and restores live models."""
+
+        return self._temp_state(
+            theta=theta,
+            cfg_vals=getattr(self, '_cfg_snapshot', None),
+            par_vals=getattr(self, '_par_snapshot', None),
+        )
+
+    @property
+    def pairs(self):
+        """Read-only copy of the paired ``(Data, Model)`` tuples."""
+
+        return list(self._pairs)
+
+    @pairs.setter
+    def pairs(self, new_pairs):
+        """Reject in-place pair replacement on a completed analyzer."""
+
+        raise RuntimeError(
+            'Cannot replace pairs on a completed SampleAnalyzer; '
+            'assign a new Infer via analyzer.infer = new_infer or create a new analyzer.'
+        )
+
+    def append(self, *pair):
+        """Reject in-place pair appending on a completed analyzer."""
+
+        raise RuntimeError(
+            'Cannot append pairs to a completed SampleAnalyzer; '
+            'modify the source Infer and create a new analyzer.'
+        )
+
+    def _sync_free(self):
+        """Completed analyzers preserve their snapshot and never rebind on config edits."""
+
+        return
+
+    def _you_free(self):
+        """Completed analyzers preserve their snapshot and never rebind free parameters."""
+
+        return
+
+    @property
+    def all_config(self):
+        """Frozen configuration rows captured when this analyzer was constructed."""
+
+        snapshot = getattr(self, '_all_config_snapshot', None)
+        if snapshot is not None:
+            return [dict(row) for row in snapshot]
+
+        return super().all_config
+
+    @property
+    def all_params(self):
+        """Frozen parameter rows captured when this analyzer was constructed."""
+
+        snapshot = getattr(self, '_all_params_snapshot', None)
+        if snapshot is not None:
+            return [dict(row, Mates=set(row['Mates'])) for row in snapshot]
+
+        return super().all_params
+
+    @property
+    def npoint(self):
+        """Total number of fitted data points captured when this analyzer was built."""
+
+        snapshot = getattr(self, '_npoint_snapshot', None)
+        if snapshot is not None:
+            return snapshot
+
+        return super().npoint
+
+    @property
+    def npoint_list(self):
+        """Per-unit fitted point counts captured when this analyzer was built."""
+
+        snapshot = getattr(self, '_npoint_list_snapshot', None)
+        if snapshot is not None:
+            return snapshot.copy()
+
+        return super().npoint_list
 
     def _check_sample(self):
         """Load parameter draws and eagerly evaluate their probability terms."""
@@ -115,6 +276,14 @@ class SampleAnalyzer(Infer):
 
         self.loglike_sample = np.sum(self.pointwise_loglike_sample, axis=1)
         self.logprob_sample = self.loglike_sample + self.logprior_sample
+        self._npoint_snapshot = int(self.pointwise_loglike_sample.shape[1])
+        if hasattr(self, 'Pair') and len(self.Pair) > 0:
+            try:
+                npl = np.asarray(super().npoint_list, dtype=int).copy()
+            except Exception:
+                npl = None
+            if npl is not None and int(np.sum(npl)) == self._npoint_snapshot:
+                self._npoint_list_snapshot = npl
 
     def _calc_pointwise_loglike_sample(self):
         """Evaluate fitted-channel log-likelihoods for every parameter draw."""
@@ -132,11 +301,24 @@ class SampleAnalyzer(Infer):
 
         raise NotImplementedError
 
+    @property
+    def _active_posts(self):
+        """Return this analyzer's own frozen :class:`Post` objects."""
+
+        posts = getattr(self, '_posts', None)
+        if posts is not None:
+            return posts
+
+        return [par.post for par in self._free_par.values()]
+
     def _allot_post(self):
         """Attach a :class:`Post` to every free parameter and seed the best-fit CI."""
 
+        self._posts = []
         for i in range(self.free_nparams):
-            self.free_par[i + 1].post = Post(self.param_sample[:, i], self._ranking_sample)
+            post = Post(self.param_sample[:, i], self._ranking_sample)
+            self._posts.append(post)
+            self.free_par[i + 1].post = post
 
         self._allot_best_ci(q=0.6827)
         self.at_par(self.par_best)
@@ -156,8 +338,8 @@ class SampleAnalyzer(Infer):
             if np.array(
                 [(ci[0] <= sample[i] <= ci[1]) for i, ci in enumerate(self.par_interval(q))]
             ).all():
-                for par, value in zip(self.free_par.values(), sample, strict=False):
-                    par.post.best_ci = value
+                for post, value in zip(self._active_posts, sample, strict=False):
+                    post.best_ci = value
 
                 break
 
@@ -211,31 +393,31 @@ class SampleAnalyzer(Infer):
     def par_mean(self):
         """Per-parameter posterior means drawn from each :class:`Post`."""
 
-        return [par.post.mean for par in self.free_par.values()]
+        return [post.mean for post in self._active_posts]
 
     @property
     def par_median(self):
         """Per-parameter posterior medians."""
 
-        return [par.post.median for par in self.free_par.values()]
+        return [post.median for post in self._active_posts]
 
     @property
     def par_best(self):
         """Per-parameter draws with the highest analyzer ranking score."""
 
-        return [par.post.best for par in self.free_par.values()]
+        return [post.best for post in self._active_posts]
 
     @property
     def par_best_ci(self):
         """Per-parameter draw selected via :meth:`_allot_best_ci`."""
 
-        return [par.post.best_ci for par in self.free_par.values()]
+        return [post.best_ci for post in self._active_posts]
 
     @property
     def par_truth(self):
         """Per-parameter truth value stored in each :class:`Post`, or ``None``."""
 
-        return [par.post.truth for par in self.free_par.values()]
+        return [post.truth for post in self._active_posts]
 
     def par_quantile(self, q):
         """Per-parameter ``q``-quantile of the posterior.
@@ -244,36 +426,36 @@ class SampleAnalyzer(Infer):
             q: Probability or array of probabilities in ``[0, 1]``.
         """
 
-        return [par.post.quantile(q) for par in self.free_par.values()]
+        return [post.quantile(q) for post in self._active_posts]
 
     def par_interval(self, q):
         """Per-parameter central ``q``-credible interval."""
 
-        return [par.post.interval(q) for par in self.free_par.values()]
+        return [post.interval(q) for post in self._active_posts]
 
     @property
     def par_Isigma(self):
         """Per-parameter one-sigma credible interval."""
 
-        return [par.post.Isigma for par in self.free_par.values()]
+        return [post.Isigma for post in self._active_posts]
 
     @property
     def par_IIsigma(self):
         """Per-parameter two-sigma credible interval."""
 
-        return [par.post.IIsigma for par in self.free_par.values()]
+        return [post.IIsigma for post in self._active_posts]
 
     @property
     def par_IIIsigma(self):
         """Per-parameter three-sigma credible interval."""
 
-        return [par.post.IIIsigma for par in self.free_par.values()]
+        return [post.IIIsigma for post in self._active_posts]
 
     @property
     def par_ninety_percent(self):
         """Per-parameter 90% credible interval."""
 
-        return [par.post.ninety_percent for par in self.free_par.values()]
+        return [post.ninety_percent for post in self._active_posts]
 
     def par_error(self, par, q=0.6827):
         """Per-parameter asymmetric errors of ``par`` against the ``q``-interval.
@@ -341,9 +523,7 @@ class SampleAnalyzer(Infer):
     def free_par_info(self):
         """Tabular :class:`Info` of free parameters with posterior summaries."""
 
-        self._you_free()
-
-        free_params = self.free_params.copy()
+        free_params = [dict(row) for row in self.free_params]
 
         free_params = Info.list_dict_to_dict(free_params)
 
@@ -371,9 +551,16 @@ class SampleAnalyzer(Infer):
     def stat_info(self):
         """Tabular :class:`Info` of the fit statistic evaluated at the best fit."""
 
-        self.at_par(self.par_best)
+        snapshot = getattr(self, '_stat_snapshot', None)
+        if snapshot is not None:
+            return Info.from_dict(OrderedDict((k, list(v)) for k, v in snapshot.items()))
 
-        all_stat = self.all_stat.copy()
+        par_now = [par.val for par in self.free_par.values()]
+        try:
+            self.at_par(self.par_best)
+            all_stat = self.all_stat.copy()
+        finally:
+            self.at_par(par_now)
 
         return Info.from_dict(all_stat)
 
@@ -837,17 +1024,48 @@ class Bootstrap(SampleAnalyzer):
         super()._allot_post()
         self._allot_truth()
         self.at_par(self.par_truth)
+        if hasattr(self, 'Pair'):
+            try:
+                self._max_loglike_snapshot = float(self.loglike)
+            except Exception:
+                self._max_loglike_snapshot = float(self.loglike_sample[0])
+
+    def _capture_stat_snapshot(self):
+        """Freeze the fit-statistic table matching the maximum-likelihood objective."""
+
+        if hasattr(self, 'Data') and hasattr(self, 'Model') and hasattr(self, 'Pair'):
+            try:
+                with self._temp_state(theta=self.par_best):
+                    self._stat_snapshot = OrderedDict(
+                        (k, list(v)) for k, v in self.all_stat.items()
+                    )
+                return
+            except Exception:
+                if getattr(self, '_loglike_func', None) is None:
+                    raise
+
+        if getattr(self, '_loglike_func', None) is not None:
+            self._stat_snapshot = self._custom_stat_snapshot()
 
     def _allot_truth(self):
         """Store the first bootstrap row (the best fit) as each parameter's truth."""
 
-        for par, value in zip(self.free_par.values(), self.param_sample[0].tolist(), strict=False):
-            par.post.truth = value
+        for post, value in zip(self._active_posts, self.param_sample[0].tolist(), strict=False):
+            post.truth = value
 
     @property
     def max_loglike(self):
         """Log-likelihood evaluated at the best-fit truth vector."""
 
-        self.at_par(self.par_truth)
+        snapshot = getattr(self, '_max_loglike_snapshot', None)
+        if snapshot is not None:
+            return snapshot
 
-        return self.loglike
+        par_now = [par.val for par in self.free_par.values()]
+        try:
+            self.at_par(self.par_truth)
+            val = float(self.loglike)
+        finally:
+            self.at_par(par_now)
+
+        return val

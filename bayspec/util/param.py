@@ -42,11 +42,12 @@ class Par:
         self._prior = prior
         self._post = post
         self._version = 0
+        self._struct_version = 0
+        self._frozen = bool(frozen)
 
         self.comment = comment
         self.scale = scale
         self.unit = unit
-        self.frozen = frozen
         self.mates = set()
 
     @property
@@ -59,10 +60,12 @@ class Par:
         """Set ``val`` and propagate it to every linked mate; bumps ``version``."""
 
         self._val = new_val
+        cur_val = self.val
 
         for mate in self.mates:
-            if mate.val != self.val:
-                mate.val = self.val
+            mate_val = mate.val
+            if mate_val != cur_val and not (mate_val != mate_val and cur_val != cur_val):
+                mate.val = cur_val
 
         self._bump_version()
 
@@ -79,6 +82,45 @@ class Par:
 
         return self._version
 
+    def _bump_struct_version(self):
+
+        self._struct_version += 1
+
+    def _bump_linked_struct_version(self, other=None):
+        """Bump ``struct_version`` on every ``Par`` reachable from ``self``/``other``."""
+
+        visited = set()
+        stack = [self] if other is None else [self, other]
+        while stack:
+            cur = stack.pop()
+            cid = id(cur)
+            if cid in visited:
+                continue
+            visited.add(cid)
+            cur._bump_struct_version()
+            stack.extend(cur.mates)
+
+    @property
+    def struct_version(self):
+        """Monotonic counter bumped when ``frozen`` or ``mates`` membership changes."""
+
+        return self._struct_version
+
+    @property
+    def frozen(self):
+        """Whether this parameter is held fixed during inference."""
+
+        return self._frozen
+
+    @frozen.setter
+    def frozen(self, new_frozen):
+        """Set the frozen state and bump ``struct_version`` when it changes."""
+
+        new_flag = bool(new_frozen)
+        if new_flag != self._frozen:
+            self._frozen = new_flag
+            self._bump_struct_version()
+
     @property
     def prior(self):
 
@@ -93,7 +135,10 @@ class Par:
         """
 
         if isinstance(new_prior, (Prior, type(None))):
+            changed = self._prior != new_prior
             self._prior = new_prior
+            if changed:
+                self._bump_struct_version()
         else:
             raise ValueError('Unsupported prior type')
 
@@ -159,8 +204,11 @@ class Par:
         if id(self) == id(other):
             raise ValueError('cannot link itself')
 
+        changed = other not in self.mates or self not in other.mates
         self.mates.add(other)
         other.mates.add(self)
+        if changed:
+            self._bump_linked_struct_version(other)
 
         self.val = self._val
         self.prior = self._prior
@@ -171,8 +219,11 @@ class Par:
 
         assert isinstance(other, Par)
 
+        changed = other in self.mates or self in other.mates
         self.mates.discard(other)
         other.mates.discard(self)
+        if changed:
+            self._bump_linked_struct_version(other)
 
     def frozen_at(self, new_val):
         """Set the value to ``new_val`` and freeze the parameter."""
@@ -208,13 +259,15 @@ class Par:
     def range(self):
         """Plausible range for the parameter.
 
-        Returns a collapsed point if the parameter is frozen, the full
-        uniform support for uniform priors, or the central 95% interval
-        otherwise.
+        Returns a collapsed point if the parameter is frozen, ``(-inf, inf)``
+        if unfrozen without a prior, the full uniform support for uniform
+        priors, or the central 95% interval otherwise.
         """
 
         if self.frozen:
             return (self.val,) * 2
+        elif self.prior is None:
+            return (float('-inf'), float('inf'))
         elif self.prior.expr == 'unif':
             return self.prior.interval(1.0)
         else:
@@ -276,4 +329,12 @@ class Cfg(Par):
 
         self.prior = None
         self.post = None
-        self.frozen = True
+        self._frozen = True
+
+    @Par.frozen.setter
+    def frozen(self, new_frozen):
+        """Keep ``Cfg`` permanently frozen."""
+
+        if not bool(new_frozen):
+            raise ValueError('Cfg parameters cannot be unfrozen')
+        self._frozen = True

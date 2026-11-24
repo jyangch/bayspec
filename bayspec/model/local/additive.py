@@ -1821,7 +1821,7 @@ class uzsync(Additive):
     """
 
     def __init__(self):
-        """Initialise uzsync configs; parameters switch on ``time_dependent``."""
+        """Initialise uzsync configs and persistent parameters."""
 
         self.expr = 'uzsync'
         self.comment = 'Uhm & Zhang (2014) decaying-B synchrotron model'
@@ -1837,27 +1837,45 @@ class uzsync(Additive):
         self.config['n_quad'] = Cfg(16)
         self.config['n_energy'] = Cfg(120)
 
+        self._base_params = OrderedDict()
+        self._base_params[r'log$B_0$'] = Par(1.5, unif(0, 3))
+        self._base_params[r'$b$'] = Par(1.0, unif(0, 2.5))
+        self._base_params[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
+        self._base_params[r'log$\Gamma$'] = Par(2.5, unif(1, 3.5))
+        self._base_params[r'$p$'] = Par(2.8, unif(1.5, 6.0))
+        self._base_params[r'$q$'] = Par(0.0, unif(-2, 5))
+        self._base_params[r'log$R_{inj,0}$'] = Par(47.0, unif(40, 54))
+        self._t0_par = Par(0.0, unif(-20, 20), frozen=True)
+        self._that_par = Par(1.0, unif(0.01, 20.0))
+        self._active_params = None
+        self._active_time_mode = None
+
     @cached_property(lambda self: self.config['time_dependent'].value)
     def params(self):
         """Return the parameter dict chosen by the ``time_dependent`` config flag."""
 
-        params = OrderedDict()
-        params[r'log$B_0$'] = Par(1.5, unif(0, 3))
-        params[r'$b$'] = Par(1.0, unif(0, 2.5))
-        params[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
-        params[r'log$\Gamma$'] = Par(2.5, unif(1, 3.5))
-        params[r'$p$'] = Par(2.8, unif(1.5, 6.0))
-        params[r'$q$'] = Par(0.0, unif(-2, 5))
-        params[r'log$R_{inj,0}$'] = Par(47.0, unif(40, 54))
+        if self._active_params is not None:
+            for key in self._base_params:
+                if key in self._active_params:
+                    self._base_params[key] = self._active_params[key]
+            if self._active_time_mode is True and r'$t_0$' in self._active_params:
+                self._t0_par = self._active_params[r'$t_0$']
+            elif self._active_time_mode is False and r'$\hat{t}$' in self._active_params:
+                self._that_par = self._active_params[r'$\hat{t}$']
 
-        if self.config['time_dependent'].value is True:
-            params[r'$t_0$'] = Par(0.0, unif(-20, 20), frozen=True)
+        mode = self.config['time_dependent'].value
+        params = OrderedDict(self._base_params)
+        if mode is True:
+            params[r'$t_0$'] = self._t0_par
 
-        elif self.config['time_dependent'].value is False:
-            params[r'$\hat{t}$'] = Par(1.0, unif(0.01, 20.0))
+        elif mode is False:
+            params[r'$\hat{t}$'] = self._that_par
 
         else:
             raise ValueError('Invalid value for time_dependent config.')
+
+        self._active_params = params
+        self._active_time_mode = mode
 
         return params
 
@@ -1969,7 +1987,8 @@ class uzsync(Additive):
             gamma_min: Lower bound of the electron Lorentz-factor grid.
 
         Returns:
-            Dict with keys ``'gamma'``, ``'Ne'``, ``'R'``, ``'B'``, and ``'t_hat'``.
+            Dict with keys ``'gamma'``, ``'Ne'``, ``'R'``, ``'B'``, ``'t_hat'``,
+            and ``'N_below'`` (electrons cooled below the lowest grid edge).
         """
 
         if t_obs is None:
@@ -1986,7 +2005,7 @@ class uzsync(Additive):
             if t_hat.ndim == 0:
                 t_hat = float(t_hat)
 
-        gamma_grid, Ne_grid, R_val, B_val = calc_uzsync_electrons(
+        gamma_grid, Ne_grid, R_val, B_val, N_below = calc_uzsync_electrons(
             t_hat,
             10.0 ** self.params[r'log$B_0$'].value,
             self.params[r'$b$'].value,
@@ -2003,9 +2022,17 @@ class uzsync(Additive):
             gamma_min=gamma_min,
             n_gamma=int(self.config['n_gamma'].value),
             n_quad=int(self.config['n_quad'].value),
+            return_below=True,
         )
 
-        return {'gamma': gamma_grid, 'Ne': Ne_grid, 'R': R_val, 'B': B_val, 't_hat': t_hat}
+        return {
+            'gamma': gamma_grid,
+            'Ne': Ne_grid,
+            'R': R_val,
+            'B': B_val,
+            't_hat': t_hat,
+            'N_below': N_below,
+        }
 
     def flux_density(self, E, T=None, unit='mJy'):
         r"""Return the synchrotron flux density :math:`F_\nu` in ``'mJy'`` or ``'cgs'``."""
@@ -2035,12 +2062,14 @@ class eatssync(Additive):
     The ``norm_mode`` config selects the electron injection normalization
     parameter: ``'rate'`` (default, decorrelated total comoving rate
     ``log$R_{inj,0}$`` in s\ :sup:`-1`), ``'Q0_cm'`` (``log$Q_0$`` in
-    cm\ :sup:`-1`, matching Yan et al. 2024 Table 2 and Yang et al. 2023
-    Table B1), or ``'Q0_s'`` (``log$Q_0$`` in s\ :sup:`-1`).
+    cm\ :sup:`-1`, matching Yan et al. 2024 Table 2 and empirically
+    recovering the flux scale of Yang et al. 2023 Fig. 2b, although Yang et
+    al. 2023 Table B1 labels ``Q_0`` in s\ :sup:`-1`), or ``'Q0_s'``
+    (``log$Q_0$`` in s\ :sup:`-1`).
     """
 
     def __init__(self):
-        """Initialise eatssync configs; normalization parameter switches on ``norm_mode``."""
+        """Initialise eatssync configs and persistent parameters."""
 
         self.expr = 'eatssync'
         self.comment = 'Yang+23 / Yan+24 EATS time-evolving synchrotron model'
@@ -2057,31 +2086,55 @@ class eatssync(Additive):
         self.config['n_eats'] = Cfg(48)
         self.config['n_energy'] = Cfg(120)
 
+        self._base_params = OrderedDict()
+        self._base_params[r'log$B_0$'] = Par(1.5, unif(-1, 4))
+        self._base_params[r'$\alpha_B$'] = Par(1.5, unif(0, 3))
+        self._base_params[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
+        self._base_params[r'log$\Gamma$'] = Par(2.2, unif(1, 3.5))
+        self._base_params[r'$p$'] = Par(3.0, unif(1.5, 6.0))
+        self._base_params[r'$t_{inj}$'] = Par(3.0, unif(0.01, 50.0))
+        self._base_params[r'$q$'] = Par(0.0, unif(-2, 10), frozen=True)
+        self._base_params[r'log$R_0$'] = Par(15.0, unif(12, 17))
+        self._norm_pars = {
+            'rate': Par(48.0, unif(40, 56)),
+            'Q0_cm': Par(50.0, unif(30, 65)),
+            'Q0_s': Par(60.0, unif(40, 75)),
+        }
+        self._t0_par = Par(0.0, unif(-20, 20), frozen=True)
+        self._active_params = None
+        self._active_norm_mode = None
+
     @cached_property(lambda self: self.config['norm_mode'].value)
     def params(self):
         """Return the parameter dict chosen by the ``norm_mode`` config flag."""
 
+        if self._active_params is not None:
+            for key in self._base_params:
+                if key in self._active_params:
+                    self._base_params[key] = self._active_params[key]
+            if r'$t_0$' in self._active_params:
+                self._t0_par = self._active_params[r'$t_0$']
+            if self._active_norm_mode == 'rate' and r'log$R_{inj,0}$' in self._active_params:
+                self._norm_pars['rate'] = self._active_params[r'log$R_{inj,0}$']
+            elif self._active_norm_mode in ('Q0_cm', 'Q0_s') and r'log$Q_0$' in self._active_params:
+                self._norm_pars[self._active_norm_mode] = self._active_params[r'log$Q_0$']
+
         mode = self.config['norm_mode'].value
-        params = OrderedDict()
-        params[r'log$B_0$'] = Par(1.5, unif(-1, 4))
-        params[r'$\alpha_B$'] = Par(1.5, unif(0, 3))
-        params[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
-        params[r'log$\Gamma$'] = Par(2.2, unif(1, 3.5))
-        params[r'$p$'] = Par(3.0, unif(1.5, 6.0))
-        params[r'$t_{inj}$'] = Par(3.0, unif(0.01, 50.0))
-        params[r'$q$'] = Par(0.0, unif(-2, 10), frozen=True)
-        params[r'log$R_0$'] = Par(15.0, unif(12, 17))
+        params = OrderedDict(self._base_params)
 
         if mode == 'rate':
-            params[r'log$R_{inj,0}$'] = Par(48.0, unif(40, 56))
+            params[r'log$R_{inj,0}$'] = self._norm_pars['rate']
         elif mode == 'Q0_cm':
-            params[r'log$Q_0$'] = Par(50.0, unif(30, 65))
+            params[r'log$Q_0$'] = self._norm_pars['Q0_cm']
         elif mode == 'Q0_s':
-            params[r'log$Q_0$'] = Par(60.0, unif(40, 75))
+            params[r'log$Q_0$'] = self._norm_pars['Q0_s']
         else:
             raise ValueError("Invalid norm_mode config; expected 'rate', 'Q0_cm', or 'Q0_s'.")
 
-        params[r'$t_0$'] = Par(0.0, unif(-20, 20), frozen=True)
+        params[r'$t_0$'] = self._t0_par
+
+        self._active_params = params
+        self._active_norm_mode = mode
 
         return params
 
@@ -2195,7 +2248,8 @@ class eatssync(Additive):
         2024 Fig. 2d), or ``R`` (shell radius in cm, strictly ``> R_0``).
 
         Returns:
-            Dict with keys ``'gamma'``, ``'Ne'``, ``'R'``, ``'B'``, and ``'t_src'``.
+            Dict with keys ``'gamma'``, ``'Ne'``, ``'R'``, ``'B'``, ``'t_src'``,
+            and ``'N_below'`` (electrons cooled below the lowest grid edge).
         """
 
         n_given = sum(arg is not None for arg in (t_obs, t_src, R))
@@ -2213,7 +2267,7 @@ class eatssync(Additive):
             coord = R
             coord_type = 'R'
 
-        gamma_grid, Ne_grid, R_val, B_val, t_src_val = calc_eatssync_electrons(
+        gamma_grid, Ne_grid, R_val, B_val, t_src_val, N_below = calc_eatssync_electrons(
             coord,
             10.0 ** self.params[r'log$B_0$'].value,
             self.params[r'$\alpha_B$'].value,
@@ -2232,6 +2286,7 @@ class eatssync(Additive):
             n_gamma=int(self.config['n_gamma'].value),
             n_quad=int(self.config['n_quad'].value),
             coord_type=coord_type,
+            return_below=True,
         )
 
         return {
@@ -2240,6 +2295,7 @@ class eatssync(Additive):
             'R': R_val,
             'B': B_val,
             't_src': t_src_val,
+            'N_below': N_below,
         }
 
     def flux_density(self, E, T, unit='mJy'):
@@ -2261,38 +2317,55 @@ class eatssync(Additive):
     def lightcurve(self, response_list, time_list, tarr):
         """Return model-predicted detector count-rate spectra across ``tarr``.
 
-        Evaluates every epoch in ``tarr`` in a single batched pass over the
-        shared electron-cooling grid before folding each epoch through its
-        nearest response matrix in ``response_list``.
+        Evaluates every valid epoch in ``tarr`` in a single batched pass over
+        the shared electron-cooling grid before folding each epoch through its
+        nearest response matrix in ``response_list``. Epochs with ``t - t_0 <= 0``
+        yield all-NaN arrays without affecting valid epochs.
         """
 
-        tarr_arr = np.asarray(tarr, dtype=float)
+        if len(response_list) == 0 or len(response_list) != len(time_list):
+            raise ValueError('response_list and time_list must be non-empty with equal length.')
+
+        tarr_arr = np.atleast_1d(np.asarray(tarr, dtype=float))
+        if tarr_arr.ndim != 1:
+            raise ValueError('tarr must be a scalar or 1D sequence of observer times.')
+        if tarr_arr.size == 0:
+            return []
+
         time_arr = np.asarray(time_list, dtype=float)
         idx = np.argmin(np.abs(tarr_arr[:, None] - time_arr[None, :]), axis=1)
+
+        t0 = self.params[r'$t_0$'].value
+        valid_mask = np.isfinite(tarr_arr) & ((tarr_arr - t0) > 0.0)
 
         ngrid = 5
         scale = np.linspace(0.0, 1.0, ngrid, dtype=float)
 
         egrids = []
         tgrids = []
-        bin_counts = []
-        for ti, j in zip(tarr_arr, idx, strict=False):
+        valid_entries = []
+        for pos, (ti, j, is_valid) in enumerate(zip(tarr_arr, idx, valid_mask, strict=False)):
+            if not is_valid:
+                continue
             ebin = response_list[j].phbin
             eg = ebin[:, [0]] + (ebin[:, [1]] - ebin[:, [0]]) * scale
             np.maximum(eg, 1.0e-10, out=eg)
             eg_flat = eg.ravel()
             egrids.append(eg_flat)
             tgrids.append(np.full_like(eg_flat, ti, dtype=float))
-            bin_counts.append(ebin.shape[0])
+            valid_entries.append((pos, ebin.shape[0], j))
+
+        lc = [np.full(response_list[j].drm.shape[1], np.nan, dtype=float) for j in idx]
+        if not valid_entries:
+            return lc
 
         flat_phtflux = self.integ(np.concatenate(egrids), np.concatenate(tgrids), ngrid)
 
-        lc = []
         offset = 0
-        for nbin, j in zip(bin_counts, idx, strict=False):
+        for pos, nbin, j in valid_entries:
             phtflux = flat_phtflux[offset : offset + nbin]
             offset += nbin
-            lc.append(np.dot(phtflux, response_list[j].drm))
+            lc[pos] = np.dot(phtflux, response_list[j].drm)
 
         return lc
 

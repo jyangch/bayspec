@@ -733,318 +733,223 @@ class Model:
 
         return [par.val if par.frozen else par.post.truth for par in self.par.values()]
 
+    def _eval_at_par(self, theta, func):
+        """Evaluate ``func()`` at ``theta`` and restore current ``par`` values."""
+
+        par_now = [par.val for par in self.par.values()]
+        try:
+            self.at_par(theta)
+            return func()
+        finally:
+            self.at_par(par_now)
+
+    def _eval_at_truth(self, func):
+        """Evaluate ``func()`` at :attr:`par_truth` and restore ``par``."""
+
+        theta = self.par_truth
+        if None in theta:
+            raise ValueError('no truth value for some parameters')
+
+        return self._eval_at_par(theta, func)
+
+    def _phtflux_ratio(self, erange1, erange2, ngrid, time=None):
+
+        emin1, emax1 = erange1
+        emin2, emax2 = erange2
+
+        return self.phtflux(emin1, emax1, ngrid, time) / self.phtflux(emin2, emax2, ngrid, time)
+
+    def _ergflux_ratio(self, erange1, erange2, ngrid, time=None):
+
+        emin1, emax1 = erange1
+        emin2, emax2 = erange2
+
+        return self.ergflux(emin1, emax1, ngrid, time) / self.ergflux(emin2, emax2, ngrid, time)
+
     def mean_phtspec(self, E, T=None):
         """Photon spectrum evaluated at the posterior mean parameter vector.
 
         The family ``{mean,median,best,best_ci,truth}_{pht,nou,flx,erg}spec``,
         ``_{pht,erg}flux``, and ``_{pht,erg}flux_ratio`` all follow the
-        same pattern: set ``par`` from the named posterior summary, then
-        evaluate the spectrum, integrated flux, or flux ratio.
-        ``truth_*`` variants raise ``ValueError`` when any parameter
-        lacks a truth value.
+        same pattern: temporarily evaluate at the named posterior summary,
+        restore current ``par`` values, and return the spectrum, integrated
+        flux, or flux ratio. ``truth_*`` variants raise ``ValueError`` when
+        any parameter lacks a truth value.
         """
 
-        self.at_par(self.par_mean)
-
-        return self.phtspec(E, T)
+        return self._eval_at_par(self.par_mean, lambda: self.phtspec(E, T))
 
     def median_phtspec(self, E, T=None):
 
-        self.at_par(self.par_median)
-
-        return self.phtspec(E, T)
+        return self._eval_at_par(self.par_median, lambda: self.phtspec(E, T))
 
     def best_phtspec(self, E, T=None):
 
-        self.at_par(self.par_best)
-
-        return self.phtspec(E, T)
+        return self._eval_at_par(self.par_best, lambda: self.phtspec(E, T))
 
     def best_ci_phtspec(self, E, T=None):
 
-        self.at_par(self.par_best_ci)
-
-        return self.phtspec(E, T)
+        return self._eval_at_par(self.par_best_ci, lambda: self.phtspec(E, T))
 
     def truth_phtspec(self, E, T=None):
 
-        if None in self.par_truth:
-            raise ValueError('no truth value for some parameters')
-
-        self.at_par(self.par_truth)
-
-        return self.phtspec(E, T)
+        return self._eval_at_truth(lambda: self.phtspec(E, T))
 
     def mean_nouspec(self, E, T=None):
 
-        self.at_par(self.par_mean)
-
-        return self.nouspec(E, T)
+        return self._eval_at_par(self.par_mean, lambda: self.nouspec(E, T))
 
     def median_nouspec(self, E, T=None):
 
-        self.at_par(self.par_median)
-
-        return self.nouspec(E, T)
+        return self._eval_at_par(self.par_median, lambda: self.nouspec(E, T))
 
     def best_nouspec(self, E, T=None):
 
-        self.at_par(self.par_best)
-
-        return self.nouspec(E, T)
+        return self._eval_at_par(self.par_best, lambda: self.nouspec(E, T))
 
     def best_ci_nouspec(self, E, T=None):
 
-        self.at_par(self.par_best_ci)
-
-        return self.nouspec(E, T)
+        return self._eval_at_par(self.par_best_ci, lambda: self.nouspec(E, T))
 
     def truth_nouspec(self, E, T=None):
 
-        if None in self.par_truth:
-            raise ValueError('no truth value for some parameters')
-
-        self.at_par(self.par_truth)
-
-        return self.nouspec(E, T)
+        return self._eval_at_truth(lambda: self.nouspec(E, T))
 
     def mean_flxspec(self, E, T=None):
 
-        self.at_par(self.par_mean)
-
-        return self.flxspec(E, T)
+        return self._eval_at_par(self.par_mean, lambda: self.flxspec(E, T))
 
     def median_flxspec(self, E, T=None):
 
-        self.at_par(self.par_median)
-
-        return self.flxspec(E, T)
+        return self._eval_at_par(self.par_median, lambda: self.flxspec(E, T))
 
     def best_flxspec(self, E, T=None):
 
-        self.at_par(self.par_best)
-
-        return self.flxspec(E, T)
+        return self._eval_at_par(self.par_best, lambda: self.flxspec(E, T))
 
     def best_ci_flxspec(self, E, T=None):
 
-        self.at_par(self.par_best_ci)
-
-        return self.flxspec(E, T)
+        return self._eval_at_par(self.par_best_ci, lambda: self.flxspec(E, T))
 
     def truth_flxspec(self, E, T=None):
 
-        if None in self.par_truth:
-            raise ValueError('no truth value for some parameters')
-
-        self.at_par(self.par_truth)
-
-        return self.flxspec(E, T)
+        return self._eval_at_truth(lambda: self.flxspec(E, T))
 
     def mean_ergspec(self, E, T=None):
 
-        self.at_par(self.par_mean)
-
-        return self.ergspec(E, T)
+        return self._eval_at_par(self.par_mean, lambda: self.ergspec(E, T))
 
     def median_ergspec(self, E, T=None):
 
-        self.at_par(self.par_median)
-
-        return self.ergspec(E, T)
+        return self._eval_at_par(self.par_median, lambda: self.ergspec(E, T))
 
     def best_ergspec(self, E, T=None):
 
-        self.at_par(self.par_best)
-
-        return self.ergspec(E, T)
+        return self._eval_at_par(self.par_best, lambda: self.ergspec(E, T))
 
     def best_ci_ergspec(self, E, T=None):
 
-        self.at_par(self.par_best_ci)
-
-        return self.ergspec(E, T)
+        return self._eval_at_par(self.par_best_ci, lambda: self.ergspec(E, T))
 
     def truth_ergspec(self, E, T=None):
 
-        if None in self.par_truth:
-            raise ValueError('no truth value for some parameters')
-
-        self.at_par(self.par_truth)
-
-        return self.ergspec(E, T)
+        return self._eval_at_truth(lambda: self.ergspec(E, T))
 
     def mean_phtflux(self, emin, emax, ngrid, time=None):
 
-        self.at_par(self.par_mean)
-
-        return self.phtflux(emin, emax, ngrid, time)
+        return self._eval_at_par(self.par_mean, lambda: self.phtflux(emin, emax, ngrid, time))
 
     def median_phtflux(self, emin, emax, ngrid, time=None):
 
-        self.at_par(self.par_median)
-
-        return self.phtflux(emin, emax, ngrid, time)
+        return self._eval_at_par(self.par_median, lambda: self.phtflux(emin, emax, ngrid, time))
 
     def best_phtflux(self, emin, emax, ngrid, time=None):
 
-        self.at_par(self.par_best)
-
-        return self.phtflux(emin, emax, ngrid, time)
+        return self._eval_at_par(self.par_best, lambda: self.phtflux(emin, emax, ngrid, time))
 
     def best_ci_phtflux(self, emin, emax, ngrid, time=None):
 
-        self.at_par(self.par_best_ci)
-
-        return self.phtflux(emin, emax, ngrid, time)
+        return self._eval_at_par(self.par_best_ci, lambda: self.phtflux(emin, emax, ngrid, time))
 
     def truth_phtflux(self, emin, emax, ngrid, time=None):
 
-        if None in self.par_truth:
-            raise ValueError('no truth value for some parameters')
-
-        self.at_par(self.par_truth)
-
-        return self.phtflux(emin, emax, ngrid, time)
+        return self._eval_at_truth(lambda: self.phtflux(emin, emax, ngrid, time))
 
     def mean_ergflux(self, emin, emax, ngrid, time=None):
 
-        self.at_par(self.par_mean)
-
-        return self.ergflux(emin, emax, ngrid, time)
+        return self._eval_at_par(self.par_mean, lambda: self.ergflux(emin, emax, ngrid, time))
 
     def median_ergflux(self, emin, emax, ngrid, time=None):
 
-        self.at_par(self.par_median)
-
-        return self.ergflux(emin, emax, ngrid, time)
+        return self._eval_at_par(self.par_median, lambda: self.ergflux(emin, emax, ngrid, time))
 
     def best_ergflux(self, emin, emax, ngrid, time=None):
 
-        self.at_par(self.par_best)
-
-        return self.ergflux(emin, emax, ngrid, time)
+        return self._eval_at_par(self.par_best, lambda: self.ergflux(emin, emax, ngrid, time))
 
     def best_ci_ergflux(self, emin, emax, ngrid, time=None):
 
-        self.at_par(self.par_best_ci)
-
-        return self.ergflux(emin, emax, ngrid, time)
+        return self._eval_at_par(self.par_best_ci, lambda: self.ergflux(emin, emax, ngrid, time))
 
     def truth_ergflux(self, emin, emax, ngrid, time=None):
 
-        if None in self.par_truth:
-            raise ValueError('no truth value for some parameters')
-
-        self.at_par(self.par_truth)
-
-        return self.ergflux(emin, emax, ngrid, time)
+        return self._eval_at_truth(lambda: self.ergflux(emin, emax, ngrid, time))
 
     def mean_phtflux_ratio(self, erange1, erange2, ngrid, time=None):
 
-        self.at_par(self.par_mean)
-
-        emin1, emax1 = erange1
-
-        emin2, emax2 = erange2
-
-        return self.phtflux(emin1, emax1, ngrid, time) / self.phtflux(emin2, emax2, ngrid, time)
+        return self._eval_at_par(
+            self.par_mean, lambda: self._phtflux_ratio(erange1, erange2, ngrid, time)
+        )
 
     def median_phtflux_ratio(self, erange1, erange2, ngrid, time=None):
 
-        self.at_par(self.par_median)
-
-        emin1, emax1 = erange1
-
-        emin2, emax2 = erange2
-
-        return self.phtflux(emin1, emax1, ngrid, time) / self.phtflux(emin2, emax2, ngrid, time)
+        return self._eval_at_par(
+            self.par_median, lambda: self._phtflux_ratio(erange1, erange2, ngrid, time)
+        )
 
     def best_phtflux_ratio(self, erange1, erange2, ngrid, time=None):
 
-        self.at_par(self.par_best)
-
-        emin1, emax1 = erange1
-
-        emin2, emax2 = erange2
-
-        return self.phtflux(emin1, emax1, ngrid, time) / self.phtflux(emin2, emax2, ngrid, time)
+        return self._eval_at_par(
+            self.par_best, lambda: self._phtflux_ratio(erange1, erange2, ngrid, time)
+        )
 
     def best_ci_phtflux_ratio(self, erange1, erange2, ngrid, time=None):
 
-        self.at_par(self.par_best_ci)
-
-        emin1, emax1 = erange1
-
-        emin2, emax2 = erange2
-
-        return self.phtflux(emin1, emax1, ngrid, time) / self.phtflux(emin2, emax2, ngrid, time)
+        return self._eval_at_par(
+            self.par_best_ci, lambda: self._phtflux_ratio(erange1, erange2, ngrid, time)
+        )
 
     def truth_phtflux_ratio(self, erange1, erange2, ngrid, time=None):
 
-        if None in self.par_truth:
-            raise ValueError('no truth value for some parameters')
-
-        self.at_par(self.par_truth)
-
-        emin1, emax1 = erange1
-
-        emin2, emax2 = erange2
-
-        return self.phtflux(emin1, emax1, ngrid, time) / self.phtflux(emin2, emax2, ngrid, time)
+        return self._eval_at_truth(lambda: self._phtflux_ratio(erange1, erange2, ngrid, time))
 
     def mean_ergflux_ratio(self, erange1, erange2, ngrid, time=None):
 
-        self.at_par(self.par_mean)
-
-        emin1, emax1 = erange1
-
-        emin2, emax2 = erange2
-
-        return self.ergflux(emin1, emax1, ngrid, time) / self.ergflux(emin2, emax2, ngrid, time)
+        return self._eval_at_par(
+            self.par_mean, lambda: self._ergflux_ratio(erange1, erange2, ngrid, time)
+        )
 
     def median_ergflux_ratio(self, erange1, erange2, ngrid, time=None):
 
-        self.at_par(self.par_median)
-
-        emin1, emax1 = erange1
-
-        emin2, emax2 = erange2
-
-        return self.ergflux(emin1, emax1, ngrid, time) / self.ergflux(emin2, emax2, ngrid, time)
+        return self._eval_at_par(
+            self.par_median, lambda: self._ergflux_ratio(erange1, erange2, ngrid, time)
+        )
 
     def best_ergflux_ratio(self, erange1, erange2, ngrid, time=None):
 
-        self.at_par(self.par_best)
-
-        emin1, emax1 = erange1
-
-        emin2, emax2 = erange2
-
-        return self.ergflux(emin1, emax1, ngrid, time) / self.ergflux(emin2, emax2, ngrid, time)
+        return self._eval_at_par(
+            self.par_best, lambda: self._ergflux_ratio(erange1, erange2, ngrid, time)
+        )
 
     def best_ci_ergflux_ratio(self, erange1, erange2, ngrid, time=None):
 
-        self.at_par(self.par_best_ci)
-
-        emin1, emax1 = erange1
-
-        emin2, emax2 = erange2
-
-        return self.ergflux(emin1, emax1, ngrid, time) / self.ergflux(emin2, emax2, ngrid, time)
+        return self._eval_at_par(
+            self.par_best_ci, lambda: self._ergflux_ratio(erange1, erange2, ngrid, time)
+        )
 
     def truth_ergflux_ratio(self, erange1, erange2, ngrid, time=None):
 
-        if None in self.par_truth:
-            raise ValueError('no truth value for some parameters')
-
-        self.at_par(self.par_truth)
-
-        emin1, emax1 = erange1
-
-        emin2, emax2 = erange2
-
-        return self.ergflux(emin1, emax1, ngrid, time) / self.ergflux(emin2, emax2, ngrid, time)
+        return self._eval_at_truth(lambda: self._ergflux_ratio(erange1, erange2, ngrid, time))
 
     @property
     def posterior_nsample(self):
@@ -1114,6 +1019,21 @@ class Model:
 
         return self.sample_statistic(self.posterior_sample)
 
+    def _eval_posterior_sample(self, func, shape):
+        """Evaluate ``func()`` across every posterior sample and restore ``par``."""
+
+        samples = self.posterior_sample
+        par_now = [par.val for par in self.par.values()]
+        out = np.zeros(shape, dtype=float)
+        try:
+            for i in range(samples.shape[0]):
+                self.at_par(samples[i])
+                out[i] = func()
+        finally:
+            self.at_par(par_now)
+
+        return self.sample_statistic(out)
+
     def phtspec_sample(self, E, T=None):
         """Return posterior summaries of the photon spectrum at ``(E, T)``.
 
@@ -1124,114 +1044,54 @@ class Model:
         """
 
         scalar = np.asarray(E).ndim == 0
+        shape = self.posterior_nsample if scalar else [self.posterior_nsample, len(E)]
 
-        if scalar:
-            sample = np.zeros(self.posterior_nsample, dtype=float)
-        else:
-            sample = np.zeros([self.posterior_nsample, len(E)], dtype=float)
-
-        for i in range(self.posterior_nsample):
-            self.at_par(self.posterior_sample[i])
-            sample[i] = self.phtspec(E, T)
-
-        return self.sample_statistic(sample)
+        return self._eval_posterior_sample(lambda: self.phtspec(E, T), shape)
 
     def nouspec_sample(self, E, T=None):
 
         scalar = np.asarray(E).ndim == 0
+        shape = self.posterior_nsample if scalar else [self.posterior_nsample, len(E)]
 
-        if scalar:
-            sample = np.zeros(self.posterior_nsample, dtype=float)
-        else:
-            sample = np.zeros([self.posterior_nsample, len(E)], dtype=float)
-
-        for i in range(self.posterior_nsample):
-            self.at_par(self.posterior_sample[i])
-            sample[i] = self.nouspec(E, T)
-
-        return self.sample_statistic(sample)
+        return self._eval_posterior_sample(lambda: self.nouspec(E, T), shape)
 
     def flxspec_sample(self, E, T=None):
 
         scalar = np.asarray(E).ndim == 0
+        shape = self.posterior_nsample if scalar else [self.posterior_nsample, len(E)]
 
-        if scalar:
-            sample = np.zeros(self.posterior_nsample, dtype=float)
-        else:
-            sample = np.zeros([self.posterior_nsample, len(E)], dtype=float)
-
-        for i in range(self.posterior_nsample):
-            self.at_par(self.posterior_sample[i])
-            sample[i] = self.flxspec(E, T)
-
-        return self.sample_statistic(sample)
+        return self._eval_posterior_sample(lambda: self.flxspec(E, T), shape)
 
     def ergspec_sample(self, E, T=None):
 
         scalar = np.asarray(E).ndim == 0
+        shape = self.posterior_nsample if scalar else [self.posterior_nsample, len(E)]
 
-        if scalar:
-            sample = np.zeros(self.posterior_nsample, dtype=float)
-        else:
-            sample = np.zeros([self.posterior_nsample, len(E)], dtype=float)
-
-        for i in range(self.posterior_nsample):
-            self.at_par(self.posterior_sample[i])
-            sample[i] = self.ergspec(E, T)
-
-        return self.sample_statistic(sample)
+        return self._eval_posterior_sample(lambda: self.ergspec(E, T), shape)
 
     def phtflux_sample(self, emin, emax, ngrid, time=None):
 
-        sample = np.zeros(self.posterior_nsample, dtype=float)
-
-        for i in range(self.posterior_nsample):
-            self.at_par(self.posterior_sample[i])
-            sample[i] = self.phtflux(emin, emax, ngrid, time)
-
-        return self.sample_statistic(sample)
+        return self._eval_posterior_sample(
+            lambda: self.phtflux(emin, emax, ngrid, time), self.posterior_nsample
+        )
 
     def ergflux_sample(self, emin, emax, ngrid, time=None):
 
-        sample = np.zeros(self.posterior_nsample, dtype=float)
-
-        for i in range(self.posterior_nsample):
-            self.at_par(self.posterior_sample[i])
-            sample[i] = self.ergflux(emin, emax, ngrid, time)
-
-        return self.sample_statistic(sample)
+        return self._eval_posterior_sample(
+            lambda: self.ergflux(emin, emax, ngrid, time), self.posterior_nsample
+        )
 
     def phtflux_ratio_sample(self, erange1, erange2, ngrid, time=None):
 
-        sample = np.zeros(self.posterior_nsample, dtype=float)
-
-        emin1, emax1 = erange1
-
-        emin2, emax2 = erange2
-
-        for i in range(self.posterior_nsample):
-            self.at_par(self.posterior_sample[i])
-            sample[i] = self.phtflux(emin1, emax1, ngrid, time) / self.phtflux(
-                emin2, emax2, ngrid, time
-            )
-
-        return self.sample_statistic(sample)
+        return self._eval_posterior_sample(
+            lambda: self._phtflux_ratio(erange1, erange2, ngrid, time), self.posterior_nsample
+        )
 
     def ergflux_ratio_sample(self, erange1, erange2, ngrid, time=None):
 
-        sample = np.zeros(self.posterior_nsample, dtype=float)
-
-        emin1, emax1 = erange1
-
-        emin2, emax2 = erange2
-
-        for i in range(self.posterior_nsample):
-            self.at_par(self.posterior_sample[i])
-            sample[i] = self.ergflux(emin1, emax1, ngrid, time) / self.ergflux(
-                emin2, emax2, ngrid, time
-            )
-
-        return self.sample_statistic(sample)
+        return self._eval_posterior_sample(
+            lambda: self._ergflux_ratio(erange1, erange2, ngrid, time), self.posterior_nsample
+        )
 
     def __add__(self, other):
         """Build a composite that sums this component with ``other``."""

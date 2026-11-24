@@ -518,7 +518,7 @@ class Pair:
         for args in zip(
             self.data.src_counts_f64,
             self.data.bkg_counts_f64,
-            self.model.conv_ctsrate_f64,
+            self.conv_ctsrate_f64,
             self.data.corr_src_efficiency_f64,
             self.data.corr_bkg_efficiency_f64,
             self.data.src_errors_f64,

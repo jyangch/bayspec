@@ -9,6 +9,7 @@ Every renderer accepts ``ploter='plotly'`` or ``ploter='matplotlib'`` and
 returns a :class:`Figure`.
 """
 
+from contextlib import nullcontext
 from itertools import chain
 import sys
 import warnings
@@ -947,22 +948,24 @@ class Plot:
             if isinstance(cls, Bootstrap):
                 at_par = 'truth'
 
+        replay_ctx = nullcontext()
         if isinstance(cls, (Posterior, Bootstrap)):
             if at_par == 'best':
-                cls.at_par(cls.par_best)
+                theta_target = cls.par_best
             elif at_par == 'best-ci':
-                cls.at_par(cls.par_best_ci)
+                theta_target = cls.par_best_ci
             elif at_par == 'median':
-                cls.at_par(cls.par_median)
+                theta_target = cls.par_median
             elif at_par == 'mean':
-                cls.at_par(cls.par_mean)
+                theta_target = cls.par_mean
             elif at_par == 'truth':
                 if None in cls.par_truth:
                     raise ValueError('no truth value for some parameters')
-                else:
-                    cls.at_par(cls.par_truth)
+                theta_target = cls.par_truth
             else:
                 raise ValueError(f'unsupported at_par argument: {at_par}')
+
+            replay_ctx = cls._replay_state(theta_target)
 
         if ploter == 'plotly':
             fig = make_subplots(
@@ -981,79 +984,80 @@ class Plot:
             ax1 = fig.add_subplot(gs[0:3, 0])
             ax2 = fig.add_subplot(gs[3, 0], sharex=ax1)
 
-        if not rebin:
-            obs_x = cls.data_chbin_mean
-            obs_x_le = [chw / 2 for chw in cls.data_chbin_width]
-            obs_x_he = [chw / 2 for chw in cls.data_chbin_width]
-            res_y = cls.residual
-        else:
-            obs_x = cls.data_re_chbin_mean
-            obs_x_le = [chw / 2 for chw in cls.data_re_chbin_width]
-            obs_x_he = [chw / 2 for chw in cls.data_re_chbin_width]
-            res_y = cls.re_residual
-
-        if style == 'CC':
-            ylabel = 'Counts/s/channel'
-
+        with replay_ctx:
             if not rebin:
-                obs_y = cls.data_ctsrate
-                obs_y_e = cls.data_ctsrate_error
-                mo_y = cls.model_ctsrate
+                obs_x = cls.data_chbin_mean
+                obs_x_le = [chw / 2 for chw in cls.data_chbin_width]
+                obs_x_he = [chw / 2 for chw in cls.data_chbin_width]
+                res_y = cls.residual
             else:
-                obs_y = cls.data_re_ctsrate
-                obs_y_e = cls.data_re_ctsrate_error
-                mo_y = cls.model_re_ctsrate
+                obs_x = cls.data_re_chbin_mean
+                obs_x_le = [chw / 2 for chw in cls.data_re_chbin_width]
+                obs_x_he = [chw / 2 for chw in cls.data_re_chbin_width]
+                res_y = cls.re_residual
 
-        elif style == 'CE':
-            ylabel = 'Counts/s/keV'
+            if style == 'CC':
+                ylabel = 'Counts/s/channel'
 
-            if not rebin:
-                obs_y = cls.data_ctsspec
-                obs_y_e = cls.data_ctsspec_error
-                mo_y = cls.model_ctsspec
+                if not rebin:
+                    obs_y = cls.data_ctsrate
+                    obs_y_e = cls.data_ctsrate_error
+                    mo_y = cls.model_ctsrate
+                else:
+                    obs_y = cls.data_re_ctsrate
+                    obs_y_e = cls.data_re_ctsrate_error
+                    mo_y = cls.model_re_ctsrate
+
+            elif style == 'CE':
+                ylabel = 'Counts/s/keV'
+
+                if not rebin:
+                    obs_y = cls.data_ctsspec
+                    obs_y_e = cls.data_ctsspec_error
+                    mo_y = cls.model_ctsspec
+                else:
+                    obs_y = cls.data_re_ctsspec
+                    obs_y_e = cls.data_re_ctsspec_error
+                    mo_y = cls.model_re_ctsspec
+
+            elif style == 'NE':
+                ylabel = 'Photons/cm2/s/keV'
+
+                if not rebin:
+                    obs_y = cls.data_phtspec
+                    obs_y_e = cls.data_phtspec_error
+                    mo_y = cls.model_phtspec
+                else:
+                    obs_y = cls.data_re_phtspec
+                    obs_y_e = cls.data_re_phtspec_error
+                    mo_y = cls.model_re_phtspec
+
+            elif style == 'Fv' or style == 'ENE':
+                ylabel = 'erg/cm2/s/keV'
+
+                if not rebin:
+                    obs_y = cls.data_flxspec
+                    obs_y_e = cls.data_flxspec_error
+                    mo_y = cls.model_flxspec
+                else:
+                    obs_y = cls.data_re_flxspec
+                    obs_y_e = cls.data_re_flxspec_error
+                    mo_y = cls.model_re_flxspec
+
+            elif style == 'vFv' or style == 'EENE':
+                ylabel = 'erg/cm2/s'
+
+                if not rebin:
+                    obs_y = cls.data_ergspec
+                    obs_y_e = cls.data_ergspec_error
+                    mo_y = cls.model_ergspec
+                else:
+                    obs_y = cls.data_re_ergspec
+                    obs_y_e = cls.data_re_ergspec_error
+                    mo_y = cls.model_re_ergspec
+
             else:
-                obs_y = cls.data_re_ctsspec
-                obs_y_e = cls.data_re_ctsspec_error
-                mo_y = cls.model_re_ctsspec
-
-        elif style == 'NE':
-            ylabel = 'Photons/cm2/s/keV'
-
-            if not rebin:
-                obs_y = cls.data_phtspec
-                obs_y_e = cls.data_phtspec_error
-                mo_y = cls.model_phtspec
-            else:
-                obs_y = cls.data_re_phtspec
-                obs_y_e = cls.data_re_phtspec_error
-                mo_y = cls.model_re_phtspec
-
-        elif style == 'Fv' or style == 'ENE':
-            ylabel = 'erg/cm2/s/keV'
-
-            if not rebin:
-                obs_y = cls.data_flxspec
-                obs_y_e = cls.data_flxspec_error
-                mo_y = cls.model_flxspec
-            else:
-                obs_y = cls.data_re_flxspec
-                obs_y_e = cls.data_re_flxspec_error
-                mo_y = cls.model_re_flxspec
-
-        elif style == 'vFv' or style == 'EENE':
-            ylabel = 'erg/cm2/s'
-
-            if not rebin:
-                obs_y = cls.data_ergspec
-                obs_y_e = cls.data_ergspec_error
-                mo_y = cls.model_ergspec
-            else:
-                obs_y = cls.data_re_ergspec
-                obs_y_e = cls.data_re_ergspec_error
-                mo_y = cls.model_re_ergspec
-
-        else:
-            raise ValueError(f'unsupported style argument: {style}')
+                raise ValueError(f'unsupported style argument: {style}')
 
         yall = np.array(list(chain.from_iterable(obs_y)))
         ymin = 0.5 * np.min(yall[yall > 0]).astype(float)
