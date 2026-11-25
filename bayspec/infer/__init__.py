@@ -2,5 +2,7 @@
 
 from .pair import Pair
 from .statistic import Statistic, StatisticNB, StatisticResult
-from .infer import Infer, BayesInfer, MaxLikeFit
+from .infer import Infer
+from .bayes import BayesInfer
+from .maxlike import MaxLikeFit
 from .analyzer import SampleAnalyzer, Posterior, Bootstrap

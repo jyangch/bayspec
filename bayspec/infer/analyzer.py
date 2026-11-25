@@ -21,7 +21,9 @@ from scipy.special import logsumexp
 from ..util.info import Info
 from ..util.post import Post
 from ..util.tools import SuperDict, clear_memoized, json_dump, memoized
-from .infer import BayesInfer, Infer, MaxLikeFit
+from .bayes import BayesInfer
+from .infer import Infer
+from .maxlike import MaxLikeFit
 
 
 class SampleAnalyzer(Infer):

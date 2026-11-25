@@ -47,6 +47,18 @@ setup(
         'lmfit>=1.0.3',
         'iminuit>=2.0.0',
     ],
+    extras_require={
+        'nautilus': ['nautilus-sampler>=1.0', 'h5py>=3.0', 'dill>=0.3'],
+        'ultranest': ['ultranest>=4.0', 'dill>=0.3'],
+        'dynesty': ['dynesty>=2.0', 'dill>=0.3'],
+        'samplers': [
+            'nautilus-sampler>=1.0',
+            'ultranest>=4.0',
+            'dynesty>=2.0',
+            'h5py>=3.0',
+            'dill>=0.3',
+        ],
+    },
     packages=find_packages(exclude=['examples*', 'docs*']),
     package_data={'bayspec': ['docs/xsect/*.npz', 'docs/xsect/*.fits']},
     include_package_data=True,

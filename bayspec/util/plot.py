@@ -27,7 +27,8 @@ from ..data.data import Data, DataUnit
 from ..data.response import Auxiliary, Response
 from ..data.spectrum import Spectrum
 from ..infer.analyzer import Bootstrap, Posterior
-from ..infer.infer import BayesInfer, Infer
+from ..infer.bayes import BayesInfer
+from ..infer.infer import Infer
 from ..infer.pair import Pair
 from ..model.model import Model
 from .corner import corner_plotly
