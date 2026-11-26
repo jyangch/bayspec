@@ -269,33 +269,76 @@ class SampleAnalyzer(Infer):
 
         self.param_sample = self.sample.copy()
 
-        par_now = [par.val for par in self.free_par.values()]
-        try:
-            self.pointwise_loglike_sample = self._calc_pointwise_loglike_sample()
-            self.logprior_sample = self._calc_logprior_sample()
-        finally:
-            self.at_par(par_now)
+        precomputed = self.__dict__.pop('_precomputed_sample_eval', None)
+        if hasattr(self, '_infer') and isinstance(self._infer, Infer):
+            self._infer.__dict__.pop('_precomputed_sample_eval', None)
+
+        eval_target = self._infer if isinstance(getattr(self, '_infer', None), Infer) else self
+        expected_npoint = None
+        if (hasattr(self, 'Pair') and len(self.Pair) > 0) or (
+            type(eval_target).npoint is not Infer.npoint
+        ):
+            try:
+                expected_npoint = int(eval_target.npoint)
+            except Exception:
+                expected_npoint = None
+
+        use_precomputed = False
+        if isinstance(precomputed, tuple) and len(precomputed) == 3:
+            cached_sample, cached_pw_loglike, cached_logprior = precomputed
+            cached_sample = np.asarray(cached_sample, dtype=float)
+            cached_pw_loglike = np.asarray(cached_pw_loglike, dtype=float)
+            cached_logprior = np.asarray(cached_logprior, dtype=float)
+            if (
+                cached_sample.shape == self.param_sample.shape
+                and np.array_equal(cached_sample, self.param_sample, equal_nan=True)
+                and cached_pw_loglike.ndim == 2
+                and cached_pw_loglike.shape[0] == len(self.param_sample)
+                and cached_pw_loglike.shape[1] > 0
+                and (expected_npoint is None or cached_pw_loglike.shape[1] == expected_npoint)
+                and cached_logprior.shape == (len(self.param_sample),)
+            ):
+                self.pointwise_loglike_sample = cached_pw_loglike.copy()
+                self.logprior_sample = cached_logprior.copy()
+                use_precomputed = True
+
+        if not use_precomputed:
+            par_now = [par.val for par in eval_target.free_par.values()]
+            try:
+                self.pointwise_loglike_sample = self._calc_pointwise_loglike_sample()
+                self.logprior_sample = self._calc_logprior_sample()
+            finally:
+                eval_target.at_par(par_now)
 
         self.loglike_sample = np.sum(self.pointwise_loglike_sample, axis=1)
         self.logprob_sample = self.loglike_sample + self.logprior_sample
         self._npoint_snapshot = int(self.pointwise_loglike_sample.shape[1])
         if hasattr(self, 'Pair') and len(self.Pair) > 0:
             try:
-                npl = np.asarray(super().npoint_list, dtype=int).copy()
+                npoint_list = np.asarray(super().npoint_list, dtype=int).copy()
             except Exception:
-                npl = None
-            if npl is not None and int(np.sum(npl)) == self._npoint_snapshot:
-                self._npoint_list_snapshot = npl
+                npoint_list = None
+            if npoint_list is not None and int(np.sum(npoint_list)) == self._npoint_snapshot:
+                self._npoint_list_snapshot = npoint_list
 
     def _calc_pointwise_loglike_sample(self):
         """Evaluate fitted-channel log-likelihoods for every parameter draw."""
 
-        return np.vstack([self.calc_pointwise_loglike(theta) for theta in self.param_sample])
+        eval_target = self._infer if isinstance(getattr(self, '_infer', None), Infer) else self
+        return np.vstack(
+            [
+                np.array(eval_target.calc_pointwise_loglike(theta), dtype=float, copy=True)
+                for theta in self.param_sample
+            ]
+        )
 
     def _calc_logprior_sample(self):
         """Evaluate the joint log-prior for every parameter draw."""
 
-        return np.asarray([self.calc_logprior(theta) for theta in self.param_sample], dtype=float)
+        eval_target = self._infer if isinstance(getattr(self, '_infer', None), Infer) else self
+        return np.asarray(
+            [eval_target.calc_logprior(theta) for theta in self.param_sample], dtype=float
+        )
 
     @property
     def _ranking_sample(self):

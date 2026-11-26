@@ -2,16 +2,18 @@
 
 When to use MultiNest
 ---------------------
-- **Best for**: Low-to-moderate dimensional (``~2-6D``), unimodal or regular
-  empirical spectral models (e.g. ``pl``, ``cpl``, ``band``, ``bb``), and
-  batch HPC/workstation scripts launched under ``mpirun -np N``.
+- **Best for**: Fast-to-medium (``< 1 ms`` to ``~10 ms``/eval) low-to-moderate
+  dimensional (``~2-6D``) spectral models (e.g. ``pl``, ``cpl``, ``band``,
+  ``bb``, and 6D ``uzsync``) launched via batch ``mpirun -np N`` jobs.
 - **Parallelism**: Native Fortran MPI (``OMP_NUM_THREADS=1 mpirun -np N
-  python run.py``). Cannot parallelise inside interactive notebooks without
-  ``mpirun``.
+  python run.py``). Under multi-rank MPI, post-sampling
+  :class:`~bayspec.infer.analyzer.Posterior` pointwise evaluations are also
+  sharded across all ranks automatically. Cannot parallelise inside
+  interactive notebooks without ``mpirun``.
 - **Limitations**: Ellipsoidal bounding loses sampling efficiency on strongly
-  curved/banana-shaped high-dimensional physical posteriors (``>= 5D``, e.g.
-  multi-epoch ``uzsync`` or ``eatssync``), where :func:`run_nautilus` is
-  typically much faster on multi-core CPUs.
+  curved/banana-shaped high-dimensional physical posteriors (``>= 100 ms``/eval,
+  e.g. 7D ``eatssync``), where :func:`run_nautilus` is typically >2x faster on
+  multi-core CPUs.
 """
 
 from contextlib import suppress
@@ -24,7 +26,14 @@ import warnings
 import numpy as np
 
 from ...util.tools import JsonEncoder
-from ._mpi import ensure_dir, get_mpi_context, mpi_barrier, run_on_root_and_sync
+from ._mpi import (
+    ensure_dir,
+    eval_posterior_sample_mpi,
+    get_mpi_context,
+    mpi_barrier,
+    run_on_root_and_sync,
+)
+from ._pool import attach_precomputed_posterior_eval, can_precompute_posterior
 
 
 def get_multinest_evidence_from_plain(stats_file):
@@ -46,18 +55,16 @@ def get_multinest_evidence_from_plain(stats_file):
 def get_multinest_evidence_from_stats(posterior_stats, ins):
     """Return matching log-evidence and error from MultiNest statistics."""
 
-    ins_logevidence = posterior_stats.get('nested importance sampling global log-evidence')
-    ins_logevidence_err = posterior_stats.get(
-        'nested importance sampling global log-evidence error'
-    )
+    ins_logz = posterior_stats.get('nested importance sampling global log-evidence')
+    ins_logz_err = posterior_stats.get('nested importance sampling global log-evidence error')
     if (
         ins
-        and ins_logevidence is not None
-        and ins_logevidence_err is not None
-        and np.isfinite(ins_logevidence)
-        and np.isfinite(ins_logevidence_err)
+        and ins_logz is not None
+        and ins_logz_err is not None
+        and np.isfinite(ins_logz)
+        and np.isfinite(ins_logz_err)
     ):
-        return ins_logevidence, ins_logevidence_err
+        return ins_logz, ins_logz_err
 
     return (
         posterior_stats['nested sampling global log-evidence'],
@@ -267,7 +274,7 @@ def run_multinest(
                     + (f'The max_iter cap ({max_iter}) was also hit. ' if capped else '')
                     + 'Inspect the model and priors for this dataset.'
                 ) from e
-            logev, logev_err = evidence
+            logz, logz_err = evidence
             warnings.warn(
                 'INS evidence in stats.dat was unparseable (likely a boundary-pinned, '
                 'non-converged posterior); falling back to the plain nested-sampling '
@@ -275,21 +282,23 @@ def run_multinest(
                 stacklevel=4,
             )
         else:
-            logev, logev_err = get_multinest_evidence_from_stats(posterior_stats, ins)
-            ins_ev = posterior_stats.get('nested importance sampling global log-evidence')
-            ins_err = posterior_stats.get('nested importance sampling global log-evidence error')
+            logz, logz_err = get_multinest_evidence_from_stats(posterior_stats, ins)
+            ins_logz = posterior_stats.get('nested importance sampling global log-evidence')
+            ins_logz_err = posterior_stats.get(
+                'nested importance sampling global log-evidence error'
+            )
             if ins and (
-                ins_ev is None
-                or ins_err is None
-                or not np.isfinite(ins_ev)
-                or not np.isfinite(ins_err)
+                ins_logz is None
+                or ins_logz_err is None
+                or not np.isfinite(ins_logz)
+                or not np.isfinite(ins_logz_err)
             ):
                 # INS entry was parseable but non-finite (e.g. NaN); avoid writing NaN JSON.
                 posterior_stats = None
 
-        if not (np.isfinite(logev) and np.isfinite(logev_err)):
+        if not (np.isfinite(logz) and np.isfinite(logz_err)):
             raise RuntimeError(
-                f'MultiNest produced non-finite log-evidence ({logev} +/- {logev_err}); '
+                f'MultiNest produced non-finite log-evidence ({logz} +/- {logz_err}); '
                 'neither INS nor plain nested sampling yielded a finite evidence. '
                 'Inspect the model and priors for this dataset.'
             )
@@ -304,21 +313,34 @@ def run_multinest(
             posterior_stats
             if posterior_stats is not None
             else {
-                'nested sampling global log-evidence': float(logev),
-                'nested sampling global log-evidence error': float(logev_err),
+                'nested sampling global log-evidence': float(logz),
+                'nested sampling global log-evidence error': float(logz_err),
                 'ins_fallback': True,
             }
         )
         with open(savepath_prefix + 'posterior_stats.json', 'w') as f:
             json.dump(stats_payload, f, indent=4, cls=JsonEncoder)
 
-        return float(logev), float(logev_err), posterior_sample
+        return float(logz), float(logz_err), posterior_sample
 
-    logev, logev_err, posterior_sample = run_on_root_and_sync(
+    logz, logz_err, posterior_sample = run_on_root_and_sync(
         comm, rank, _analyze_and_write_outputs, broadcast_result=True
     )
-    infer.logevidence = logev
-    infer.logevidence_err = logev_err
+    infer.logevidence = logz
+    infer.logevidence_err = logz_err
     infer.posterior_sample = posterior_sample
 
-    return Posterior(infer)
+    precomputed = None
+    if (
+        comm is not None
+        and size > 1
+        and can_precompute_posterior(infer)
+        and len(infer.posterior_sample) > 0
+    ):
+        pw_loglike, logprior = eval_posterior_sample_mpi(
+            infer, infer.posterior_sample, comm, rank, size
+        )
+        precomputed = (infer.posterior_sample, pw_loglike, logprior)
+
+    with attach_precomputed_posterior_eval(infer, precomputed):
+        return Posterior(infer)

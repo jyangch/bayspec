@@ -28,13 +28,47 @@ from ...util.tools import JsonEncoder
 from ._mpi import check_mpi_worker_conflict, get_mpi_context, reject_uncoordinated_mpi
 from ._pool import (
     InferPool,
+    attach_precomputed_posterior_eval,
     bind_worker_infer,
+    can_precompute_posterior,
     resample_equal_weighted,
     suppress_blas_warnings,
     validate_n_workers,
     worker_loglike,
     worker_prior_transform,
 )
+
+# dynesty 3.x replaced the string ``sampler.method`` attribute with sampler instances
+# in ``sampler.sampling``; map built-in classes back to canonical method names.
+_DYNESTY3_SAMPLING_NAMES = {
+    'UniformBoundSampler': 'unif',
+    'UnitCubeSampler': 'unif',
+    'RWalkSampler': 'rwalk',
+    'SliceSampler': 'slice',
+    'RSliceSampler': 'rslice',
+    'HSliceSampler': 'hslice',
+}
+
+
+def _extract_dynesty_sample_name(sampler, inner, fallback_sample):
+    """Extract canonical proposal method name across dynesty 2.x and 3.x."""
+
+    for obj in (sampler, inner):
+        if obj is None:
+            continue
+        method = getattr(obj, 'method', None)
+        if isinstance(method, str) and method:
+            return method
+
+    for obj in (sampler, inner):
+        if obj is None:
+            continue
+        sampling = getattr(obj, 'sampling', None)
+        if sampling is not None:
+            cls_name = type(sampling).__name__
+            return _DYNESTY3_SAMPLING_NAMES.get(cls_name, cls_name)
+
+    return str(fallback_sample)
 
 
 def _dynesty_is_finished(sampler, dynamic):
@@ -47,17 +81,17 @@ def _dynesty_is_finished(sampler, dynamic):
     return bool(getattr(sampler, 'added_live', False))
 
 
-def _sync_restored_queue_size(sampler, pool, qsize):
+def _sync_restored_queue_size(sampler, pool, queue_size):
     """Update ``queue_size`` across restored static/dynamic dynesty sub-samplers."""
 
-    target_qsize = qsize if pool is not None else 1
+    target_queue_size = queue_size if pool is not None else 1
     sub_samplers = [sampler]
     if hasattr(sampler, 'sampler') and sampler.sampler is not None:
         sub_samplers.append(sampler.sampler)
     if hasattr(sampler, 'batch_sampler') and sampler.batch_sampler is not None:
         sub_samplers.append(sampler.batch_sampler)
-    for cur in sub_samplers:
-        cur.queue_size = target_qsize
+    for sub_sampler in sub_samplers:
+        sub_sampler.queue_size = target_queue_size
 
 
 def _read_existing_stats(stats_path):
@@ -73,6 +107,23 @@ def _read_existing_stats(stats_path):
         return None
 
 
+def _extract_dynesty_bound_name(sampler, inner, fallback_bound):
+    """Extract a deterministic bound name across dynesty 2.x strings and 3.x objects."""
+
+    for obj in (sampler, inner):
+        if obj is None:
+            continue
+        bounding = getattr(obj, 'bounding', None)
+        if isinstance(bounding, str) and bounding:
+            return bounding
+        if bounding is not None:
+            return type(bounding).__name__
+
+    if isinstance(fallback_bound, str):
+        return fallback_bound
+    return type(fallback_bound).__name__
+
+
 def _actual_dynesty_config(
     sampler, results, dynamic, fallback_nlive, fallback_bound, fallback_sample
 ):
@@ -85,12 +136,12 @@ def _actual_dynesty_config(
         else:
             actual_nlive = getattr(sampler, 'nlive0', fallback_nlive)
         inner = getattr(sampler, 'sampler', None)
-        actual_bound = getattr(sampler, 'bounding', getattr(inner, 'bounding', fallback_bound))
-        actual_sample = getattr(sampler, 'method', getattr(inner, 'method', fallback_sample))
+        actual_bound = _extract_dynesty_bound_name(sampler, inner, fallback_bound)
+        actual_sample = _extract_dynesty_sample_name(sampler, inner, fallback_sample)
     else:
         actual_nlive = getattr(sampler, 'nlive', fallback_nlive)
-        actual_bound = getattr(sampler, 'bounding', fallback_bound)
-        actual_sample = getattr(sampler, 'method', fallback_sample)
+        actual_bound = _extract_dynesty_bound_name(sampler, None, fallback_bound)
+        actual_sample = _extract_dynesty_sample_name(sampler, None, fallback_sample)
 
     return int(actual_nlive), str(actual_bound), str(actual_sample)
 
@@ -142,9 +193,9 @@ def run_dynesty(
     if savepath is not None:
         os.makedirs(savepath, exist_ok=True)
         savepath_prefix = os.path.join(savepath, '1-')
-        ckpt_name = 'dynesty_dynamic.save' if dynamic else 'dynesty.save'
+        checkpoint_name = 'dynesty_dynamic.save' if dynamic else 'dynesty.save'
         stats_name = 'dynesty_dynamic_stats.json' if dynamic else 'dynesty_stats.json'
-        checkpoint_file = savepath_prefix + ckpt_name
+        checkpoint_file = savepath_prefix + checkpoint_name
         stats_path = savepath_prefix + stats_name
 
     extra_sampler_kwargs = dict(sampler_kwargs) if sampler_kwargs is not None else {}
@@ -160,20 +211,22 @@ def run_dynesty(
         return opts
 
     resumed_finished = False
+    precomputed = None
     with suppress_blas_warnings(), ExitStack() as stack:
+        infer_pool = None
         if n_workers > 1:
             infer_pool = stack.enter_context(InferPool(infer, n_workers, nonfinite_loglike=-np.inf))
             pool = infer_pool.pool
-            qsize = n_workers
+            queue_size = n_workers
         else:
             stack.enter_context(bind_worker_infer(infer, nonfinite_loglike=-np.inf))
             pool = None
-            qsize = None
+            queue_size = None
 
         restoring = bool(resume and checkpoint_file is not None and os.path.exists(checkpoint_file))
         if restoring:
             sampler = sampler_cls.restore(checkpoint_file, pool=pool)
-            _sync_restored_queue_size(sampler, pool, qsize)
+            _sync_restored_queue_size(sampler, pool, queue_size)
             if _dynesty_is_finished(sampler, dynamic):
                 resumed_finished = True
             elif dynamic:
@@ -202,7 +255,7 @@ def run_dynesty(
                     sample=sample,
                     rstate=sampler_rng,
                     pool=pool,
-                    queue_size=qsize,
+                    queue_size=queue_size,
                     **extra_sampler_kwargs,
                 )
                 sampler.run_nested(
@@ -220,7 +273,7 @@ def run_dynesty(
                     sample=sample,
                     rstate=sampler_rng,
                     pool=pool,
-                    queue_size=qsize,
+                    queue_size=queue_size,
                     **extra_sampler_kwargs,
                 )
                 sampler.run_nested(
@@ -230,28 +283,34 @@ def run_dynesty(
                     **extra_run_kwargs,
                 )
 
-    results = sampler.results
-    logwt = np.asarray(results.logwt, dtype=float)
-    logz = float(results.logz[-1])
-    logz_err = float(results.logzerr[-1])
-    equal_samples, ess = resample_equal_weighted(results.samples, logwt, rng=resample_rng)
+        results = sampler.results
+        log_weights = np.asarray(results.logwt, dtype=float)
+        logz = float(results.logz[-1])
+        logz_err = float(results.logzerr[-1])
+        posterior_sample, ess = resample_equal_weighted(
+            results.samples, log_weights, rng=resample_rng
+        )
+
+        if infer_pool is not None and can_precompute_posterior(infer) and len(posterior_sample) > 0:
+            pw_loglike, logprior = infer_pool.eval_posterior_sample(posterior_sample)
+            precomputed = (posterior_sample, pw_loglike, logprior)
 
     infer.logevidence = logz
     infer.logevidence_err = logz_err
-    infer.posterior_sample = equal_samples
+    infer.posterior_sample = posterior_sample
 
     if savepath_prefix is not None:
         np.savetxt(savepath_prefix + 'posterior_sample.txt', infer.posterior_sample)
         actual_nlive, actual_bound, actual_sample = _actual_dynesty_config(
             sampler, results, dynamic, nlive, bound, sample
         )
-        prior_stats = _read_existing_stats(stats_path) if resumed_finished else None
-        if prior_stats is not None and prior_stats.get('dynamic') != bool(dynamic):
-            prior_stats = None
+        existing_stats = _read_existing_stats(stats_path) if resumed_finished else None
+        if existing_stats is not None and existing_stats.get('dynamic') != bool(dynamic):
+            existing_stats = None
         effective_dlogz = _dynamic_run_opts()['dlogz_init'] if dynamic else dlogz
         recorded_dlogz = (
-            float(prior_stats['dlogz'])
-            if prior_stats is not None and 'dlogz' in prior_stats
+            float(existing_stats['dlogz'])
+            if existing_stats is not None and 'dlogz' in existing_stats
             else float(effective_dlogz)
         )
         stats = {
@@ -269,4 +328,5 @@ def run_dynesty(
         with open(stats_path, 'w') as f:
             json.dump(stats, f, indent=4, cls=JsonEncoder)
 
-    return Posterior(infer)
+    with attach_precomputed_posterior_eval(infer, precomputed):
+        return Posterior(infer)

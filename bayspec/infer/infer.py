@@ -1045,7 +1045,7 @@ class Infer:
         if self.loglike_func is None:
             return self.pointwise_loglike
 
-        pointwise = np.asarray(self.loglike_func(self, theta), dtype=float)
+        pointwise = np.array(self.loglike_func(self, theta), dtype=float, copy=True)
         if pointwise.shape != (self.npoint,):
             raise ValueError(f'loglike_func must return {self.npoint} values')
         if np.isnan(pointwise).any():

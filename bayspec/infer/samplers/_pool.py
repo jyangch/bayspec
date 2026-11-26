@@ -44,19 +44,19 @@ def validate_n_workers(n_workers):
     return n_workers
 
 
-def safe_loglike_value(ll, nonfinite=-np.inf):
-    """Convert ``ll`` to float and map non-finite values to ``nonfinite``."""
+def safe_loglike_value(loglike, nonfinite=-np.inf):
+    """Convert ``loglike`` to float and map non-finite values to ``nonfinite``."""
 
-    val = float(ll)
+    val = float(loglike)
     if not np.isfinite(val):
         return float(nonfinite)
     return val
 
 
-def safe_logprob_value(lp):
-    """Convert ``lp`` to float and map non-finite values to ``-inf``."""
+def safe_logprob_value(logprob):
+    """Convert ``logprob`` to float and map non-finite values to ``-inf``."""
 
-    val = float(lp)
+    val = float(logprob)
     if not np.isfinite(val):
         return -np.inf
     return val
@@ -182,14 +182,14 @@ def _worker_probe(args):
 
     try:
         if probe_mode == 'logprob':
-            vals = [safe_logprob_value(_WORKER_INFER.calc_logprob(th)) for th in probe_thetas]
+            values = [safe_logprob_value(_WORKER_INFER.calc_logprob(th)) for th in probe_thetas]
         else:
-            vals = [
+            values = [
                 safe_loglike_value(_WORKER_INFER.calc_loglike(th), _WORKER_NONFINITE)
                 for th in probe_thetas
             ]
-        pts = [np.asarray(_WORKER_INFER.prior_transform(u), dtype=float) for u in probe_u]
-        return ('ok', (vals, pts))
+        points = [np.asarray(_WORKER_INFER.prior_transform(u), dtype=float) for u in probe_u]
+        return ('ok', (values, points))
     except Exception as e:
         return ('eval_error', (type(e).__name__, str(e)))
 
@@ -226,6 +226,46 @@ def worker_logprob(theta):
     return safe_logprob_value(_WORKER_INFER.calc_logprob(theta))
 
 
+def worker_posterior_eval_batch(thetas):
+    """Top-level worker callable for ``(pointwise_loglike, logprior)`` on a batch."""
+
+    _ensure_worker_ready()
+    arr = np.asarray(thetas, dtype=float)
+    if len(arr) == 0:
+        return None, np.empty(0, dtype=float)
+    pw_loglike = np.vstack(
+        [np.array(_WORKER_INFER.calc_pointwise_loglike(row), dtype=float, copy=True) for row in arr]
+    )
+    logprior = np.asarray([_WORKER_INFER.calc_logprior(row) for row in arr], dtype=float)
+    return pw_loglike, logprior
+
+
+def can_precompute_posterior(infer):
+    """Return True when ``infer`` has full state to evaluate posterior draws."""
+
+    if not hasattr(infer, '_free_par'):
+        return False
+    return getattr(infer, '_loglike_func', None) is not None or (
+        hasattr(infer, 'Pair') and len(infer.Pair) > 0
+    )
+
+
+@contextmanager
+def attach_precomputed_posterior_eval(infer, precomputed):
+    """Temporarily attach precomputed posterior evaluations for ``Posterior(infer)``.
+
+    Cleared unconditionally on exit so stale caches can never linger on ``infer``
+    even if ``Posterior`` is monkeypatched or raises partway through.
+    """
+
+    if precomputed is not None:
+        infer._precomputed_sample_eval = precomputed
+    try:
+        yield
+    finally:
+        infer.__dict__.pop('_precomputed_sample_eval', None)
+
+
 @contextmanager
 def bind_worker_infer(infer, nonfinite_loglike=-np.inf):
     """Temporarily bind ``_WORKER_INFER`` in the current process.
@@ -237,7 +277,7 @@ def bind_worker_infer(infer, nonfinite_loglike=-np.inf):
     global _WORKER_INFER, _WORKER_NONFINITE, _WORKER_INIT_ERROR
     prev_infer = _WORKER_INFER
     prev_nonfinite = _WORKER_NONFINITE
-    prev_err = _WORKER_INIT_ERROR
+    prev_init_error = _WORKER_INIT_ERROR
     _WORKER_INFER = infer
     _WORKER_NONFINITE = float(nonfinite_loglike)
     _WORKER_INIT_ERROR = None
@@ -246,7 +286,7 @@ def bind_worker_infer(infer, nonfinite_loglike=-np.inf):
     finally:
         _WORKER_INFER = prev_infer
         _WORKER_NONFINITE = prev_nonfinite
-        _WORKER_INIT_ERROR = prev_err
+        _WORKER_INIT_ERROR = prev_init_error
 
 
 def get_mp_context(start_method=None):
@@ -273,23 +313,23 @@ def _build_probe_inputs(infer, probe_mode, nonfinite_loglike):
     with temp_ctx:
         if probe_mode != 'logprob' and hasattr(infer, 'prior_transform'):
             probe_u = [np.full(ndim, 0.37, dtype=float), np.full(ndim, 0.63, dtype=float)]
-            ref_pts = [np.asarray(infer.prior_transform(u), dtype=float) for u in probe_u]
-            probe_thetas.extend(ref_pts)
+            ref_points = [np.asarray(infer.prior_transform(u), dtype=float) for u in probe_u]
+            probe_thetas.extend(ref_points)
         else:
-            ref_pts = []
+            ref_points = []
 
-        pvals = getattr(infer, 'free_pvalues', None)
-        if pvals is not None and len(pvals) == ndim:
-            probe_thetas.append(np.asarray(pvals, dtype=float))
+        free_pvalues = getattr(infer, 'free_pvalues', None)
+        if free_pvalues is not None and len(free_pvalues) == ndim:
+            probe_thetas.append(np.asarray(free_pvalues, dtype=float))
 
         if probe_mode == 'logprob':
-            ref_vals = [safe_logprob_value(infer.calc_logprob(th)) for th in probe_thetas]
+            ref_values = [safe_logprob_value(infer.calc_logprob(th)) for th in probe_thetas]
         else:
-            ref_vals = [
+            ref_values = [
                 safe_loglike_value(infer.calc_loglike(th), nonfinite_loglike) for th in probe_thetas
             ]
 
-    return probe_thetas, probe_u, ref_vals, ref_pts
+    return probe_thetas, probe_u, ref_values, ref_points
 
 
 def _values_match(ref_val, worker_val):
@@ -328,18 +368,18 @@ class InferPool:
         self.pool = None
         self._prev_infer = None
         self._prev_nonfinite = -np.inf
-        self._prev_err = None
+        self._prev_init_error = None
 
     def _restore_parent_binding(self):
         global _WORKER_INFER, _WORKER_NONFINITE, _WORKER_INIT_ERROR
         _WORKER_INFER = self._prev_infer
         _WORKER_NONFINITE = self._prev_nonfinite
-        _WORKER_INIT_ERROR = self._prev_err
+        _WORKER_INIT_ERROR = self._prev_init_error
 
     def _verify_workers(self):
         """Confirm workers initialised cleanly and agree with parent evaluations."""
 
-        probe_thetas, probe_u, ref_vals, ref_pts = _build_probe_inputs(
+        probe_thetas, probe_u, ref_values, ref_points = _build_probe_inputs(
             self.infer, self.probe_mode, self.nonfinite_loglike
         )
         payload = (probe_thetas, probe_u, self.probe_mode)
@@ -363,18 +403,18 @@ class InferPool:
                     f'Worker startup likelihood probe failed ({exc_name}): {exc_msg}'
                 )
 
-        for _, (worker_vals, worker_pts) in outcomes:
-            for ref_pt, w_pt in zip(ref_pts, worker_pts, strict=True):
-                if not np.allclose(ref_pt, w_pt, rtol=1e-7, atol=1e-7, equal_nan=True):
+        for _, (worker_values, worker_points) in outcomes:
+            for ref_pt, worker_pt in zip(ref_points, worker_points, strict=True):
+                if not np.allclose(ref_pt, worker_pt, rtol=1e-7, atol=1e-7, equal_nan=True):
                     raise RuntimeError(
                         'Worker prior_transform output disagrees with the parent process '
                         '(likely due to uncaptured mutable global state). Pass state via '
                         'closure arguments or run with n_workers=1.'
                     )
-            for ref_val, w_val in zip(ref_vals, worker_vals, strict=True):
-                if not _values_match(ref_val, w_val):
+            for ref_val, worker_val in zip(ref_values, worker_values, strict=True):
+                if not _values_match(ref_val, worker_val):
                     raise RuntimeError(
-                        f'Worker {self.probe_mode} ({w_val}) disagrees with the parent process '
+                        f'Worker {self.probe_mode} ({worker_val}) disagrees with the parent process '
                         f'({ref_val}), likely due to mutable global state not captured across '
                         'processes. Pass runtime state explicitly or run with n_workers=1.'
                     )
@@ -384,7 +424,7 @@ class InferPool:
         blob, use_dill = _serialize_infer(self.infer)
         self._prev_infer = _WORKER_INFER
         self._prev_nonfinite = _WORKER_NONFINITE
-        self._prev_err = _WORKER_INIT_ERROR
+        self._prev_init_error = _WORKER_INIT_ERROR
         _WORKER_INFER = self.infer
         _WORKER_NONFINITE = self.nonfinite_loglike
         _WORKER_INIT_ERROR = None
@@ -448,6 +488,20 @@ class InferPool:
         parts = self.pool.map(worker_loglike_batch, chunks)
         return np.concatenate(parts)
 
+    def eval_posterior_sample(self, param_sample):
+        """Evaluate ``(pointwise_loglike_sample, logprior_sample)`` across the worker pool."""
+
+        arr = np.asarray(param_sample, dtype=float)
+        if arr.ndim != 2 or len(arr) == 0:
+            raise ValueError(f'param_sample must be a non-empty 2D array, got shape {arr.shape}')
+        n = len(arr)
+        n_chunks = n if n < self.n_workers else min(n, self.n_workers * 4)
+        chunks = [chunk for chunk in np.array_split(arr, n_chunks) if len(chunk) > 0]
+        parts = self.pool.map(worker_posterior_eval_batch, chunks)
+        pw_loglike = np.vstack([p[0] for p in parts if p[0] is not None])
+        logprior = np.concatenate([p[1] for p in parts])
+        return pw_loglike, logprior
+
 
 def resample_equal_weighted(samples, log_weights, rng=None, n_draws=None):
     """Draw equal-weighted posterior samples via low-variance systematic resampling.
@@ -466,44 +520,50 @@ def resample_equal_weighted(samples, log_weights, rng=None, n_draws=None):
         n_draws: Optional explicit number of draws; defaults to ``round(ESS)``.
 
     Returns:
-        Tuple ``(equal_samples, ess)`` where ``equal_samples`` has shape
+        Tuple ``(posterior_sample, ess)`` where ``posterior_sample`` has shape
         ``(n_draws, D)`` and ``ess`` is Kish's effective sample size.
     """
 
-    pts = np.asarray(samples, dtype=float)
-    log_w = np.asarray(log_weights, dtype=float)
-    if pts.ndim != 2 or len(pts) == 0:
-        raise ValueError(f'samples must be a non-empty 2D array, got shape {pts.shape}')
-    if log_w.shape != (len(pts),):
-        raise ValueError(f'log_weights shape {log_w.shape} does not match samples {pts.shape}')
+    points = np.asarray(samples, dtype=float)
+    log_weights = np.asarray(log_weights, dtype=float)
+    if points.ndim != 2 or len(points) == 0:
+        raise ValueError(f'samples must be a non-empty 2D array, got shape {points.shape}')
+    if log_weights.shape != (len(points),):
+        raise ValueError(
+            f'log_weights shape {log_weights.shape} does not match samples {points.shape}'
+        )
 
-    if np.any(np.isnan(log_w)) or np.any(np.isposinf(log_w)):
+    if np.any(np.isnan(log_weights)) or np.any(np.isposinf(log_weights)):
         raise ValueError('log_weights contains invalid NaN or +inf values.')
 
-    finite = np.isfinite(log_w)
+    finite = np.isfinite(log_weights)
     if not np.any(finite):
         raise RuntimeError('Sampler produced no finite posterior weights.')
 
-    pts = pts[finite]
-    log_w = log_w[finite]
+    points = points[finite]
+    log_weights = log_weights[finite]
 
-    max_lw = float(np.max(log_w))
-    # Avoid float64 overflow in (log_w - max_lw) when values span >1e308:
-    # if log_w < 0 < max_lw and either magnitude exceeds 750, exp(log_w - max_lw) == 0.
-    safe_sub = ~((log_w < 0.0) & (max_lw > 0.0) & ((max_lw > 750.0) | (log_w < -750.0)))
-    weights = np.zeros_like(log_w, dtype=float)
+    max_log_weight = float(np.max(log_weights))
+    # Avoid float64 overflow in (log_weights - max_log_weight) when values span >1e308:
+    # if log_weights < 0 < max_log_weight and either magnitude exceeds 750, exp(...) == 0.
+    safe_sub = ~(
+        (log_weights < 0.0)
+        & (max_log_weight > 0.0)
+        & ((max_log_weight > 750.0) | (log_weights < -750.0))
+    )
+    weights = np.zeros_like(log_weights, dtype=float)
     if np.any(safe_sub):
-        diff = log_w[safe_sub] - max_lw
+        diff = log_weights[safe_sub] - max_log_weight
         weights[safe_sub] = np.where(diff >= -750.0, np.exp(np.maximum(diff, -750.0)), 0.0)
     weights /= np.sum(weights)
 
     ess = float(1.0 / np.sum(weights * weights))
-    n_draws = max(1, min(len(pts), round(ess))) if n_draws is None else max(1, int(n_draws))
+    n_draws = max(1, min(len(points), round(ess))) if n_draws is None else max(1, int(n_draws))
 
-    gen = np.random.default_rng() if rng is None else rng
+    rng = np.random.default_rng() if rng is None else rng
     cdf = np.cumsum(weights)
     cdf[-1] = 1.0
-    positions = (gen.random() + np.arange(n_draws, dtype=float)) / n_draws
+    positions = (rng.random() + np.arange(n_draws, dtype=float)) / n_draws
     indices = np.searchsorted(cdf, positions, side='right')
-    indices = np.clip(indices, 0, len(pts) - 1)
-    return pts[indices].copy(), ess
+    indices = np.clip(indices, 0, len(points) - 1)
+    return points[indices].copy(), ess

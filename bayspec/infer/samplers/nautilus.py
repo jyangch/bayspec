@@ -2,30 +2,31 @@
 
 When to use Nautilus
 --------------------
-- **Best for**: Expensive likelihoods (``>= 5 ms``/eval) and strongly curved
-  or degenerate physical models with ``>= 2`` free parameters (especially
-  ``>= 5D``, e.g. multi-epoch ``uzsync`` and ``eatssync`` joint spectral
-  fits). In our 6D ``uzsync`` and 7D ``eatssync`` benchmarks, adaptive neural
-  bounds cut likelihood calls by ~2x relative to MultiNest and delivered
-  ~4-9x wall-clock speedup on 8 cores (actual speedup depends on hardware
-  and model cost).
+- **Best for**: Expensive likelihoods (``>= 10 ms``/eval, especially
+  ``>= 100 ms``/eval) and strongly curved or degenerate physical models with
+  ``>= 2`` free parameters (especially ``>= 5D``, e.g. multi-epoch ``uzsync``
+  and ``eatssync`` joint spectral fits). In 16-core benchmarks, adaptive
+  neural bounds beat MultiNest by >2x on 7D ``eatssync`` (~120 ms/eval) and
+  lead whenever ``mpirun`` is unavailable (e.g. notebooks) on 6D ``uzsync``.
 - **Parallelism**: Native batched ``(N, D)`` evaluation with multi-core
   ``n_workers`` multiprocessing directly inside Python scripts and Jupyter
-  notebooks (no ``mpirun`` needed). Shares the worker pool across both
-  likelihood batches and neural-network training (``pool=(None, pool)``),
-  and naturally aligns with future GPU/JAX vectorised likelihoods.
+  notebooks (no ``mpirun`` needed). Reuses the worker pool across likelihood
+  batches, neural-network training (``pool=(None, pool)``), and post-sampling
+  :class:`~bayspec.infer.analyzer.Posterior` pointwise evaluations.
 - **Checkpoint / resume**: Persists progress to ``1-nautilus.hdf5`` when
   ``savepath`` is given and ``h5py`` is installed.
 - **Limitations**: Requires at least ``2`` free parameters (use
   :func:`run_ultranest`, :func:`run_dynesty`, or :func:`run_multinest` for
   1D fits); incurs fixed ``scikit-learn`` neural-network training overhead
-  (~15-30 s in our 3D CPL benchmark), so ultra-fast (``< 1 ms``) low-D
-  empirical models finish faster with single-core :func:`run_ultranest`,
-  :func:`run_multinest`, or :func:`run_dynesty`. Reported ``logevidence_err``
-  uses Nautilus's ``1 / sqrt(n_eff)`` importance-sampling approximation for
-  converged runs.
+  (~15-70 s depending on dimension), so fast (``< 1 ms``) low-D empirical
+  models finish faster with :func:`run_ultranest`, :func:`run_multinest`, or
+  :func:`run_dynesty`, and medium-cost (``~10 ms``) scripted HPC runs with
+  ``mpirun`` can be faster with :func:`run_multinest`. Reported
+  ``logevidence_err`` uses Nautilus's ``1 / sqrt(n_eff)`` importance-sampling
+  approximation for converged runs.
 """
 
+from contextlib import ExitStack
 import importlib.util
 import json
 import os
@@ -37,6 +38,8 @@ from ...util.tools import JsonEncoder
 from ._mpi import check_mpi_worker_conflict, get_mpi_context, reject_uncoordinated_mpi
 from ._pool import (
     InferPool,
+    attach_precomputed_posterior_eval,
+    can_precompute_posterior,
     resample_equal_weighted,
     safe_loglike_value,
     suppress_blas_warnings,
@@ -71,7 +74,7 @@ def run_nautilus(
     neff=3000,
     f_live=0.01,
     discard_exploration=True,
-    n_batch=None,
+    nbatch=None,
     n_workers=1,
     resume=True,
     verbose=False,
@@ -116,15 +119,15 @@ def run_nautilus(
             'use ultranest, dynesty, or multinest for 1D fits.'
         )
 
-    batch_size = max(100, 16 * n_workers) if n_batch is None else int(n_batch)
+    batch_size = max(100, 16 * n_workers) if nbatch is None else int(nbatch)
 
-    filepath = None
+    checkpoint_file = None
     savepath_prefix = None
     if savepath is not None:
         os.makedirs(savepath, exist_ok=True)
         savepath_prefix = os.path.join(savepath, '1-')
         if importlib.util.find_spec('h5py') is not None:
-            filepath = savepath_prefix + 'nautilus.hdf5'
+            checkpoint_file = savepath_prefix + 'nautilus.hdf5'
         else:
             warnings.warn(
                 'h5py is not installed; Nautilus HDF5 checkpoint/resume is disabled.',
@@ -135,74 +138,64 @@ def run_nautilus(
     extra_sampler_kwargs = dict(sampler_kwargs) if sampler_kwargs is not None else {}
     extra_run_kwargs = dict(run_kwargs) if run_kwargs is not None else {}
 
-    def ptform(u):
+    def prior_transform_batch(u):
         return _eval_prior_batch(infer, u)
 
-    with suppress_blas_warnings():
+    precomputed = None
+    with suppress_blas_warnings(), ExitStack() as stack:
+        infer_pool = None
         if n_workers > 1:
-            with InferPool(infer, n_workers, nonfinite_loglike=-np.inf) as infer_pool:
-                sampler = nautilus.Sampler(
-                    ptform,
-                    infer_pool.eval_loglike_batch,
-                    n_dim=ndim,
-                    n_live=int(nlive),
-                    n_batch=batch_size,
-                    vectorized=True,
-                    pass_dict=False,
-                    pool=(None, infer_pool.pool),
-                    seed=random_seed,
-                    filepath=filepath,
-                    resume=resume,
-                    **extra_sampler_kwargs,
-                )
-                converged = sampler.run(
-                    f_live=f_live,
-                    n_eff=neff,
-                    discard_exploration=discard_exploration,
-                    verbose=verbose,
-                    **extra_run_kwargs,
-                )
+            infer_pool = stack.enter_context(InferPool(infer, n_workers, nonfinite_loglike=-np.inf))
+            loglike_batch = infer_pool.eval_loglike_batch
+            pool_arg = (None, infer_pool.pool)
         else:
 
-            def ll_fn(thetas):
+            def loglike_batch(thetas):
                 return _eval_loglike_serial_batch(infer, thetas)
 
-            sampler = nautilus.Sampler(
-                ptform,
-                ll_fn,
-                n_dim=ndim,
-                n_live=int(nlive),
-                n_batch=batch_size,
-                vectorized=True,
-                pass_dict=False,
-                pool=None,
-                seed=random_seed,
-                filepath=filepath,
-                resume=resume,
-                **extra_sampler_kwargs,
-            )
-            converged = sampler.run(
-                f_live=f_live,
-                n_eff=neff,
-                discard_exploration=discard_exploration,
-                verbose=verbose,
-                **extra_run_kwargs,
-            )
+            pool_arg = None
 
-    if converged is not None and not bool(converged):
-        ckpt_hint = (
-            f' Checkpoint preserved at {filepath}; re-run with resume=True and a larger budget.'
-            if filepath is not None
-            else ' Re-run with a larger n_like_max or timeout budget.'
+        sampler = nautilus.Sampler(
+            prior_transform_batch,
+            loglike_batch,
+            n_dim=ndim,
+            n_live=int(nlive),
+            n_batch=batch_size,
+            vectorized=True,
+            pass_dict=False,
+            pool=pool_arg,
+            seed=random_seed,
+            filepath=checkpoint_file,
+            resume=resume,
+            **extra_sampler_kwargs,
         )
-        raise RuntimeError(
-            'Nautilus stopped before reaching convergence (hit n_like_max or timeout); '
-            'no Posterior was published.' + ckpt_hint
+        converged = sampler.run(
+            f_live=f_live,
+            n_eff=neff,
+            discard_exploration=discard_exploration,
+            verbose=verbose,
+            **extra_run_kwargs,
         )
 
-    points, log_w, _ = sampler.posterior()
-    rng = np.random.default_rng(random_seed)
-    equal_samples, ess = resample_equal_weighted(points, log_w, rng=rng)
+        if converged is not None and not bool(converged):
+            checkpoint_hint = (
+                f' Checkpoint preserved at {checkpoint_file}; '
+                're-run with resume=True and a larger budget.'
+                if checkpoint_file is not None
+                else ' Re-run with a larger n_like_max or timeout budget.'
+            )
+            raise RuntimeError(
+                'Nautilus stopped before reaching convergence (hit n_like_max or timeout); '
+                'no Posterior was published.' + checkpoint_hint
+            )
+
+        points, log_weights, _ = sampler.posterior()
+        rng = np.random.default_rng(random_seed)
+        posterior_sample, ess = resample_equal_weighted(points, log_weights, rng=rng)
+
+        if infer_pool is not None and can_precompute_posterior(infer) and len(posterior_sample) > 0:
+            pw_loglike, logprior = infer_pool.eval_posterior_sample(posterior_sample)
+            precomputed = (posterior_sample, pw_loglike, logprior)
 
     n_eff_reported = float(getattr(sampler, 'n_eff', ess))
     logz = float(sampler.log_z)
@@ -210,7 +203,7 @@ def run_nautilus(
 
     infer.logevidence = logz
     infer.logevidence_err = logz_err
-    infer.posterior_sample = equal_samples
+    infer.posterior_sample = posterior_sample
 
     if savepath_prefix is not None:
         np.savetxt(savepath_prefix + 'posterior_sample.txt', infer.posterior_sample)
@@ -218,7 +211,7 @@ def run_nautilus(
             'sampler': 'nautilus',
             'converged': True,
             'nlive': int(nlive),
-            'neff': float(neff),
+            'target_neff': float(neff),
             'n_eff': n_eff_reported,
             'ess': ess,
             'f_live': float(f_live),
@@ -229,4 +222,5 @@ def run_nautilus(
         with open(savepath_prefix + 'nautilus_stats.json', 'w') as f:
             json.dump(stats, f, indent=4, cls=JsonEncoder)
 
-    return Posterior(infer)
+    with attach_precomputed_posterior_eval(infer, precomputed):
+        return Posterior(infer)

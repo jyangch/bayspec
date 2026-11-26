@@ -1,14 +1,16 @@
-"""Modular Bayesian sampler drivers for :class:`~bayspec.infer.infer.BayesInfer`.
+"""Modular Bayesian sampler drivers for :class:`~bayspec.infer.bayes.BayesInfer`.
 
 Quick sampler selection guide
 -----------------------------
 - :func:`run_multinest`: Fast, mature ellipsoidal nested sampling with native
-  Fortran ``mpirun`` parallelism. Best for low-to-moderate dimensional
-  (``~2-6D``) regular empirical models and ``mpirun`` batch scripts.
+  Fortran ``mpirun`` parallelism. Best for fast-to-medium (``< 1 ms`` to
+  ``~10 ms``/eval) low-to-moderate dimensional (``~2-6D``) spectral models
+  and ``mpirun`` batch scripts.
 - :func:`run_nautilus`: Neural-network-guided importance nested sampling with
   vectorised ``(N, D)`` batch evaluation and multi-core ``n_workers`` directly
-  in Python/Jupyter. Best for expensive (``>= 5 ms``/eval) or strongly curved
-  high-D physical models (e.g. multi-epoch ``uzsync`` / ``eatssync``).
+  in Python/Jupyter. Best for expensive (``>= 10 ms``/eval, especially
+  ``>= 100 ms``/eval) or strongly curved high-D physical models (e.g.
+  multi-epoch ``uzsync`` / ``eatssync``), and whenever ``mpirun`` is absent.
 - :func:`run_ultranest`: Reactive nested sampling with conservative bootstrap
   evidence errors, insertion-order convergence diagnostics, and native
   ``mpirun`` / batch support. Best for fast low-D empirical models, multimodal

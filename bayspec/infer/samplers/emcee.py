@@ -22,7 +22,14 @@ import numpy as np
 
 from ...util.tools import JsonEncoder
 from ._mpi import check_mpi_worker_conflict, get_mpi_context, reject_uncoordinated_mpi
-from ._pool import InferPool, safe_logprob_value, validate_n_workers, worker_logprob
+from ._pool import (
+    InferPool,
+    attach_precomputed_posterior_eval,
+    can_precompute_posterior,
+    safe_logprob_value,
+    validate_n_workers,
+    worker_logprob,
+)
 
 
 def run_emcee(
@@ -58,6 +65,7 @@ def run_emcee(
     nwalkers = 32 if 2 * ndim < 32 else 2 * ndim
     pos = infer.free_pvalues + 1e-4 * rng.standard_normal((nwalkers, ndim))
 
+    precomputed = None
     chain_path = savepath_prefix + '.npz'
     if (not resume) or (not os.path.exists(chain_path)):
         # emcee proposals draw from numpy's global RNG; seed it only on opt-in.
@@ -70,6 +78,21 @@ def run_emcee(
                     nwalkers, ndim, worker_logprob, pool=infer_pool.pool
                 )
                 emcee_sampler.run_mcmc(pos, nstep, progress=True)
+                mcmc_chain = emcee_sampler.get_chain()
+                np.savez(chain_path, chain=mcmc_chain)
+
+                try:
+                    autocorr_time = emcee_sampler.get_autocorr_time()
+                    with open(savepath_prefix + 'autocorr_time.json', 'w') as f:
+                        json.dump(autocorr_time, f, indent=4, cls=JsonEncoder)
+                except Exception:
+                    pass
+
+                infer.mcmc_chain = mcmc_chain
+                infer.posterior_sample = infer.mcmc_chain[discard:, :, :].reshape(-1, ndim)
+                if can_precompute_posterior(infer) and len(infer.posterior_sample) > 0:
+                    pw_loglike, logprior = infer_pool.eval_posterior_sample(infer.posterior_sample)
+                    precomputed = (infer.posterior_sample, pw_loglike, logprior)
         else:
 
             def safe_logprob(theta):
@@ -77,19 +100,27 @@ def run_emcee(
 
             emcee_sampler = emcee.EnsembleSampler(nwalkers, ndim, safe_logprob)
             emcee_sampler.run_mcmc(pos, nstep, progress=True)
+            mcmc_chain = emcee_sampler.get_chain()
+            np.savez(chain_path, chain=mcmc_chain)
 
-        mcmc_chain = emcee_sampler.get_chain()
-        np.savez(chain_path, chain=mcmc_chain)
+            try:
+                autocorr_time = emcee_sampler.get_autocorr_time()
+                with open(savepath_prefix + 'autocorr_time.json', 'w') as f:
+                    json.dump(autocorr_time, f, indent=4, cls=JsonEncoder)
+            except Exception:
+                pass
 
-        try:
-            autocorr_time = emcee_sampler.get_autocorr_time()
-            with open(savepath_prefix + 'autocorr_time.json', 'w') as f:
-                json.dump(autocorr_time, f, indent=4, cls=JsonEncoder)
-        except Exception:
-            pass
-
-    infer.mcmc_chain = np.load(chain_path)['chain']
-    infer.posterior_sample = infer.mcmc_chain[discard:, :, :].reshape(-1, ndim)
+            infer.mcmc_chain = mcmc_chain
+            infer.posterior_sample = infer.mcmc_chain[discard:, :, :].reshape(-1, ndim)
+    else:
+        mcmc_chain = np.load(chain_path)['chain']
+        posterior_sample = mcmc_chain[discard:, :, :].reshape(-1, ndim)
+        if n_workers > 1 and can_precompute_posterior(infer) and len(posterior_sample) >= n_workers:
+            with InferPool(infer, n_workers, probe_mode='logprob') as infer_pool:
+                pw_loglike, logprior = infer_pool.eval_posterior_sample(posterior_sample)
+                precomputed = (posterior_sample, pw_loglike, logprior)
+        infer.mcmc_chain = mcmc_chain
+        infer.posterior_sample = posterior_sample
 
     np.savetxt(savepath_prefix + 'posterior_sample.txt', infer.posterior_sample)
     with open(savepath_prefix + 'nstep.json', 'w') as f:
@@ -97,4 +128,5 @@ def run_emcee(
     with open(savepath_prefix + 'discard.json', 'w') as f:
         json.dump(discard, f, indent=4, cls=JsonEncoder)
 
-    return Posterior(infer)
+    with attach_precomputed_posterior_eval(infer, precomputed):
+        return Posterior(infer)

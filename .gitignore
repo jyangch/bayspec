@@ -80,6 +80,7 @@ bayspec/docs/zxhsync/
 # AI agent collaboration files
 /AGENTS.md
 /AGENT_LOG.md
+/AGENT_LOG_ARCHIVE.md
 /CLAUDE.md
 /read_peer_chat.py
 /.licenses/

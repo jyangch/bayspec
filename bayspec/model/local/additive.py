@@ -1844,7 +1844,7 @@ class uzsync(Additive):
         self.config['redshift'] = Cfg(1.0)
         self.config['r_0'] = Cfg(1.0e15)
         self.config['r_start'] = Cfg(1.0e14)
-        self.config['log_gmax'] = Cfg(8.0)
+        self.config['log_gamma_max'] = Cfg(8.0)
         self.config['adiabatic'] = Cfg(True)
         self.config['time_dependent'] = Cfg(True)
         self.config['n_gamma'] = Cfg(200)
@@ -1960,7 +1960,7 @@ class uzsync(Additive):
         redshift = self.config['redshift'].value
         r_0 = self.config['r_0'].value
         r_start = self.config['r_start'].value
-        gamma_max = 10.0 ** self.config['log_gmax'].value
+        gamma_max = 10.0 ** self.config['log_gamma_max'].value
         adiabatic = self.config['adiabatic'].value
         n_gamma = int(self.config['n_gamma'].value)
         n_quad = int(self.config['n_quad'].value)
@@ -2038,7 +2038,7 @@ class uzsync(Additive):
             redshift=self.config['redshift'].value,
             r_0=self.config['r_0'].value,
             r_start=self.config['r_start'].value,
-            gamma_max=10.0 ** self.config['log_gmax'].value,
+            gamma_max=10.0 ** self.config['log_gamma_max'].value,
             adiabatic=self.config['adiabatic'].value,
             gamma_min=gamma_min,
             n_gamma=int(self.config['n_gamma'].value),
@@ -2097,7 +2097,7 @@ class eatssync(Additive):
 
         self.config = OrderedDict()
         self.config['redshift'] = Cfg(1.0)
-        self.config['log_gmax'] = Cfg(8.0)
+        self.config['log_gamma_max'] = Cfg(8.0)
         self.config['theta_j'] = Cfg(None)
         self.config['adiabatic'] = Cfg(True)
         self.config['norm_mode'] = Cfg('rate')
@@ -2217,7 +2217,7 @@ class eatssync(Additive):
         t_hat = self._resolve_t_hat(E_arr, T)
 
         redshift = self.config['redshift'].value
-        gamma_max = 10.0 ** self.config['log_gmax'].value
+        gamma_max = 10.0 ** self.config['log_gamma_max'].value
         theta_j = self.config['theta_j'].value
         adiabatic = self.config['adiabatic'].value
         norm_mode = self.config['norm_mode'].value
@@ -2305,7 +2305,7 @@ class eatssync(Additive):
             self._get_norm_value(),
             redshift=self.config['redshift'].value,
             norm_mode=self.config['norm_mode'].value,
-            gamma_max=10.0 ** self.config['log_gmax'].value,
+            gamma_max=10.0 ** self.config['log_gamma_max'].value,
             adiabatic=self.config['adiabatic'].value,
             gamma_min=gamma_min,
             n_gamma=int(self.config['n_gamma'].value),

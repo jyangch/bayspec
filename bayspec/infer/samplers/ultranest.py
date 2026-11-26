@@ -13,11 +13,13 @@ When to use UltraNest
   ``n_workers=1``, or vectorised batch multiprocessing via ``n_workers > 1``
   outside MPI.
 - **High-D / curved posteriors**: Default ``MLFriends`` region sampling can
-  slow down on strongly curved ``>= 5D`` targets; pass ``step_sampler='slice'``
-  (or an UltraNest step-sampler instance) or prefer :func:`run_nautilus` for
-  expensive curved physical fits.
+  collapse in acceptance efficiency on strongly curved ``>= 6D`` targets (such
+  as 7D ``eatssync``); pass ``step_sampler='slice'`` (or an UltraNest
+  step-sampler instance) or prefer :func:`run_nautilus` for expensive curved
+  physical fits.
 """
 
+from contextlib import ExitStack
 import inspect
 import json
 import os
@@ -28,11 +30,14 @@ from ...util.tools import JsonEncoder
 from ._mpi import (
     check_mpi_worker_conflict,
     ensure_dir,
+    eval_posterior_sample_mpi,
     get_mpi_context,
     run_on_root_and_sync,
 )
 from ._pool import (
     InferPool,
+    attach_precomputed_posterior_eval,
+    can_precompute_posterior,
     safe_loglike_value,
     suppress_blas_warnings,
     validate_n_workers,
@@ -160,63 +165,60 @@ def run_ultranest(
         extra_sampler_kwargs['comm'] = comm
 
     if random_seed is not None:
-        np.random.seed(int(random_seed))
+        base_seed = int(random_seed)
+        if not (0 <= base_seed < 2**32):
+            raise ValueError(f'random_seed must be in [0, 2**32 - 1], got {base_seed}')
+        np.random.seed((base_seed + rank) % (2**32))
 
-    def ptform(u):
+    def prior_transform_batch(u):
         return _eval_prior_batch(infer, u)
 
-    with suppress_blas_warnings():
+    precomputed = None
+    with suppress_blas_warnings(), ExitStack() as stack:
+        infer_pool = None
         if n_workers > 1:
-            with InferPool(infer, n_workers, nonfinite_loglike=_ULTRANEST_NONFINITE) as infer_pool:
-                sampler = ultranest.ReactiveNestedSampler(
-                    param_names,
-                    infer_pool.eval_loglike_batch,
-                    transform=ptform,
-                    log_dir=log_dir,
-                    resume=resume_mode,
-                    vectorized=True,
-                    **extra_sampler_kwargs,
-                )
-                _attach_step_sampler(sampler, step_sampler, ndim)
-                results = sampler.run(
-                    min_num_live_points=int(nlive),
-                    dlogz=dlogz,
-                    frac_remain=frac_remain,
-                    min_ess=int(min_ess),
-                    show_status=verbose,
-                    viz_callback=False,
-                    **extra_run_kwargs,
-                )
+            infer_pool = stack.enter_context(
+                InferPool(infer, n_workers, nonfinite_loglike=_ULTRANEST_NONFINITE)
+            )
+            loglike_batch = infer_pool.eval_loglike_batch
         else:
 
-            def ll_fn(thetas):
+            def loglike_batch(thetas):
                 return _eval_loglike_serial_batch(infer, thetas)
 
-            sampler = ultranest.ReactiveNestedSampler(
-                param_names,
-                ll_fn,
-                transform=ptform,
-                log_dir=log_dir,
-                resume=resume_mode,
-                vectorized=True,
-                **extra_sampler_kwargs,
-            )
-            _attach_step_sampler(sampler, step_sampler, ndim)
-            results = sampler.run(
-                min_num_live_points=int(nlive),
-                dlogz=dlogz,
-                frac_remain=frac_remain,
-                min_ess=int(min_ess),
-                show_status=verbose,
-                viz_callback=False,
-                **extra_run_kwargs,
-            )
+        sampler = ultranest.ReactiveNestedSampler(
+            param_names,
+            loglike_batch,
+            transform=prior_transform_batch,
+            log_dir=log_dir,
+            resume=resume_mode,
+            vectorized=True,
+            **extra_sampler_kwargs,
+        )
+        _attach_step_sampler(sampler, step_sampler, ndim)
+        results = sampler.run(
+            min_num_live_points=int(nlive),
+            dlogz=dlogz,
+            frac_remain=frac_remain,
+            min_ess=int(min_ess),
+            show_status=verbose,
+            viz_callback=False,
+            **extra_run_kwargs,
+        )
 
-    logz = float(results['logz'])
-    logz_err = float(results['logzerr'])
+        logz = float(results['logz'])
+        logz_err = float(results['logzerr'])
+        posterior_sample = np.asarray(results['samples'], dtype=float)
+        if infer_pool is not None and can_precompute_posterior(infer) and len(posterior_sample) > 0:
+            pw_loglike, logprior = infer_pool.eval_posterior_sample(posterior_sample)
+            precomputed = (posterior_sample, pw_loglike, logprior)
+
+    if comm is not None and size > 1:
+        logz, logz_err, posterior_sample = comm.bcast((logz, logz_err, posterior_sample), root=0)
+
     infer.logevidence = logz
     infer.logevidence_err = logz_err
-    infer.posterior_sample = np.asarray(results['samples'], dtype=float)
+    infer.posterior_sample = posterior_sample
 
     if savepath_prefix is not None:
 
@@ -237,4 +239,17 @@ def run_ultranest(
 
         run_on_root_and_sync(comm, rank, _write_summary_outputs)
 
-    return Posterior(infer)
+    if (
+        precomputed is None
+        and comm is not None
+        and size > 1
+        and can_precompute_posterior(infer)
+        and len(infer.posterior_sample) > 0
+    ):
+        pw_loglike, logprior = eval_posterior_sample_mpi(
+            infer, infer.posterior_sample, comm, rank, size
+        )
+        precomputed = (infer.posterior_sample, pw_loglike, logprior)
+
+    with attach_precomputed_posterior_eval(infer, precomputed):
+        return Posterior(infer)

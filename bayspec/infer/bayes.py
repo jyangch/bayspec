@@ -18,16 +18,18 @@ class BayesInfer(Infer):
     samplers (``nautilus``, ``ultranest``, ``dynesty``) are lazily imported.
 
     Quick sampler selection guide:
-        - :meth:`multinest`: Best for low-to-moderate dimensional (``~2-6D``)
-          regular empirical models and ``mpirun -np N`` batch jobs.
-        - :meth:`nautilus`: Best for expensive (``>= 5 ms``/eval) or strongly
-          curved/degenerate physical models (``>= 5D``, e.g. multi-epoch
-          ``uzsync`` / ``eatssync``) and multi-core ``n_workers`` runs inside
-          Python scripts or Jupyter notebooks without ``mpirun``.
+        - :meth:`multinest`: Best for fast-to-medium (``< 1 ms`` to ``~10 ms``)
+          low-to-moderate dimensional models (e.g. ``cpl``, ``band``, 6D
+          ``uzsync``) launched via ``mpirun -np N`` batch jobs.
+        - :meth:`nautilus`: Best for expensive (``>= 100 ms``/eval) or strongly
+          curved/degenerate physical models (``>= 5D``, e.g. 7D ``eatssync``),
+          and for multi-core ``n_workers`` runs inside Python scripts or
+          Jupyter notebooks without ``mpirun``.
         - :meth:`ultranest`: Best for fast low-dimensional empirical models
           (fewest calls on single core), multimodal posteriors, and
-          referee-grade evidence/convergence checks (supports native
-          ``mpirun`` and ``step_sampler='slice'`` for curved ``>= 5D`` fits).
+          referee-grade evidence/convergence checks under ``mpirun`` (pass
+          ``step_sampler='slice'`` for curved ``>= 5D`` targets, as default
+          MLFriends can stall on high-D ridges).
         - :meth:`dynesty`: Best for pure-Python static or dynamic nested
           sampling when avoiding compiled C/Fortran dependencies or tuning
           posterior-vs-evidence sample allocation (``dynamic=True``).
@@ -35,11 +37,13 @@ class BayesInfer(Infer):
           good starting point and walker-trace diagnostics when Bayesian
           evidence (``logZ``) is not needed.
 
-    Note on ``n_workers > 1``:
-        Worker pools serialise the inference object once at startup. Custom
-        callbacks should pass runtime state via closures or instance
-        attributes rather than mutating module-level globals in external
-        imported modules.
+    Note on parallelism:
+        Both ``n_workers > 1`` pools and native multi-rank MPI automatically
+        parallelise post-sampling :class:`~bayspec.infer.analyzer.Posterior`
+        pointwise evaluations as well. Worker pools serialise the inference
+        object once at startup; custom callbacks should pass runtime state via
+        closures or instance attributes rather than mutating module-level
+        globals in external imported modules.
     """
 
     def __init__(self, pairs=None):
@@ -57,6 +61,7 @@ class BayesInfer(Infer):
             'logevidence_err',
             'mcmc_chain',
             'sampler_type',
+            '_precomputed_sample_eval',
         ):
             self.__dict__.pop(attr, None)
 
@@ -75,11 +80,12 @@ class BayesInfer(Infer):
         Advantages / when to use:
             Fast, mature ellipsoidal nested sampling with native Fortran MPI
             parallelism (``OMP_NUM_THREADS=1 mpirun -np N python run.py``).
-            Excels on low-to-moderate dimensional (``~2-6D``) regular
-            empirical models (``pl``, ``cpl``, ``band``, ``bb``) and scripted
-            MPI batch fits. On strongly curved high-D physical posteriors
-            (e.g. multi-epoch ``uzsync`` / ``eatssync``) or interactive
-            notebooks without ``mpirun``, prefer :meth:`nautilus`.
+            Excels on fast-to-medium (``< 1 ms`` to ``~10 ms``/eval)
+            low-to-moderate dimensional models (``pl``, ``cpl``, ``band``,
+            ``bb``, and 6D ``uzsync``) in scripted MPI batch fits. On
+            expensive curved high-D physical posteriors (``>= 100 ms``/eval,
+            e.g. 7D ``eatssync``) or interactive notebooks without ``mpirun``,
+            prefer :meth:`nautilus`.
 
         Args:
             nlive: Number of live points.
@@ -113,7 +119,7 @@ class BayesInfer(Infer):
         neff=3000,
         f_live=0.01,
         discard_exploration=True,
-        n_batch=None,
+        nbatch=None,
         n_workers=1,
         resume=True,
         verbose=False,
@@ -125,20 +131,20 @@ class BayesInfer(Infer):
         """Run Nautilus neural-network-guided nested sampling and return a :class:`Posterior`.
 
         Advantages / when to use:
-            Excels on expensive likelihoods (``>= 5 ms``/eval) and strongly
-            curved or degenerate physical models with ``>= 2`` free parameters
-            (especially ``>= 5D``, e.g. multi-epoch ``uzsync`` and ``eatssync``
-            joint fits). In our 6D ``uzsync`` / 7D ``eatssync`` benchmarks,
-            adaptive neural bounds cut likelihood calls by ~2x relative to
-            MultiNest and yielded ~4-9x speedup on 8 cores directly inside
-            scripts or Jupyter notebooks (no ``mpirun`` needed), with HDF5
-            checkpointing. Requires at least 2 free parameters (use
+            Excels on expensive likelihoods (``>= 10 ms``/eval, especially
+            ``>= 100 ms``/eval) and strongly curved or degenerate physical
+            models with ``>= 2`` free parameters (especially ``>= 5D``, e.g.
+            7D ``eatssync``). In 16-core benchmarks, adaptive neural bounds
+            beat MultiNest by >2x on 7D ``eatssync`` and lead on 6D ``uzsync``
+            whenever ``mpirun`` is unavailable (e.g. Jupyter notebooks), with
+            HDF5 checkpointing. Requires at least 2 free parameters (use
             :meth:`ultranest`, :meth:`dynesty`, or :meth:`multinest` for 1D
-            fits); on ultra-fast (``< 1 ms``) low-D empirical models,
-            single-core :meth:`ultranest`, :meth:`multinest`, or :meth:`dynesty`
-            avoids the ~15-30 s neural-network training overhead observed in
-            our 3D CPL benchmark. Reported ``logevidence_err`` uses Nautilus's
-            ``1 / sqrt(n_eff)`` approximation for converged runs.
+            fits); on fast (``< 1 ms``) low-D empirical models,
+            :meth:`ultranest`, :meth:`multinest`, or :meth:`dynesty` avoids
+            the ~15-70 s neural-network training overhead, and scripted HPC
+            runs at ``~10 ms``/eval can be faster with MPI :meth:`multinest`.
+            Reported ``logevidence_err`` uses Nautilus's ``1 / sqrt(n_eff)``
+            approximation for converged runs.
 
         Args:
             nlive: Number of live points.
@@ -146,7 +152,7 @@ class BayesInfer(Infer):
             f_live: Fraction of remaining evidence tolerated in the live set.
             discard_exploration: Discard the exploration phase for unbiased
                 evidence and cleaner posterior weights.
-            n_batch: Likelihood batch size; ``None`` picks ``max(100, 16 * n_workers)``.
+            nbatch: Likelihood batch size; ``None`` picks ``max(100, 16 * n_workers)``.
             n_workers: Number of worker processes (keep ``1`` for fast models;
                 use physical CPU core count for expensive physical models).
             resume: Resume from ``1-nautilus.hdf5`` when ``savepath`` is set.
@@ -168,7 +174,7 @@ class BayesInfer(Infer):
             neff=neff,
             f_live=f_live,
             discard_exploration=discard_exploration,
-            n_batch=n_batch,
+            nbatch=nbatch,
             n_workers=n_workers,
             resume=resume,
             verbose=verbose,
