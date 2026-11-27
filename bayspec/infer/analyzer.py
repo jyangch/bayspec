@@ -93,8 +93,6 @@ class SampleAnalyzer(Infer):
             self._infer = new_infer
             self.__dict__.update(new_infer.__dict__)
 
-            # Snapshot free-parameter metadata so later config edits or refits on the
-            # underlying models cannot rebind or overwrite this historical result.
             if hasattr(new_infer, '_pairs'):
                 self._pairs = list(new_infer._pairs)
             if hasattr(new_infer, '_free_par'):
@@ -152,7 +150,7 @@ class SampleAnalyzer(Infer):
                 self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
 
     def _capture_snapshot(self):
-        """Capture immutable configuration, parameter, replay, and statistic snapshots."""
+        """Capture immutable config, parameter, weight, replay, and stat snapshots."""
 
         if hasattr(self, 'Model') and hasattr(self, 'Data'):
             self._all_config_snapshot = [dict(row) for row in super().all_config]
@@ -161,6 +159,9 @@ class SampleAnalyzer(Infer):
             ]
             self._cfg_snapshot = [(cg, cg.val) for cg in self.cfg.values()]
             self._par_snapshot = [(pr, pr.val) for pr in self.par.values()]
+
+        if hasattr(self, 'Pair') and len(self.Pair) > 0:
+            self._weight_list_snapshot = np.asarray(super().weight_list).copy()
 
         self._capture_stat_snapshot()
 
@@ -245,6 +246,26 @@ class SampleAnalyzer(Infer):
             return snapshot.copy()
 
         return super().npoint_list
+
+    @property
+    def weight_list(self):
+        """Per-unit likelihood weights captured when this analyzer was built."""
+
+        snapshot = getattr(self, '_weight_list_snapshot', None)
+        if snapshot is not None:
+            return snapshot.copy()
+
+        return super().weight_list
+
+    @property
+    def has_nonunit_weights(self):
+        """Whether any captured data unit used a non-unit likelihood weight."""
+
+        snapshot = getattr(self, '_weight_list_snapshot', None)
+        if snapshot is not None:
+            return bool(not np.allclose(snapshot, 1.0))
+
+        return super().has_nonunit_weights
 
     def _check_sample(self):
         """Load parameter draws and eagerly evaluate their probability terms."""

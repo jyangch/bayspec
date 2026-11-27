@@ -282,13 +282,14 @@ class Response:
         Args:
             rmf: A :class:`Redistribution`-like object carrying ``chbin``,
                 ``phbin``, and ``drm``.
-            arf: An :class:`Auxiliary`-like object carrying ``srp``.
+            arf: An :class:`Auxiliary`-like object carrying ``srp`` and
+                optionally ``phbin``.
 
         Returns:
             A new ``Response`` whose DRM is ``rmf.drm * arf.srp``.
 
         Raises:
-            ValueError: If the photon-bin dimensions disagree.
+            ValueError: If the photon-bin dimensions or energy bounds disagree.
         """
 
         chbin = rmf._chbin
@@ -299,6 +300,13 @@ class Response:
 
         if not (drm.shape[0] == srp.shape[0]):
             raise ValueError('drm and srp should have same rows')
+
+        arf_phbin = getattr(arf, 'phbin', None)
+        if arf_phbin is not None and (
+            phbin.shape != arf_phbin.shape
+            or not np.allclose(phbin, arf_phbin, rtol=1e-5, atol=1e-8)
+        ):
+            raise ValueError('rmf and arf photon energy bins do not match')
 
         drm = drm * srp
 

@@ -18,6 +18,7 @@ import json
 from numbers import Integral
 from pathlib import Path
 import warnings
+import weakref
 
 from matplotlib import rcParams
 import numba as nb
@@ -142,6 +143,43 @@ class SuperDict(OrderedDict):
             return super().__getitem__(actual_key)
 
         return super().__getitem__(key)
+
+
+class WeakRefSet:
+    """Picklable weak-reference set that reconstructs empty on deserialization."""
+
+    def __init__(self):
+
+        self._refs = weakref.WeakSet()
+
+    def add(self, item):
+        """Add ``item`` to the weak-reference set."""
+
+        self._refs.add(item)
+
+    def discard(self, item):
+        """Remove ``item`` from the set if present."""
+
+        self._refs.discard(item)
+
+    def __iter__(self):
+        """Iterate over a snapshot of currently live items."""
+
+        return iter(tuple(self._refs))
+
+    def __len__(self):
+        """Return the number of currently live items."""
+
+        return len(self._refs)
+
+    def __contains__(self, item):
+        """Return whether ``item`` is currently in the set."""
+
+        return item in self._refs
+
+    def __reduce__(self):
+
+        return (type(self), ())
 
 
 _WITH_MEMOIZATION = True
