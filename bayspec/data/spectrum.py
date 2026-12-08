@@ -1,15 +1,13 @@
 """OGIP-style spectrum containers for source and background observations."""
 
 from collections import OrderedDict
-from copy import deepcopy
-import inspect
-from io import BytesIO
 
 import astropy.io.fits as fits
 import numpy as np
 
 from ..util.info import Info
 from ..util.param import Par
+from ..util.tools import dispatch_fits_loader, get_obj_name, resolve_fits_input
 
 
 class Spectrum:
@@ -125,16 +123,10 @@ class Spectrum:
         """Set the multiplicative ``Par``; ``None`` resets to a frozen unit factor.
 
         Raises:
-            ValueError: If the resolved value is not a ``Par``.
+            TypeError: If ``new_factor`` is neither a ``Par`` nor ``None``.
         """
 
-        if new_factor is None:
-            self._factor = Par(1, frozen=True)
-        else:
-            self._factor = new_factor
-
-        if not isinstance(self._factor, Par):
-            raise ValueError('<factor> parameter should be Param type')
+        self._factor = Par.or_default(new_factor, Par(1, frozen=True), 'factor')
 
     def set_zero(self):
         """Zero out both ``counts`` and ``errors`` in place."""
@@ -167,27 +159,9 @@ class Spectrum:
         return self.get_obj_name()
 
     def get_obj_name(self):
-        """Walk call frames and return the outermost local name bound to ``self``.
+        """Return the outermost caller-scope variable name bound to ``self``."""
 
-        Used to label spectra by the variable name the user chose.
-        Returns ``None`` if no binding is found.
-        """
-
-        frame = inspect.currentframe()
-
-        possible_var_names = []
-
-        while frame:
-            local_vars = frame.f_locals.items()
-            var_names = [var_name for var_name, var_val in local_vars if var_val is self]
-            if var_names:
-                possible_var_names.extend(var_names)
-            frame = frame.f_back
-
-        if possible_var_names:
-            return possible_var_names[-1]
-
-        return None
+        return get_obj_name(self)
 
     def __str__(self):
 
@@ -206,6 +180,65 @@ class Spectrum:
             f'{self.info.html_table}'
             f'</details>'
         )
+
+    # ---- FITS readers shared by Source and Background ----
+
+    @staticmethod
+    def _read_pha(file_obj, ii=None):
+        """Read one spectrum from an OGIP PHA file, or row ``ii`` of a PHA2 file.
+
+        ``RATE`` columns are converted to counts by multiplying with the
+        exposure, a missing ``STAT_ERR`` falls back to Poisson errors, and
+        ``SYS_ERR`` is a fractional systematic added in quadrature.
+
+        Args:
+            file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
+            ii: PHA2 row index, or ``None`` for a single-spectrum PHA file.
+
+        Returns:
+            ``(counts, errors, exposure, quality, grouping, backscale)``, with
+            ``quality``/``grouping`` set to ``None`` when the column is absent.
+        """
+
+        with fits.open(file_obj, ignore_missing_simple=True) as hdu:
+            spec_ext = hdu['SPECTRUM']
+            data, header = spec_ext.data, spec_ext.header
+
+            def column(name, dtype):
+                values = data[name] if ii is None else data[name][ii]
+
+                return values.astype(dtype)
+
+            def optional(name, dtype, default=None):
+                try:
+                    return column(name, dtype)
+                except KeyError:
+                    return default
+
+            exposure = float(header['EXPOSURE']) if ii is None else column('EXPOSURE', float)
+
+            counts = optional('COUNTS', float)
+            is_rate = counts is None
+            if is_rate:
+                counts = column('RATE', float) * exposure
+
+            stat_err = optional('STAT_ERR', float)
+            if stat_err is None:
+                stat_err = np.sqrt(counts)
+            elif is_rate:
+                stat_err = stat_err * exposure
+
+            sys_err = optional('SYS_ERR', float, default=0)
+            errors = np.sqrt(stat_err**2 + (counts * sys_err) ** 2)
+
+            quality = optional('QUALITY', int)
+            grouping = optional('GROUPING', int)
+
+            backscale = optional('BACKSCAL', float)
+            if backscale is None:
+                backscale = float(header.get('BACKSCAL', 1.0))
+
+        return counts, errors, exposure, quality, grouping, backscale
 
 
 class Source(Spectrum):
@@ -228,63 +261,9 @@ class Source(Spectrum):
             ValueError: If ``src_file`` is neither a string nor ``BytesIO``.
         """
 
-        if isinstance(src_file, BytesIO):
-            src_file = deepcopy(src_file)
-        elif isinstance(src_file, str):
-            pass
-        else:
-            raise ValueError('unsupported src_file type')
+        src_file, _ = resolve_fits_input(src_file, label='src_file')
 
-        src_hdu = fits.open(src_file, ignore_missing_simple=True)
-        specExt = src_hdu['SPECTRUM']
-
-        specData = specExt.data
-
-        SrcExpo = float(specExt.header['EXPOSURE'])
-        try:
-            SrcCounts = specData['COUNTS'].astype(float)
-            try:
-                Src_StatErr = specData['STAT_ERR'].astype(float)
-            except KeyError:
-                Src_StatErr = np.sqrt(SrcCounts)
-            try:
-                Src_SysErr = specData['SYS_ERR'].astype(float)
-            except KeyError:
-                Src_SysErr = 0
-            SrcErr = np.sqrt(Src_StatErr**2 + (SrcCounts * Src_SysErr) ** 2)
-        except KeyError:
-            SrcCounts = specData['RATE'].astype(float) * SrcExpo
-            try:
-                Src_StatErr = specData['STAT_ERR'].astype(float) * SrcExpo
-            except KeyError:
-                Src_StatErr = np.sqrt(SrcCounts)
-            try:
-                Src_SysErr = specData['SYS_ERR'].astype(float)
-            except KeyError:
-                Src_SysErr = 0
-            SrcErr = np.sqrt(Src_StatErr**2 + (SrcCounts * Src_SysErr) ** 2)
-
-        try:
-            SrcQual = specData['QUALITY'].astype(int)
-        except KeyError:
-            SrcQual = np.zeros(len(SrcCounts)).astype(int)
-
-        try:
-            SrcGrpg = specData['GROUPING'].astype(int)
-        except KeyError:
-            SrcGrpg = np.ones(len(SrcCounts)).astype(int)
-
-        try:
-            SrcBackSc = specData['BACKSCAL'].astype(float)
-        except KeyError:
-            try:
-                SrcBackSc = float(specExt.header['BACKSCAL'])
-            except KeyError:
-                SrcBackSc = 1.0
-
-        src_hdu.close()
-
-        return cls(SrcCounts, SrcErr, SrcExpo, SrcQual, SrcGrpg, SrcBackSc)
+        return cls(*cls._read_pha(src_file))
 
     @classmethod
     def from_src2(cls, src_file, ii=None):
@@ -302,72 +281,12 @@ class Source(Spectrum):
 
         Raises:
             ValueError: If ``src_file`` is neither a string nor ``BytesIO``.
-            AssertionError: If ``ii`` is not an ``int`` when required.
+            TypeError: If no integer row index is given.
         """
 
-        if isinstance(src_file, BytesIO):
-            src_file = deepcopy(src_file)
-            assert isinstance(ii, int), 'ii should be int type'
-        elif isinstance(src_file, str):
-            if ':' in src_file:
-                src_file, ii = src_file.split(':')
-                src_file = src_file.strip()
-                ii = int(ii.strip())
-            else:
-                assert isinstance(ii, int), 'ii should be int type'
-        else:
-            raise ValueError('unsupported src_file type')
+        src_file, ii = resolve_fits_input(src_file, ii, label='src_file', indexed=True)
 
-        src_hdu = fits.open(src_file, ignore_missing_simple=True)
-        specExt = src_hdu['SPECTRUM']
-
-        specData = specExt.data
-
-        SrcExpo = specData['EXPOSURE'][ii].astype(float)
-        try:
-            SrcCounts = specData['COUNTS'][ii].astype(float)
-            try:
-                Src_StatErr = specData['STAT_ERR'][ii].astype(float)
-            except KeyError:
-                Src_StatErr = np.sqrt(SrcCounts)
-            try:
-                Src_SysErr = specData['SYS_ERR'][ii].astype(float)
-            except KeyError:
-                Src_SysErr = 0
-            SrcErr = np.sqrt(Src_StatErr**2 + (SrcCounts * Src_SysErr) ** 2)
-        except KeyError:
-            SrcCounts = specData['RATE'][ii].astype(float) * SrcExpo
-            try:
-                Src_StatErr = specData['STAT_ERR'][ii].astype(float) * SrcExpo
-            except KeyError:
-                Src_StatErr = np.sqrt(SrcCounts)
-            try:
-                Src_SysErr = specData['SYS_ERR'][ii].astype(float)
-            except KeyError:
-                Src_SysErr = 0
-            SrcErr = np.sqrt(Src_StatErr**2 + (SrcCounts * Src_SysErr) ** 2)
-
-        try:
-            SrcQual = specData['QUALITY'][ii].astype(int)
-        except KeyError:
-            SrcQual = np.zeros(len(SrcCounts)).astype(int)
-
-        try:
-            SrcGrpg = specData['GROUPING'][ii].astype(int)
-        except KeyError:
-            SrcGrpg = np.ones(len(SrcCounts)).astype(int)
-
-        try:
-            SrcBackSc = specData['BACKSCAL'][ii].astype(float)
-        except KeyError:
-            try:
-                SrcBackSc = specExt.header['BACKSCAL']
-            except KeyError:
-                SrcBackSc = 1.0
-
-        src_hdu.close()
-
-        return cls(SrcCounts, SrcErr, SrcExpo, SrcQual, SrcGrpg, SrcBackSc)
+        return cls(*cls._read_pha(src_file, ii))
 
     @classmethod
     def from_plain(cls, src_file, ii=None):
@@ -381,13 +300,7 @@ class Source(Spectrum):
             A new ``Source`` instance.
         """
 
-        if ii is not None:
-            return cls.from_src2(src_file, ii)
-        else:
-            if isinstance(src_file, str) and ':' in src_file:
-                return cls.from_src2(src_file)
-            else:
-                return cls.from_src(src_file)
+        return dispatch_fits_loader(src_file, ii, cls.from_src, cls.from_src2)
 
 
 class Background(Spectrum):
@@ -409,59 +322,16 @@ class Background(Spectrum):
             ValueError: If ``bkg_file`` is neither a string nor ``BytesIO``.
         """
 
-        if isinstance(bkg_file, BytesIO):
-            bkg_file = deepcopy(bkg_file)
-        elif isinstance(bkg_file, str):
-            pass
-        else:
-            raise ValueError('unsupported bkg_file type')
+        bkg_file, _ = resolve_fits_input(bkg_file, label='bkg_file')
+        counts, errors, exposure, _, _, backscale = cls._read_pha(bkg_file)
 
-        bkg_hdu = fits.open(bkg_file, ignore_missing_simple=True)
-        specExt = bkg_hdu['SPECTRUM']
-
-        specData = specExt.data
-
-        BkgExpo = float(specExt.header['EXPOSURE'])
-        try:
-            BkgCounts = specData['COUNTS'].astype(float)
-            try:
-                Bkg_StatErr = specData['STAT_ERR'].astype(float)
-            except KeyError:
-                Bkg_StatErr = np.sqrt(BkgCounts)
-            try:
-                Bkg_SysErr = specData['SYS_ERR'].astype(float)
-            except KeyError:
-                Bkg_SysErr = 0
-            BkgErr = np.sqrt(Bkg_StatErr**2 + (BkgCounts * Bkg_SysErr) ** 2)
-        except KeyError:
-            BkgCounts = specData['RATE'].astype(float) * BkgExpo
-            try:
-                Bkg_StatErr = specData['STAT_ERR'].astype(float) * BkgExpo
-            except KeyError:
-                Bkg_StatErr = np.sqrt(BkgCounts)
-            try:
-                Bkg_SysErr = specData['SYS_ERR'].astype(float)
-            except KeyError:
-                Bkg_SysErr = 0
-            BkgErr = np.sqrt(Bkg_StatErr**2 + (BkgCounts * Bkg_SysErr) ** 2)
-
-        try:
-            BkgBackSc = specData['BACKSCAL'].astype(float)
-        except KeyError:
-            try:
-                BkgBackSc = float(specExt.header['BACKSCAL'])
-            except KeyError:
-                BkgBackSc = 1.0
-
-        bkg_hdu.close()
-
-        return cls(BkgCounts, BkgErr, BkgExpo, None, None, BkgBackSc)
+        return cls(counts, errors, exposure, backscale=backscale)
 
     @classmethod
     def from_bkg2(cls, bkg_file, ii=None):
         """Load row ``ii`` of a multi-row PHA2 background spectrum.
 
-        Mirrors :meth:`Source.from_src2`.
+        Mirrors :meth:`Source.from_src2`; quality and grouping are not read.
 
         Args:
             bkg_file: Path or ``BytesIO`` to the PHA2 file; may use the
@@ -470,61 +340,16 @@ class Background(Spectrum):
 
         Returns:
             A new ``Background`` instance.
+
+        Raises:
+            ValueError: If ``bkg_file`` is neither a string nor ``BytesIO``.
+            TypeError: If no integer row index is given.
         """
 
-        if isinstance(bkg_file, BytesIO):
-            bkg_file = deepcopy(bkg_file)
-            assert isinstance(ii, int), 'ii should be int type'
-        elif isinstance(bkg_file, str):
-            if ':' in bkg_file:
-                bkg_file, ii = bkg_file.split(':')
-                bkg_file = bkg_file.strip()
-                ii = int(ii.strip())
-            else:
-                assert isinstance(ii, int), 'ii should be int type'
-        else:
-            raise ValueError('unsupported bkg_file type')
+        bkg_file, ii = resolve_fits_input(bkg_file, ii, label='bkg_file', indexed=True)
+        counts, errors, exposure, _, _, backscale = cls._read_pha(bkg_file, ii)
 
-        bkg_hdu = fits.open(bkg_file, ignore_missing_simple=True)
-        specExt = bkg_hdu['SPECTRUM']
-
-        specData = specExt.data
-
-        BkgExpo = specData['EXPOSURE'][ii].astype(float)
-        try:
-            BkgCounts = specData['COUNTS'][ii].astype(float)
-            try:
-                Bkg_StatErr = specData['STAT_ERR'][ii].astype(float)
-            except KeyError:
-                Bkg_StatErr = np.sqrt(BkgCounts)
-            try:
-                Bkg_SysErr = specData['SYS_ERR'][ii].astype(float)
-            except KeyError:
-                Bkg_SysErr = 0
-            BkgErr = np.sqrt(Bkg_StatErr**2 + (BkgCounts * Bkg_SysErr) ** 2)
-        except KeyError:
-            BkgCounts = specData['RATE'][ii].astype(float) * BkgExpo
-            try:
-                Bkg_StatErr = specData['STAT_ERR'][ii].astype(float) * BkgExpo
-            except KeyError:
-                Bkg_StatErr = np.sqrt(BkgCounts)
-            try:
-                Bkg_SysErr = specData['SYS_ERR'][ii].astype(float)
-            except KeyError:
-                Bkg_SysErr = 0
-            BkgErr = np.sqrt(Bkg_StatErr**2 + (BkgCounts * Bkg_SysErr) ** 2)
-
-        try:
-            BkgBackSc = specData['BACKSCAL'][ii].astype(float)
-        except KeyError:
-            try:
-                BkgBackSc = specExt.header['BACKSCAL']
-            except KeyError:
-                BkgBackSc = 1.0
-
-        bkg_hdu.close()
-
-        return cls(BkgCounts, BkgErr, BkgExpo, None, None, BkgBackSc)
+        return cls(counts, errors, exposure, backscale=backscale)
 
     @classmethod
     def from_plain(cls, bkg_file, ii=None):
@@ -538,10 +363,4 @@ class Background(Spectrum):
             A new ``Background`` instance.
         """
 
-        if ii is not None:
-            return cls.from_bkg2(bkg_file, ii)
-        else:
-            if isinstance(bkg_file, str) and ':' in bkg_file:
-                return cls.from_bkg2(bkg_file)
-            else:
-                return cls.from_bkg(bkg_file)
+        return dispatch_fits_loader(bkg_file, ii, cls.from_bkg, cls.from_bkg2)

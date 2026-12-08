@@ -58,6 +58,32 @@ class Par:
         state.setdefault('_struct_version', 0)
         self.__dict__.update(state)
 
+    @staticmethod
+    def or_default(new_par, default, name='par'):
+        """Return ``new_par`` if it is a ``Par``, or ``default`` if it is ``None``.
+
+        Used by setters that accept an optional ``Par`` slot.
+
+        Args:
+            new_par: Candidate ``Par`` or ``None``.
+            default: ``Par`` returned when ``new_par`` is ``None``.
+            name: Slot name used in the error message.
+
+        Returns:
+            The validated ``Par``.
+
+        Raises:
+            TypeError: If ``new_par`` is neither a ``Par`` nor ``None``.
+        """
+
+        if new_par is None:
+            return default
+
+        if not isinstance(new_par, Par):
+            raise TypeError(f'{name} should be Par or None, got {type(new_par).__name__}')
+
+        return new_par
+
     @property
     def val(self):
 

@@ -8,6 +8,7 @@ trapezoidal integrators used in model evaluation.
 import collections
 from collections import OrderedDict
 from collections.abc import Mapping
+import copy
 from datetime import date, datetime
 import functools
 import hashlib
@@ -116,6 +117,88 @@ def json_dump(data, filepath, indent=4, ensure_ascii=False):
 
     with open(path, 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=indent, ensure_ascii=ensure_ascii, cls=JsonEncoder)
+
+
+def get_obj_name(obj):
+    """Walk call frames and return the outermost local name bound to ``obj``.
+
+    Used to label spectra, responses and data units by the variable name the
+    user chose.
+
+    Args:
+        obj: Object to look up by identity in each frame's locals.
+
+    Returns:
+        The name found in the outermost frame, or ``None`` if ``obj`` is not
+        bound to any local name.
+    """
+
+    frame = inspect.currentframe()
+    possible_var_names = []
+    while frame:
+        possible_var_names.extend(name for name, val in frame.f_locals.items() if val is obj)
+        frame = frame.f_back
+
+    return possible_var_names[-1] if possible_var_names else None
+
+
+def resolve_fits_input(file_obj, ii=None, label='file', indexed=False):
+    """Normalize a FITS input given as a path or ``BytesIO`` plus a row index.
+
+    A ``BytesIO`` is deep-copied so that reading never moves the caller's
+    stream position. For indexed (type II) inputs the row index comes from
+    ``ii`` or from a ``"path:ii"`` suffix on a string path.
+
+    Args:
+        file_obj: Path string or ``BytesIO`` holding the FITS bytes.
+        ii: Row or extension index for indexed inputs; ignored otherwise.
+        label: Input name used in error messages, e.g. ``'src_file'``.
+        indexed: Whether the input is a multi-row (type II) file.
+
+    Returns:
+        ``(file_obj, ii)``, with ``ii`` an ``int`` for indexed inputs and
+        ``None`` otherwise.
+
+    Raises:
+        ValueError: If ``file_obj`` is neither a string nor ``BytesIO``.
+        TypeError: If an indexed input has no integer row index.
+    """
+
+    if isinstance(file_obj, BytesIO):
+        file_obj = copy.deepcopy(file_obj)
+    elif isinstance(file_obj, str):
+        if indexed and ':' in file_obj:
+            path, index = file_obj.rsplit(':', 1)
+            file_obj, ii = path.strip(), int(index.strip())
+    else:
+        raise ValueError(f'unsupported {label} type')
+
+    if not indexed:
+        return file_obj, None
+
+    if isinstance(ii, (bool, np.bool_)) or not isinstance(ii, (int, np.integer)):
+        raise TypeError(f'ii should be int, got {type(ii).__name__}')
+
+    return file_obj, int(ii)
+
+
+def dispatch_fits_loader(file_obj, ii, load_single, load_indexed):
+    """Call ``load_indexed`` for a row index or ``"path:ii"`` input, else ``load_single``.
+
+    Args:
+        file_obj: Path string or ``BytesIO`` holding the FITS bytes.
+        ii: Row or extension index, or ``None``.
+        load_single: Loader for single-row (type I) files, called as ``load_single(file_obj)``.
+        load_indexed: Loader for multi-row (type II) files, called as ``load_indexed(file_obj, ii)``.
+
+    Returns:
+        Whatever the selected loader returns.
+    """
+
+    if ii is not None or (isinstance(file_obj, str) and ':' in file_obj):
+        return load_indexed(file_obj, ii)
+
+    return load_single(file_obj)
 
 
 class SuperDict(OrderedDict):
@@ -400,6 +483,65 @@ def clear_cached_property(obj, *names):
         for attr in list(vars(obj).keys()):
             if attr.startswith('_cached_'):
                 delattr(obj, attr)
+
+
+def log_cosh(x):
+    """Return ``ln(cosh(x))`` without overflow for large ``|x|``."""
+
+    return np.logaddexp(x, -x) - np.log(2.0)
+
+
+def match_energy_time(E, T):
+    """Return ``E`` and ``T`` as matching 1-D arrays plus a scalar-input flag.
+
+    Args:
+        E: Photon energy in keV, scalar or array.
+        T: Time in s, scalar or array with the same shape as ``E``.
+
+    Returns:
+        ``(E, T, scalar)``: both inputs as arrays of equal shape (scalars are
+        promoted to shape ``(1,)``) and whether the inputs were scalars.
+
+    Raises:
+        ValueError: If only one of ``E`` and ``T`` is a scalar, or if their
+            shapes differ.
+    """
+
+    E, T = np.asarray(E), np.asarray(T)
+    scalar = E.ndim == 0
+    if scalar != (T.ndim == 0):
+        raise ValueError('E and T must both be scalars or both be arrays')
+    if scalar:
+        return E[np.newaxis], T[np.newaxis], True
+    if E.shape != T.shape:
+        raise ValueError('E and T must have the same shape')
+
+    return E, T, False
+
+
+def energy_time_grid(ebin, negrid, tnodes):
+    """Build the flattened energy and time evaluation grid of binned photon energies.
+
+    Each photon bin gets ``negrid`` evenly spaced energies (clipped below at
+    1e-10 keV) at every time node. The flattened order is bin, then time node,
+    then energy point, matching the layout expected by :meth:`Model.integ`.
+
+    Args:
+        ebin: Photon bin edges in keV, shape ``(nebin, 2)``.
+        negrid: Number of energy points per bin (>= 2).
+        tnodes: Time nodes in s, 1-D array of length ``ntnode``.
+
+    Returns:
+        ``(egrid, tgrid)``, two float arrays of length ``nebin * ntnode * negrid``.
+    """
+
+    scale = np.linspace(0.0, 1.0, negrid, dtype=float)
+    egrid = ebin[:, [0]] + (ebin[:, [1]] - ebin[:, [0]]) * scale
+    np.maximum(egrid, 1e-10, out=egrid)
+    egrid = np.repeat(egrid[:, None, :], len(tnodes), axis=1).ravel()
+    tgrid = np.tile(np.repeat(tnodes, negrid), len(ebin))
+
+    return egrid, tgrid
 
 
 @nb.njit(fastmath=True, cache=True)

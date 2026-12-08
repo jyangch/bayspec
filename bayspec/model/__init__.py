@@ -8,3 +8,6 @@ submodule explicitly when needed.
 # from .local import *
 # from .astro import *
 # from .xspec import *
+
+# keep ``from bayspec.model import *`` empty so submodules never shadow this package in ``bayspec``
+__all__ = []

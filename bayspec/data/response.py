@@ -8,9 +8,6 @@ composes into a full :class:`Response`.
 """
 
 from collections import OrderedDict
-from copy import deepcopy
-import inspect
-from io import BytesIO
 
 import astropy.io.fits as fits
 import numpy as np
@@ -19,7 +16,7 @@ from ..util.group import estimate_channel_fwhm
 from ..util.info import Info
 from ..util.param import Par
 from ..util.prior import unif
-from ..util.tools import cached_property
+from ..util.tools import cached_property, dispatch_fits_loader, get_obj_name, resolve_fits_input
 
 
 class Response:
@@ -35,6 +32,8 @@ class Response:
         dec: Optional declination ``Par``.
         factor: Multiplicative ``Par`` applied during convolution.
     """
+
+    _title = 'Response'
 
     def __init__(
         self,
@@ -90,77 +89,13 @@ class Response:
             A new ``Response`` instance.
 
         Raises:
-            ValueError: If ``rsp_file`` is neither a string nor ``BytesIO``.
+            ValueError: If ``rsp_file`` is neither a string nor ``BytesIO``,
+                or no matrix extension is found.
         """
 
-        if isinstance(rsp_file, BytesIO):
-            rsp_file = deepcopy(rsp_file)
-        elif isinstance(rsp_file, str):
-            pass
-        else:
-            raise ValueError('unsupported rsp_file type')
+        rsp_file, _ = resolve_fits_input(rsp_file, label='rsp_file')
 
-        rsp_hdu = fits.open(rsp_file, ignore_missing_simple=True)
-
-        for key in ['SPECRESP MATRIX', 'MATRIX', 'SPECRESP_MATRIX']:
-            if key in rsp_hdu:
-                matExt = rsp_hdu[key]
-                break
-        else:
-            raise ValueError('no SPECRESP MATRIX, MATRIX, or SPECRESP_MATRIX extension found')
-
-        ebouExt = rsp_hdu['EBOUNDS']
-
-        matHeader = matExt.header
-        ebouHeader = ebouExt.header
-
-        numEnerBins = matHeader['NAXIS2']
-        numDetChans = ebouHeader['NAXIS2']
-
-        matData = matExt.data
-        ebouData = ebouExt.data
-
-        rsp_hdu.close()
-
-        ChanBins = np.array(list(zip(ebouData.field(1), ebouData.field(2), strict=False)))
-        EnerBins = np.array(list(zip(matData.field(0), matData.field(1), strict=False)))
-
-        if matHeader['TFORM4'][0] == 'P':
-            fchan = [fc for fc in matData.field(3)]
-        else:
-            fchan = [[fc] for fc in matData.field(3)]
-
-        if matHeader['TFORM5'][0] == 'P':
-            nchan = [nc for nc in matData.field(4)]
-        else:
-            nchan = [[nc] for nc in matData.field(4)]
-
-        try:
-            mchan = int(matHeader['TLMIN4'])
-        except KeyError:
-            mchan = 1
-
-        matrix = matData.field(5)
-
-        if matrix[0].ndim == 0:
-            matrix = matrix.reshape(-1, 1)
-
-        drm = np.zeros([numEnerBins, numDetChans])
-
-        for fc, nc, i in zip(fchan, nchan, range(numEnerBins), strict=False):
-            idx = []
-            for fc_i, nc_i in zip(fc, nc, strict=False):
-                fc_i = int(fc_i)
-                nc_i = int(nc_i)
-                tc_i = fc_i + nc_i
-
-                idx_i = np.arange(fc_i - mchan, tc_i - mchan).tolist()
-                idx = idx + idx_i
-
-            drm[i, idx] = matrix[i][:]
-        drm = np.array(drm).astype(float)
-
-        return cls(ChanBins, EnerBins, drm)
+        return cls(*cls._read_matrix(rsp_file))
 
     @classmethod
     def from_rsp2(cls, rsp_file, ii=None):
@@ -176,84 +111,14 @@ class Response:
             A new ``Response`` instance.
 
         Raises:
-            ValueError: If ``rsp_file`` is neither a string nor ``BytesIO``.
-            AssertionError: If ``ii`` is not an ``int`` when required.
+            ValueError: If ``rsp_file`` is neither a string nor ``BytesIO``,
+                or no matrix extension is found.
+            TypeError: If no integer extension index is given.
         """
 
-        if isinstance(rsp_file, BytesIO):
-            rsp_file = deepcopy(rsp_file)
-            assert isinstance(ii, int), 'ii should be int type'
-        elif isinstance(rsp_file, str):
-            if ':' in rsp_file:
-                rsp_file, ii = rsp_file.split(':')
-                rsp_file = rsp_file.strip()
-                ii = int(ii.strip())
-            else:
-                assert isinstance(ii, int), 'ii should be int type'
-        else:
-            raise ValueError('unsupported rsp_file type')
+        rsp_file, ii = resolve_fits_input(rsp_file, ii, label='rsp_file', indexed=True)
 
-        rsp_hdu = fits.open(rsp_file, ignore_missing_simple=True)
-
-        for key in ['SPECRESP MATRIX', 'MATRIX', 'SPECRESP_MATRIX']:
-            if key in rsp_hdu:
-                matExt = rsp_hdu[key, ii]
-                break
-        else:
-            raise ValueError('no SPECRESP MATRIX, MATRIX, or SPECRESP_MATRIX extension found')
-
-        ebouExt = rsp_hdu['EBOUNDS']
-
-        matHeader = matExt.header
-        ebouHeader = ebouExt.header
-
-        numEnerBins = matHeader['NAXIS2']
-        numDetChans = ebouHeader['NAXIS2']
-
-        matData = matExt.data
-        ebouData = ebouExt.data
-
-        rsp_hdu.close()
-
-        ChanBins = np.array(list(zip(ebouData.field(1), ebouData.field(2), strict=False)))
-        EnerBins = np.array(list(zip(matData.field(0), matData.field(1), strict=False)))
-
-        if matHeader['TFORM4'][0] == 'P':
-            fchan = [fc for fc in matData.field(3)]
-        else:
-            fchan = [[fc] for fc in matData.field(3)]
-
-        if matHeader['TFORM5'][0] == 'P':
-            nchan = [nc for nc in matData.field(4)]
-        else:
-            nchan = [[nc] for nc in matData.field(4)]
-
-        try:
-            mchan = int(matHeader['TLMIN4'])
-        except KeyError:
-            mchan = 1
-
-        matrix = matData.field(5)
-
-        if matrix[0].ndim == 0:
-            matrix = matrix.reshape(-1, 1)
-
-        drm = np.zeros([numEnerBins, numDetChans])
-
-        for fc, nc, i in zip(fchan, nchan, range(numEnerBins), strict=False):
-            idx = []
-            for fc_i, nc_i in zip(fc, nc, strict=False):
-                fc_i = int(fc_i)
-                nc_i = int(nc_i)
-                tc_i = fc_i + nc_i
-
-                idx_i = np.arange(fc_i - mchan, tc_i - mchan).tolist()
-                idx = idx + idx_i
-
-            drm[i, idx] = matrix[i][:]
-        drm = np.array(drm).astype(float)
-
-        return cls(ChanBins, EnerBins, drm)
+        return cls(*cls._read_matrix(rsp_file, ii))
 
     @classmethod
     def from_plain(cls, rsp_file, ii=None):
@@ -267,13 +132,7 @@ class Response:
             A new ``Response`` instance.
         """
 
-        if ii is not None:
-            return cls.from_rsp2(rsp_file, ii)
-        else:
-            if isinstance(rsp_file, str) and ':' in rsp_file:
-                return cls.from_rsp2(rsp_file)
-            else:
-                return cls.from_rsp(rsp_file)
+        return dispatch_fits_loader(rsp_file, ii, cls.from_rsp, cls.from_rsp2)
 
     @classmethod
     def from_rmf_arf(cls, rmf, arf):
@@ -311,6 +170,58 @@ class Response:
 
         return cls(chbin, phbin, drm)
 
+    # ---- FITS readers shared by the file-based constructors ----
+
+    @staticmethod
+    def _read_matrix(file_obj, ii=None):
+        """Read channel bins, photon bins and the DRM from an OGIP RSP/RMF file.
+
+        Args:
+            file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
+            ii: Matrix extension version for RSP2 files, or ``None``.
+
+        Returns:
+            ``(chbin, phbin, drm)`` with ``drm`` of shape ``(nphot, nchan)``.
+
+        Raises:
+            ValueError: If no matrix extension is found.
+        """
+
+        with fits.open(file_obj, ignore_missing_simple=True) as hdu:
+            for key in ['SPECRESP MATRIX', 'MATRIX', 'SPECRESP_MATRIX']:
+                if key in hdu:
+                    mat_ext = hdu[key] if ii is None else hdu[key, ii]
+                    break
+            else:
+                raise ValueError('no SPECRESP MATRIX, MATRIX, or SPECRESP_MATRIX extension found')
+
+            ebou_ext = hdu['EBOUNDS']
+            mat_header, mat_data = mat_ext.header, mat_ext.data
+            ebou_data = ebou_ext.data
+
+            chbin = np.array(list(zip(ebou_data.field(1), ebou_data.field(2), strict=False)))
+            phbin = np.array(list(zip(mat_data.field(0), mat_data.field(1), strict=False)))
+
+            # variable-length (P-form) columns hold an array of channel groups per row
+            fchan = mat_data.field(3) if mat_header['TFORM4'][0] == 'P' else [[fc] for fc in mat_data.field(3)]
+            nchan = mat_data.field(4) if mat_header['TFORM5'][0] == 'P' else [[nc] for nc in mat_data.field(4)]
+            first_chan = int(mat_header.get('TLMIN4', 1))
+
+            matrix = mat_data.field(5)
+            if matrix[0].ndim == 0:
+                matrix = matrix.reshape(-1, 1)
+
+            drm = np.zeros([mat_header['NAXIS2'], ebou_ext.header['NAXIS2']])
+            for i, (row_fchan, row_nchan) in enumerate(zip(fchan, nchan, strict=False)):
+                groups = [
+                    np.arange(int(fc) - first_chan, int(fc) + int(nc) - first_chan)
+                    for fc, nc in zip(row_fchan, row_nchan, strict=False)
+                ]
+                if groups:
+                    drm[i, np.concatenate(groups)] = matrix[i]
+
+        return chbin, phbin, drm
+
     @property
     def chbin(self):
 
@@ -333,19 +244,16 @@ class Response:
 
     @ra.setter
     def ra(self, new_ra):
-        """Set the RA ``Par``; ``None`` installs a uniform prior on ``[0, 360)``.
+        """Set the RA ``Par``.
+
+        ``None`` installs a free ``Par(0, unif(0, 360))``; note that
+        ``Response.__init__`` instead defaults ``ra`` to a frozen zero.
 
         Raises:
-            ValueError: If the resolved value is not a ``Par``.
+            TypeError: If ``new_ra`` is neither a ``Par`` nor ``None``.
         """
 
-        if new_ra is None:
-            self._ra = Par(0, unif(0, 360))
-        else:
-            self._ra = new_ra
-
-        if not isinstance(self._ra, Par):
-            raise ValueError('<ra> parameter should be Param type')
+        self._ra = Par.or_default(new_ra, Par(0, unif(0, 360)), 'ra')
 
     @property
     def dec(self):
@@ -354,19 +262,16 @@ class Response:
 
     @dec.setter
     def dec(self, new_dec):
-        """Set the Dec ``Par``; ``None`` installs a uniform prior on ``[-90, 90]``.
+        """Set the Dec ``Par``.
+
+        ``None`` installs a free ``Par(0, unif(-90, 90))``; note that
+        ``Response.__init__`` instead defaults ``dec`` to a frozen zero.
 
         Raises:
-            ValueError: If the resolved value is not a ``Par``.
+            TypeError: If ``new_dec`` is neither a ``Par`` nor ``None``.
         """
 
-        if new_dec is None:
-            self._dec = Par(0, unif(-90, 90))
-        else:
-            self._dec = new_dec
-
-        if not isinstance(self._dec, Par):
-            raise ValueError('<dec> parameter should be Param type')
+        self._dec = Par.or_default(new_dec, Par(0, unif(-90, 90)), 'dec')
 
     @property
     def factor(self):
@@ -378,16 +283,10 @@ class Response:
         """Set the multiplicative ``Par``; ``None`` resets to a frozen unit factor.
 
         Raises:
-            ValueError: If the resolved value is not a ``Par``.
+            TypeError: If ``new_factor`` is neither a ``Par`` nor ``None``.
         """
 
-        if new_factor is None:
-            self._factor = Par(1, frozen=True)
-        else:
-            self._factor = new_factor
-
-        if not isinstance(self._factor, Par):
-            raise ValueError('<factor> parameter should be Param type')
+        self._factor = Par.or_default(new_factor, Par(1, frozen=True), 'factor')
 
     @property
     def chbin_mean(self):
@@ -424,30 +323,13 @@ class Response:
         return self.get_obj_name()
 
     def get_obj_name(self):
-        """Walk call frames and return the outermost local name bound to ``self``.
+        """Return the outermost caller-scope variable name bound to ``self``."""
 
-        Returns ``None`` if no binding is found.
-        """
-
-        frame = inspect.currentframe()
-
-        possible_var_names = []
-
-        while frame:
-            local_vars = frame.f_locals.items()
-            var_names = [var_name for var_name, var_val in local_vars if var_val is self]
-            if var_names:
-                possible_var_names.extend(var_names)
-            frame = frame.f_back
-
-        if possible_var_names:
-            return possible_var_names[-1]
-
-        return None
+        return get_obj_name(self)
 
     def __str__(self):
 
-        return f'*** Response ***\n{self.info.text_table}'
+        return f'*** {self._title} ***\n{self.info.text_table}'
 
     def __repr__(self):
 
@@ -458,7 +340,7 @@ class Response:
         return (
             f'{self.info.html_style}'
             f'<details open>'
-            f'<summary style="margin-bottom: 10px;"><b>Response</b></summary>'
+            f'<summary style="margin-bottom: 10px;"><b>{self._title}</b></summary>'
             f'{self.info.html_table}'
             f'</details>'
         )
@@ -552,9 +434,7 @@ class BalrogResponse(Response, metaclass=DisableMethodsMeta):
 
         drm = self.balrog_drm.matrix
 
-        if not np.all(np.isfinite(drm)):
-            for i, j in zip(np.where(np.isnan(drm))[0], np.where(np.isnan(drm))[1], strict=False):
-                drm[i, j] = 0.0
+        drm[np.isnan(drm)] = 0.0
 
         return drm.T
 
@@ -563,6 +443,7 @@ class Redistribution(Response, metaclass=DisableMethodsMeta):
     """Pure redistribution matrix (RMF); combines with :class:`Auxiliary` via ``*``."""
 
     methods_to_disable = ('from_rmf_arf',)
+    _title = 'Redistribution'
 
     def __init__(self, chbin, phbin, drm):
         """Build an RMF with the same shape invariants as :class:`Response`."""
@@ -585,13 +466,7 @@ class Redistribution(Response, metaclass=DisableMethodsMeta):
     def from_plain(cls, rmf_file, ii=None):
         """Dispatch to ``from_rmf`` or ``from_rmf2`` based on ``rmf_file`` form."""
 
-        if ii is not None:
-            return cls.from_rmf2(rmf_file, ii)
-        else:
-            if isinstance(rmf_file, str) and ':' in rmf_file:
-                return cls.from_rmf2(rmf_file)
-            else:
-                return cls.from_rmf(rmf_file)
+        return dispatch_fits_loader(rmf_file, ii, cls.from_rmf, cls.from_rmf2)
 
     @property
     def info(self):
@@ -631,6 +506,7 @@ class Auxiliary(Response, metaclass=DisableMethodsMeta):
     """
 
     methods_to_disable = ('from_rsp', 'from_rsp2', 'from_rmf_arf')
+    _title = 'Auxiliary'
 
     def __init__(self, phbin, srp):
         """Build an ARF from photon bins and the effective-area vector.
@@ -674,29 +550,9 @@ class Auxiliary(Response, metaclass=DisableMethodsMeta):
             ValueError: If ``arf_file`` is neither a string nor ``BytesIO``.
         """
 
-        if isinstance(arf_file, BytesIO):
-            arf_file = deepcopy(arf_file)
-        elif isinstance(arf_file, str):
-            pass
-        else:
-            raise ValueError('unsupported arf_file type')
+        arf_file, _ = resolve_fits_input(arf_file, label='arf_file')
 
-        arf_hdu = fits.open(arf_file, ignore_missing_simple=True)
-
-        srpExt = arf_hdu['SPECRESP']
-
-        srpData = srpExt.data
-
-        arf_hdu.close()
-
-        EnerBins = np.array(list(zip(srpData.field(0), srpData.field(1), strict=False)))
-
-        try:
-            specresp = np.array(srpData['SPECRESP']).astype(float)
-        except KeyError:
-            specresp = np.array(srpData.field(2)).astype(float)
-
-        return cls(EnerBins, specresp)
+        return cls(*cls._read_specresp(arf_file))
 
     @classmethod
     def from_arf2(cls, arf_file, ii=None):
@@ -709,49 +565,44 @@ class Auxiliary(Response, metaclass=DisableMethodsMeta):
 
         Returns:
             A new ``Auxiliary`` instance.
+
+        Raises:
+            ValueError: If ``arf_file`` is neither a string nor ``BytesIO``.
+            TypeError: If no integer extension index is given.
         """
 
-        if isinstance(arf_file, BytesIO):
-            arf_file = deepcopy(arf_file)
-            assert isinstance(ii, int), 'ii should be int type'
-        elif isinstance(arf_file, str):
-            if ':' in arf_file:
-                arf_file, ii = arf_file.split(':')
-                arf_file = arf_file.strip()
-                ii = int(ii.strip())
-            else:
-                assert isinstance(ii, int), 'ii should be int type'
-        else:
-            raise ValueError('unsupported arf_file type')
+        arf_file, ii = resolve_fits_input(arf_file, ii, label='arf_file', indexed=True)
 
-        arf_hdu = fits.open(arf_file, ignore_missing_simple=True)
-
-        srpExt = arf_hdu['SPECRESP', ii]
-
-        srpData = srpExt.data
-
-        arf_hdu.close()
-
-        EnerBins = np.array(list(zip(srpData.field(0), srpData.field(1), strict=False)))
-
-        try:
-            specresp = np.array(srpData['SPECRESP']).astype(float)
-        except KeyError:
-            specresp = np.array(srpData.field(2)).astype(float)
-
-        return cls(EnerBins, specresp)
+        return cls(*cls._read_specresp(arf_file, ii))
 
     @classmethod
     def from_plain(cls, arf_file, ii=None):
         """Dispatch to ``from_arf`` or ``from_arf2`` based on ``arf_file`` form."""
 
-        if ii is not None:
-            return cls.from_arf2(arf_file, ii)
-        else:
-            if isinstance(arf_file, str) and ':' in arf_file:
-                return cls.from_arf2(arf_file)
-            else:
-                return cls.from_arf(arf_file)
+        return dispatch_fits_loader(arf_file, ii, cls.from_arf, cls.from_arf2)
+
+    @staticmethod
+    def _read_specresp(file_obj, ii=None):
+        """Read photon bins and effective area from an OGIP ARF file.
+
+        Args:
+            file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
+            ii: ``SPECRESP`` extension version for ARF2 files, or ``None``.
+
+        Returns:
+            ``(phbin, srp)``.
+        """
+
+        with fits.open(file_obj, ignore_missing_simple=True) as hdu:
+            srp_data = (hdu['SPECRESP'] if ii is None else hdu['SPECRESP', ii]).data
+
+            phbin = np.array(list(zip(srp_data.field(0), srp_data.field(1), strict=False)))
+            try:
+                srp = srp_data['SPECRESP'].astype(float)
+            except KeyError:
+                srp = srp_data.field(2).astype(float)
+
+        return phbin, srp
 
     @property
     def info(self):

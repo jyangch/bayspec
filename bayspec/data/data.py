@@ -14,7 +14,6 @@ the ``DataUnit`` property of the same name for the underlying formula.
 
 from collections import OrderedDict
 import copy
-import inspect
 from io import BytesIO
 from numbers import Real
 import os
@@ -34,9 +33,11 @@ from ..util.tools import (
     WeakRefSet,
     cached_property,
     clear_cached_property,
+    get_obj_name,
     json_dump,
     parse_time,
     time_quad,
+    validate_scalar,
 )
 from .response import Auxiliary, BalrogResponse, Redistribution, Response
 from .spectrum import Background, Source
@@ -136,10 +137,8 @@ class Data:
             unit.name = key
             unit._register_container(self)
 
-        new_unit_ids = {id(unit) for unit in self._data.values()}
         for unit in old_units:
-            if id(unit) not in new_unit_ids:
-                unit._unregister_container(self)
+            self._release(unit)
 
         self._update()
 
@@ -152,21 +151,11 @@ class Data:
         if not unit.completeness:
             raise ValueError('failed for completeness check for dataunit')
 
-    def _setitem(self, key, unit):
+    def _release(self, unit):
+        """Unregister from ``unit`` unless it is still stored under another key."""
 
-        self._validate_entry(unit)
-
-        old_unit = self._data.get(key)
-        unit.name = key
-        self._data[key] = unit
-        unit._register_container(self)
-
-        if (
-            old_unit is not None
-            and old_unit is not unit
-            and not any(existing is old_unit for existing in self._data.values())
-        ):
-            old_unit._unregister_container(self)
+        if not any(existing is unit for existing in self._data.values()):
+            unit._unregister_container(self)
 
     def _on_unit_update(self, updated_unit):
 
@@ -183,12 +172,9 @@ class Data:
 
     def _update(self):
 
-        if self.data is None:
-            raise ValueError('data is None')
-
         clear_cached_property(self)
 
-        self.names = [name for name in self.data]
+        self.names = list(self.data)
         self.srcs = [unit.src_ins for unit in self.data.values()]
         self.bkgs = [unit.bkg_ins for unit in self.data.values()]
         self.rsps = [unit.rsp_ins for unit in self.data.values()]
@@ -204,13 +190,11 @@ class Data:
     def cfg(self):
         """Flat :class:`SuperDict` of every config parameter across all units."""
 
-        cid = 0
         cfg = SuperDict()
+        cfgs = (cg for config in self.cdicts.values() for cg in config.values())
 
-        for config in self.cdicts.values():
-            for cg in config.values():
-                cid += 1
-                cfg[str(cid)] = cg
+        for cid, cg in enumerate(cfgs, 1):
+            cfg[str(cid)] = cg
 
         return cfg
 
@@ -218,13 +202,11 @@ class Data:
     def par(self):
         """Flat :class:`SuperDict` of every free/fixed parameter across all units."""
 
-        pid = 0
         par = SuperDict()
+        pars = (pr for params in self.pdicts.values() for pr in params.values())
 
-        for params in self.pdicts.values():
-            for pr in params.values():
-                pid += 1
-                par[str(pid)] = pr
+        for pid, pr in enumerate(pars, 1):
+            par[str(pid)] = pr
 
         return par
 
@@ -238,14 +220,11 @@ class Data:
     def all_config(self):
         """List of per-config rows with component, label, and value."""
 
-        cid = 0
         all_config = list()
+        cfgs = ((expr, cl, cg) for expr, config in self.cdicts.items() for cl, cg in config.items())
 
-        for expr, config in self.cdicts.items():
-            for cl, cg in config.items():
-                cid += 1
-
-                all_config.append({'cfg#': str(cid), 'Component': expr, 'Parameter': cl, 'Value': cg.val})
+        for cid, (expr, cl, cg) in enumerate(cfgs, 1):
+            all_config.append({'cfg#': str(cid), 'Component': expr, 'Parameter': cl, 'Value': cg.val})
 
         return all_config
 
@@ -253,24 +232,21 @@ class Data:
     def all_params(self):
         """List of per-parameter rows with value, prior, posterior, and frozen flag."""
 
-        pid = 0
         all_params = list()
+        pars = ((expr, pl, pr) for expr, params in self.pdicts.items() for pl, pr in params.items())
 
-        for expr, params in self.pdicts.items():
-            for pl, pr in params.items():
-                pid += 1
-
-                all_params.append(
-                    {
-                        'par#': str(pid),
-                        'Component': expr,
-                        'Parameter': pl,
-                        'Value': pr.val,
-                        'Prior': f'{pr.prior_info}',
-                        'Frozen': pr.frozen,
-                        'Posterior': f'{pr.post_info}',
-                    }
-                )
+        for pid, (expr, pl, pr) in enumerate(pars, 1):
+            all_params.append(
+                {
+                    'par#': str(pid),
+                    'Component': expr,
+                    'Parameter': pl,
+                    'Value': pr.val,
+                    'Prior': f'{pr.prior_info}',
+                    'Frozen': pr.frozen,
+                    'Posterior': f'{pr.post_info}',
+                }
+            )
 
         return all_params
 
@@ -278,17 +254,13 @@ class Data:
     def cfg_info(self):
         """Tabular :class:`Info` view of every configuration parameter."""
 
-        all_config = self.all_config.copy()
-
-        return Info.from_list_dict(all_config)
+        return Info.from_list_dict(self.all_config)
 
     @property
     def par_info(self):
         """Tabular :class:`Info` view of parameters, posterior column dropped."""
 
-        all_params = self.all_params.copy()
-
-        all_params = Info.list_dict_to_dict(all_params)
+        all_params = Info.list_dict_to_dict(self.all_params)
 
         del all_params['Posterior']
 
@@ -299,11 +271,11 @@ class Data:
         """Tabular :class:`Info` view of per-unit noticing, statistic, and time."""
 
         info = OrderedDict()
-        info['Name'] = [key for key in self.data]
-        info['Noticing'] = [unit.notc for unit in self.data.values()]
-        info['Statistic'] = [unit.stat for unit in self.data.values()]
-        info['Grouping'] = [unit.grpg for unit in self.data.values()]
-        info['Time'] = [unit.time for unit in self.data.values()]
+        info['Name'] = list(self.names)
+        info['Noticing'] = list(self.notcs)
+        info['Statistic'] = list(self.stats)
+        info['Grouping'] = list(self.grpgs)
+        info['Time'] = self.times
 
         return Info.from_dict(info)
 
@@ -337,23 +309,18 @@ class Data:
         """Bind a ``Model`` to this data and keep the back-reference in sync.
 
         Raises:
-            ValueError: If ``new_model`` is not a ``Model``.
+            TypeError: If ``new_model`` is not a ``Model``; the binding is
+                then left unchanged.
         """
 
         from ..model.model import Model
 
+        if not isinstance(new_model, Model):
+            raise TypeError(f'fit_with should be Model, got {type(new_model).__name__}')
+
         self._fit_with = new_model
-
-        if not isinstance(self._fit_with, Model):
-            raise ValueError('fit_with argument should be Model type!')
-
-        try:
-            _ = self._fit_with.fit_to
-        except AttributeError:
-            self._fit_with.fit_to = self
-        else:
-            if self._fit_with.fit_to != self:
-                self._fit_with.fit_to = self
+        if getattr(new_model, '_fit_to', None) is not self:
+            new_model.fit_to = self
 
     @property
     def flux_bands(self):
@@ -453,16 +420,11 @@ class Data:
         if not self.data:
             return None
 
-        units = tuple(self.data.values())
-        egrid = np.concatenate([unit.egrid for unit in units])
-        tgrid = np.concatenate([unit.tgrid for unit in units])
-        negrid = [unit.negrid for unit in units]
-        tweights = [unit.tweights for unit in units]
-        times = [unit.time for unit in units]
+        negrid, tweights, times = self.negrid, self.tweights, self.times
         has_interval = any(isinstance(time, tuple) for time in times)
         uniform = all(n == negrid[0] for n in negrid) and all(np.array_equal(tw, tweights[0]) for tw in tweights)
 
-        return egrid, tgrid, negrid, tweights, times, has_interval, uniform
+        return self.egrid, self.tgrid, negrid, tweights, times, has_interval, uniform
 
     @cached_property()
     def src_efficiency(self):
@@ -604,15 +566,15 @@ class Data:
 
         return [unit.corr_bkg_efficiency for unit in self.data.values()]
 
-    @property
-    def pgstat_marg_saturation(self):
-
-        return [unit.pgstat_marg_saturation for unit in self.data.values()]
-
     @cached_property(lambda self: self.pvalues)
     def corr_bkg_efficiency_f64(self):
 
         return [np.asarray(unit.corr_bkg_efficiency, dtype=np.float64) for unit in self.data.values()]
+
+    @property
+    def pgstat_marg_saturation(self):
+
+        return [unit.pgstat_marg_saturation for unit in self.data.values()]
 
     @cached_property(lambda self: self.pvalues)
     def src_ctsrate(self):
@@ -775,15 +737,27 @@ class Data:
 
         return [unit.net_ctsrate_significance_limit(sig) for unit in self.data.values()]
 
-    def _deconv_spec(self, ctsspec, *, factors=None, spec_func=None, prop_name=None, rebin=False):
-        """Scale net count spectra by counts-to-spectrum factors for ``self``."""
+    def _deconv_spec(self, ctsspec, kind=None, *, rebin=False, factors=None):
+        """Scale net count spectra by counts-to-spectrum factors for ``self``.
+
+        Args:
+            ctsspec: Per-unit net count spectra or their errors.
+            kind: Target spectrum, ``'pht'``, ``'flx'`` or ``'erg'``; needed only
+                when ``factors`` is ``None``.
+            rebin: Whether ``ctsspec`` lies on the re-binned channel grid.
+            factors: Optional precomputed per-unit conversion factors.
+
+        Returns:
+            List of per-unit deconvolved spectra.
+        """
 
         if factors is None:
             model = self.fit_with
-            if prop_name is not None and getattr(model, '_fit_to', None) is self:
-                factors = getattr(model, prop_name)
+            if getattr(model, '_fit_to', None) is self:
+                prefix = 're_' if rebin else ''
+                factors = getattr(model, f'{prefix}cts_to_{kind}')
             else:
-                factors = model._cts_to_spec(self, spec_func, rebin=rebin)
+                factors = model._cts_to_spec(self, getattr(model, f'{kind}spec'), rebin=rebin)
 
         return [factor * cts for (factor, cts) in zip(factors, ctsspec, strict=True)]
 
@@ -798,92 +772,62 @@ class Data:
         containers.
         """
 
-        return self._deconv_spec(self.net_ctsspec, spec_func=self.fit_with.phtspec, prop_name='cts_to_pht')
+        return self._deconv_spec(self.net_ctsspec, 'pht')
 
     @property
     def deconv_re_phtspec(self):
 
-        return self._deconv_spec(
-            self.net_re_ctsspec,
-            spec_func=self.fit_with.phtspec,
-            prop_name='re_cts_to_pht',
-            rebin=True,
-        )
+        return self._deconv_spec(self.net_re_ctsspec, 'pht', rebin=True)
 
     @property
     def deconv_phtspec_error(self):
 
-        return self._deconv_spec(self.net_ctsspec_error, spec_func=self.fit_with.phtspec, prop_name='cts_to_pht')
+        return self._deconv_spec(self.net_ctsspec_error, 'pht')
 
     @property
     def deconv_re_phtspec_error(self):
 
-        return self._deconv_spec(
-            self.net_re_ctsspec_error,
-            spec_func=self.fit_with.phtspec,
-            prop_name='re_cts_to_pht',
-            rebin=True,
-        )
+        return self._deconv_spec(self.net_re_ctsspec_error, 'pht', rebin=True)
 
     @property
     def deconv_flxspec(self):
 
-        return self._deconv_spec(self.net_ctsspec, spec_func=self.fit_with.flxspec, prop_name='cts_to_flx')
+        return self._deconv_spec(self.net_ctsspec, 'flx')
 
     @property
     def deconv_re_flxspec(self):
 
-        return self._deconv_spec(
-            self.net_re_ctsspec,
-            spec_func=self.fit_with.flxspec,
-            prop_name='re_cts_to_flx',
-            rebin=True,
-        )
+        return self._deconv_spec(self.net_re_ctsspec, 'flx', rebin=True)
 
     @property
     def deconv_flxspec_error(self):
 
-        return self._deconv_spec(self.net_ctsspec_error, spec_func=self.fit_with.flxspec, prop_name='cts_to_flx')
+        return self._deconv_spec(self.net_ctsspec_error, 'flx')
 
     @property
     def deconv_re_flxspec_error(self):
 
-        return self._deconv_spec(
-            self.net_re_ctsspec_error,
-            spec_func=self.fit_with.flxspec,
-            prop_name='re_cts_to_flx',
-            rebin=True,
-        )
+        return self._deconv_spec(self.net_re_ctsspec_error, 'flx', rebin=True)
 
     @property
     def deconv_ergspec(self):
 
-        return self._deconv_spec(self.net_ctsspec, spec_func=self.fit_with.ergspec, prop_name='cts_to_erg')
+        return self._deconv_spec(self.net_ctsspec, 'erg')
 
     @property
     def deconv_re_ergspec(self):
 
-        return self._deconv_spec(
-            self.net_re_ctsspec,
-            spec_func=self.fit_with.ergspec,
-            prop_name='re_cts_to_erg',
-            rebin=True,
-        )
+        return self._deconv_spec(self.net_re_ctsspec, 'erg', rebin=True)
 
     @property
     def deconv_ergspec_error(self):
 
-        return self._deconv_spec(self.net_ctsspec_error, spec_func=self.fit_with.ergspec, prop_name='cts_to_erg')
+        return self._deconv_spec(self.net_ctsspec_error, 'erg')
 
     @property
     def deconv_re_ergspec_error(self):
 
-        return self._deconv_spec(
-            self.net_re_ctsspec_error,
-            spec_func=self.fit_with.ergspec,
-            prop_name='re_cts_to_erg',
-            rebin=True,
-        )
+        return self._deconv_spec(self.net_re_ctsspec_error, 'erg', rebin=True)
 
     @property
     def expr(self):
@@ -897,21 +841,7 @@ class Data:
         Returns ``None`` if no binding is found.
         """
 
-        frame = inspect.currentframe()
-
-        possible_var_names = []
-
-        while frame:
-            local_vars = frame.f_locals.items()
-            var_names = [var_name for var_name, var_val in local_vars if var_val is self]
-            if var_names:
-                possible_var_names.extend(var_names)
-            frame = frame.f_back
-
-        if possible_var_names:
-            return possible_var_names[-1]
-
-        return None
+        return get_obj_name(self)
 
     def __getitem__(self, key):
         """Return the stored :class:`DataUnit` registered under ``key``."""
@@ -921,15 +851,21 @@ class Data:
     def __setitem__(self, key, value):
         """Register ``value`` under ``key`` and re-run the aggregate update."""
 
-        self._setitem(key, value)
+        self._validate_entry(value)
+
+        old_unit = self._data.get(key)
+        value.name = key
+        self._data[key] = value
+        value._register_container(self)
+        if old_unit is not None:
+            self._release(old_unit)
+
         self._update()
 
     def __delitem__(self, key):
         """Remove the entry under ``key`` and re-run the aggregate update."""
 
-        old_unit = self._data.pop(key)
-        if not any(unit is old_unit for unit in self._data.values()):
-            old_unit._unregister_container(self)
+        self._release(self._data.pop(key))
         self._update()
 
     def __contains__(self, key):
@@ -1182,19 +1118,16 @@ class DataUnit:
     def _zero_background(src_ins, factor=None):
         """Return a zeroed ``Background`` with the layout of ``src_ins`` and ``factor``."""
 
-        src_copy = copy.deepcopy(src_ins)
-        bkg_ins = Background(
-            src_copy.counts,
-            src_copy.errors,
-            src_copy.exposure,
-            src_copy.quality,
-            src_copy.grouping,
-            src_copy.backscale,
+        # Background stores its arrays by reference: copy the flags so bkg and src share no buffer
+        return Background(
+            np.zeros_like(src_ins.counts, dtype=float),
+            np.zeros_like(src_ins.errors, dtype=float),
+            src_ins.exposure,
+            copy.copy(src_ins.quality),
+            copy.copy(src_ins.grouping),
+            src_ins.backscale,
             factor,
         )
-        bkg_ins.set_zero()
-
-        return bkg_ins
 
     @staticmethod
     def _validate_inputs(src_ins, bkg_ins, rsp_ins):
@@ -1209,10 +1142,6 @@ class DataUnit:
             rsp_nchan = len(rsp_ins.chbin)
             if rsp_nchan != src_nchan:
                 raise ValueError(f'src and rsp channel counts do not match ({src_nchan} vs {rsp_nchan})')
-
-    def _update_config(self):
-
-        self.config = OrderedDict()
 
     def _update_params(self, reloaded):
         """Take the ``Par`` objects of reloaded inputs, keep the existing ones otherwise."""
@@ -1297,7 +1226,7 @@ class DataUnit:
             warnings.warn(f'response is missing for spectrum {self.src_name}', stacklevel=2)
             return
 
-        self._update_config()
+        self.config = OrderedDict()
         self._update_params(loaded)
         try:
             self._update_binning()
@@ -1422,16 +1351,12 @@ class DataUnit:
     def _resolve_qual(self):
         """Compute per-channel quality flags from the loaded source spectrum."""
 
-        qualifying = list(np.array(self.src_ins.quality) == 0)
-
-        return qualifying
+        return list(np.array(self.src_ins.quality) == 0)
 
     def _resolve_notc(self, notc):
         """Compute per-channel noticing flags for the normalised ``notc`` windows."""
 
-        noticing = self._notice(self.rsp_ins.chbin, notc)
-
-        return noticing
+        return self._notice(self.rsp_ins.chbin, notc)
 
     def _resolve_grpg(self, grpg, stat, notc, qualifying, noticing):
         """Build candidate fit grouping flags and slices."""
@@ -1451,7 +1376,7 @@ class DataUnit:
         """Build candidate plot rebinning flags and slices."""
 
         rebining = grouping if rebn is None else self._build_grouping(rebn, stat, qualifying, noticing)
-        rebining_slice = self._get_rebining_slice(qualifying, noticing, rebining)
+        rebining_slice = self._get_grouping_slice(qualifying, noticing, rebining)
 
         return rebining, rebining_slice
 
@@ -1492,17 +1417,11 @@ class DataUnit:
             valid=valid_flags,
         )
 
-    def _validate_binning(self, stat=None, grouping_slice=None):
-        """Validate binned data quality against the active fit statistic.
+    def _validate_binning(self, stat, grouping_slice):
+        """Validate candidate binned data quality against the fit statistic.
 
-        Checks either the given candidate ``(stat, grouping_slice)`` or the
-        committed state without reading or mutating cached properties.
+        Reads neither cached properties nor the committed binning state.
         """
-
-        if stat is None:
-            stat = self._stat
-        if grouping_slice is None:
-            grouping_slice = self.grouping_slice
 
         if stat in ('chi2', 'gstat') and len(grouping_slice) > 0:
             src_errors = self._group_errors(self.src_ins.errors, grouping_slice)
@@ -1644,34 +1563,23 @@ class DataUnit:
     @staticmethod
     def _parse_negrid(value):
 
-        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or int(value) < 2:
-            raise ValueError('<negrid> parameter should be an integer >= 2')
-
-        return int(value)
+        return validate_scalar('negrid', value, int, ge=2)
 
     @staticmethod
     def _parse_ntgrid(value):
 
-        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or int(value) < 1:
-            raise ValueError('<ntgrid> parameter should be a positive integer')
-
-        return int(value)
+        return validate_scalar('ntgrid', value, int, ge=1)
 
     @staticmethod
     def _parse_weight(value):
+        """Validate a non-negative weight; ints stay ``int``, ``-0.0`` becomes ``0.0``."""
 
-        if (
-            isinstance(value, (bool, np.bool_))
-            or not isinstance(value, (int, float, np.integer, np.floating))
-            or not np.isfinite(value)
-            or value < 0
-        ):
-            raise ValueError('<weight> parameter should be non-negative finite int or float')
+        if isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_)):
+            return validate_scalar('weight', value, int, ge=0)
 
-        if isinstance(value, (int, np.integer)):
-            return int(value)
+        weight = validate_scalar('weight', value, float, ge=0)
 
-        return 0.0 if value == 0 else float(value)
+        return 0.0 if weight == 0 else weight
 
     def _update_meta(self, *, time=_UNSET, negrid=_UNSET, ntgrid=_UNSET, weight=_UNSET):
         """Parse and commit grid/weight metadata, clear affected grid caches, and notify."""
@@ -1814,15 +1722,14 @@ class DataUnit:
         if self.grouping is None:
             raise ValueError('grouping is unavailable for incomplete data unit')
 
-        if not isinstance(getattr(self, 'src_file', None), str):
+        # a BytesIO source has no file to update in place
+        if not isinstance(self.src_file, str):
             raise ValueError('write_grouping requires DataUnit created from a src file path')
 
-        src_file = self.src_file
-        src_ii = self.src_ii
+        src_file, src_ii = self.src_file, self.src_ii
         if ':' in src_file:
-            src_file, src_ii = src_file.split(':')
-            src_file = src_file.strip()
-            src_ii = int(src_ii.strip())
+            path, index = src_file.rsplit(':', 1)
+            src_file, src_ii = path.strip(), int(index.strip())
 
         src_grpg = np.asarray(self.grouping, dtype=int)
 
@@ -1835,7 +1742,7 @@ class DataUnit:
                 raise ValueError('SPECTRUM extension has no table data')
 
             if len(spec_data) != len(src_grpg):
-                row_index = src_ii if src_ii is not None else getattr(self, 'src_ii', None)
+                row_index = src_ii
                 if row_index is None and len(spec_data) == 1:
                     row_index = 0
 
@@ -1861,16 +1768,8 @@ class DataUnit:
                 format=src_grpg_form,
             )
 
-            spec_cols = []
-            has_grpg_col = False
-            for col in spec_ext.columns:
-                if col.name.upper() == 'GROUPING':
-                    spec_cols.append(src_grpg_col)
-                    has_grpg_col = True
-                else:
-                    spec_cols.append(col)
-
-            if not has_grpg_col:
+            spec_cols = [src_grpg_col if col.name.upper() == 'GROUPING' else col for col in spec_ext.columns]
+            if not any(col is src_grpg_col for col in spec_cols):
                 spec_cols.append(src_grpg_col)
 
             src_hdu[spec_index] = fits.BinTableHDU.from_columns(
@@ -1945,18 +1844,12 @@ class DataUnit:
     @cached_property()
     def src_counts(self):
 
-        src_cts_cumsum = np.r_[0, np.cumsum(self.src_ins.counts)]
-        gr_starts, gr_stops = self.grouping_slice.T
-
-        return src_cts_cumsum[gr_stops] - src_cts_cumsum[gr_starts]
+        return self._group_counts(self.src_ins.counts, self.grouping_slice)
 
     @cached_property()
     def src_re_counts(self):
 
-        src_cts_cumsum = np.r_[0, np.cumsum(self.src_ins.counts)]
-        rb_starts, rb_stops = self.rebining_slice.T
-
-        return src_cts_cumsum[rb_stops] - src_cts_cumsum[rb_starts]
+        return self._group_counts(self.src_ins.counts, self.rebining_slice)
 
     @cached_property()
     def src_errors(self):
@@ -1971,18 +1864,12 @@ class DataUnit:
     @cached_property()
     def bkg_counts(self):
 
-        bkg_cts_cumsum = np.r_[0, np.cumsum(self.bkg_ins.counts)]
-        gr_starts, gr_stops = self.grouping_slice.T
-
-        return bkg_cts_cumsum[gr_stops] - bkg_cts_cumsum[gr_starts]
+        return self._group_counts(self.bkg_ins.counts, self.grouping_slice)
 
     @cached_property()
     def bkg_re_counts(self):
 
-        bkg_cts_cumsum = np.r_[0, np.cumsum(self.bkg_ins.counts)]
-        rb_starts, rb_stops = self.rebining_slice.T
-
-        return bkg_cts_cumsum[rb_stops] - bkg_cts_cumsum[rb_starts]
+        return self._group_counts(self.bkg_ins.counts, self.rebining_slice)
 
     @cached_property()
     def bkg_errors(self):
@@ -2036,29 +1923,15 @@ class DataUnit:
     def rsp_drm(self):
 
         self._sync_rsp_sky_pars()
-        rsp_drm_cumsum = np.hstack(
-            [
-                np.zeros((self.rsp_ins.drm.shape[0], 1), dtype=float),
-                np.cumsum(self.rsp_ins.drm, axis=1, dtype=float),
-            ]
-        )
-        gr_starts, gr_stops = self.grouping_slice.T
 
-        return rsp_drm_cumsum[:, gr_stops] - rsp_drm_cumsum[:, gr_starts]
+        return self._group_drm(self.rsp_ins.drm, self.grouping_slice)
 
     @cached_property(lambda self: self.pvalues[-2:])
     def rsp_re_drm(self):
 
         self._sync_rsp_sky_pars()
-        rsp_drm_cumsum = np.hstack(
-            [
-                np.zeros((self.rsp_ins.drm.shape[0], 1), dtype=float),
-                np.cumsum(self.rsp_ins.drm, axis=1, dtype=float),
-            ]
-        )
-        rb_starts, rb_stops = self.rebining_slice.T
 
-        return rsp_drm_cumsum[:, rb_stops] - rsp_drm_cumsum[:, rb_starts]
+        return self._group_drm(self.rsp_ins.drm, self.rebining_slice)
 
     @cached_property(lambda self: self.pvalues[-3:])
     def corr_rsp_drm(self):
@@ -2344,21 +2217,7 @@ class DataUnit:
         Returns ``None`` if no binding is found.
         """
 
-        frame = inspect.currentframe()
-
-        possible_var_names = []
-
-        while frame:
-            local_vars = frame.f_locals.items()
-            var_names = [var_name for var_name, var_val in local_vars if var_val is self]
-            if var_names:
-                possible_var_names.extend(var_names)
-            frame = frame.f_back
-
-        if possible_var_names:
-            return possible_var_names[-1]
-
-        return None
+        return get_obj_name(self)
 
     def __str__(self):
 
@@ -2409,21 +2268,20 @@ class DataUnit:
 
         Args:
             chbin: ``(nchan, 2)`` channel energy bin edges.
-            notc: Noticing windows, either a single ``[low, high]`` pair or
-                a list of such pairs; ``None`` means notice everything.
+            notc: Parsed noticing windows, a list of ``[low, high]`` pairs as
+                returned by :meth:`_parse_notc`; ``None`` notices everything.
 
         Returns:
             A list of booleans aligned with ``chbin`` rows.
         """
 
-        notc = [[np.min(chbin), np.max(chbin)]] if notc is None else DataUnit._parse_notc(notc)
+        windows = [[np.min(chbin), np.max(chbin)]] if notc is None else notc
 
-        flag = [False] * len(chbin)
-        for _, (low, upp) in enumerate(notc):
-            flag_i = list(map(lambda lo, up: low <= lo and upp >= up, chbin[:, 0], chbin[:, 1]))
-            flag = [pre or now for pre, now in zip(flag, flag_i, strict=False)]
+        flag = np.zeros(len(chbin), dtype=bool)
+        for low, upp in windows:
+            flag |= (chbin[:, 0] >= low) & (chbin[:, 1] <= upp)
 
-        return flag
+        return flag.tolist()
 
     @staticmethod
     def _get_grouping_slice(qualifying, noticing, grouping):
@@ -2460,19 +2318,13 @@ class DataUnit:
         return np.array(slice, dtype=int).reshape(-1, 2)
 
     @staticmethod
-    def _get_rebining_slice(qualifying, noticing, rebining):
-        """Get the slice of the rebining array that are qualifying and noticing.
+    def _group_counts(counts, slices):
+        """Sum per-channel counts across grouped channel slices."""
 
-        Args:
-            qualifying: Per-channel qualifying flags.
-            noticing: Per-channel noticing flags.
-            rebining: Per-channel rebining flags.
+        cts_cumsum = np.r_[0, np.cumsum(counts)]
+        starts, stops = slices.T
 
-        Returns:
-            A numpy array of ``[start, stop]`` pair of the rebining array that are qualifying and noticing.
-        """
-
-        return DataUnit._get_grouping_slice(qualifying, noticing, rebining)
+        return cts_cumsum[stops] - cts_cumsum[starts]
 
     @staticmethod
     def _group_errors(errors, slices):
@@ -2491,3 +2343,12 @@ class DataUnit:
         ch_right = chbin[slices[:, 1] - 1, 1]
 
         return np.column_stack([ch_left, ch_right])
+
+    @staticmethod
+    def _group_drm(drm, slices):
+        """Sum response matrix columns across grouped channel slices."""
+
+        drm_cumsum = np.hstack([np.zeros((drm.shape[0], 1), dtype=float), np.cumsum(drm, axis=1, dtype=float)])
+        starts, stops = slices.T
+
+        return drm_cumsum[:, stops] - drm_cumsum[:, starts]

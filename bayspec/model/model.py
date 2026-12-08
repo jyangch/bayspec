@@ -240,23 +240,18 @@ class Model:
         """Bind a ``Data`` to this model and keep the back-reference in sync.
 
         Raises:
-            ValueError: If ``new_data`` is not a ``Data``.
+            TypeError: If ``new_data`` is not a ``Data``; the binding is then
+                left unchanged.
         """
 
         from ..data.data import Data
 
+        if not isinstance(new_data, Data):
+            raise TypeError(f'fit_to should be Data, got {type(new_data).__name__}')
+
         self._fit_to = new_data
-
-        if not isinstance(self._fit_to, Data):
-            raise ValueError('fit_to argument should be Data type!')
-
-        try:
-            _ = self._fit_to.fit_with
-        except AttributeError:
-            self._fit_to.fit_with = self
-        else:
-            if self._fit_to.fit_with != self:
-                self._fit_to.fit_with = self
+        if getattr(new_data, '_fit_with', None) is not self:
+            new_data.fit_with = self
 
     def _valid_time_interval(self, t1, t2):
         """Return whether the entire time interval ``[t1, t2]`` lies in domain."""
