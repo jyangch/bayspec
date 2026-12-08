@@ -1,6 +1,6 @@
 """Detector response containers: full DRM, pure redistribution, and ARF.
 
-Provides the base :class:`Response` (channel × photon redistribution
+Provides the base :class:`Response` (channel-by-photon redistribution
 matrix), :class:`Redistribution` (RMF only), :class:`Auxiliary` (ARF
 only), and the location-driven :class:`BalrogResponse` used for
 Fermi/GBM localization-dependent responses. ``Redistribution * Auxiliary``

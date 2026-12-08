@@ -1,13 +1,21 @@
 bayspec.model.local package
 ===========================
 
+Subpackages
+-----------
+
+.. toctree::
+   :maxdepth: 4
+
+   bayspec.model.local.additive
+
 Submodules
 ----------
 
-bayspec.model.local.additive module
------------------------------------
+bayspec.model.local.multiplicative module
+-----------------------------------------
 
-.. automodule:: bayspec.model.local.additive
+.. automodule:: bayspec.model.local.multiplicative
    :members:
    :undoc-members:
    :show-inheritance:

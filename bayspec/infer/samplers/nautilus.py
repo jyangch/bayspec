@@ -1,29 +1,29 @@
 """Nautilus neural-network-guided importance nested sampling driver.
 
-When to use Nautilus
---------------------
-- **Best for**: Expensive likelihoods (``>= 10 ms``/eval, especially
-  ``>= 100 ms``/eval) and strongly curved or degenerate physical models with
-  ``>= 2`` free parameters (especially ``>= 5D``, e.g. multi-epoch ``uzsync``
-  and ``eatssync`` joint spectral fits). In 16-core benchmarks, adaptive
-  neural bounds beat MultiNest by >2x on 7D ``eatssync`` (~120 ms/eval) and
-  lead whenever ``mpirun`` is unavailable (e.g. notebooks) on 6D ``uzsync``.
-- **Parallelism**: Native batched ``(N, D)`` evaluation with multi-core
-  ``n_workers`` multiprocessing directly inside Python scripts and Jupyter
-  notebooks (no ``mpirun`` needed). Reuses the worker pool across likelihood
-  batches, neural-network training (``pool=(None, pool)``), and post-sampling
-  :class:`~bayspec.infer.analyzer.Posterior` pointwise evaluations.
-- **Checkpoint / resume**: Persists progress to ``1-nautilus.hdf5`` when
-  ``savepath`` is given and ``h5py`` is installed.
-- **Limitations**: Requires at least ``2`` free parameters (use
-  :func:`run_ultranest`, :func:`run_dynesty`, or :func:`run_multinest` for
-  1D fits); incurs fixed ``scikit-learn`` neural-network training overhead
-  (~15-70 s depending on dimension), so fast (``< 1 ms``) low-D empirical
-  models finish faster with :func:`run_ultranest`, :func:`run_multinest`, or
-  :func:`run_dynesty`, and medium-cost (``~10 ms``) scripted HPC runs with
-  ``mpirun`` can be faster with :func:`run_multinest`. Reported
-  ``logevidence_err`` uses Nautilus's ``1 / sqrt(n_eff)`` importance-sampling
-  approximation for converged runs.
+Note:
+    - **Best for**: Expensive likelihoods (``>= 10 ms``/eval, especially
+      ``>= 100 ms``/eval) and strongly curved or degenerate physical models
+      with ``>= 2`` free parameters (especially ``>= 5D``, e.g. multi-epoch
+      ``uzsync`` and ``eatssync`` joint spectral fits). In 16-core benchmarks,
+      adaptive neural bounds beat MultiNest by >2x on 7D ``eatssync``
+      (~120 ms/eval) and lead whenever ``mpirun`` is unavailable (e.g.
+      notebooks) on 6D ``uzsync``.
+    - **Parallelism**: Native batched ``(N, D)`` evaluation with multi-core
+      ``n_workers`` multiprocessing directly inside Python scripts and Jupyter
+      notebooks (no ``mpirun`` needed). Reuses the worker pool across
+      likelihood batches, neural-network training (``pool=(None, pool)``), and
+      post-sampling :class:`~bayspec.infer.analyzer.Posterior` evaluations.
+    - **Checkpoint / resume**: Persists progress to ``1-nautilus.hdf5`` when
+      ``savepath`` is given and ``h5py`` is installed.
+    - **Limitations**: Requires at least ``2`` free parameters (use
+      :func:`run_ultranest`, :func:`run_dynesty`, or :func:`run_multinest` for
+      1D fits); incurs fixed ``scikit-learn`` neural-network training overhead
+      (~15-70 s depending on dimension), so fast (``< 1 ms``) low-D empirical
+      models finish faster with :func:`run_ultranest`, :func:`run_multinest`,
+      or :func:`run_dynesty`, and medium-cost (``~10 ms``) scripted HPC runs
+      with ``mpirun`` can be faster with :func:`run_multinest`. Reported
+      ``logevidence_err`` uses Nautilus's ``1 / sqrt(n_eff)``
+      importance-sampling approximation for converged runs.
 """
 
 from contextlib import ExitStack
@@ -34,38 +34,19 @@ import warnings
 
 import numpy as np
 
-from ...util.tools import JsonEncoder
+from ...util.tools import JsonEncoder, validate_scalar
 from ._mpi import check_mpi_worker_conflict, get_mpi_context, reject_uncoordinated_mpi
 from ._pool import (
     InferPool,
     attach_precomputed_posterior_eval,
     can_precompute_posterior,
+    eval_loglike_serial_batch,
+    eval_prior_batch,
     resample_equal_weighted,
-    safe_loglike_value,
     suppress_blas_warnings,
     validate_n_workers,
+    validate_seed,
 )
-
-
-def _eval_prior_batch(infer, u):
-    """Apply ``infer.prior_transform`` to either 1D ``(D,)`` or 2D ``(N, D)`` input."""
-
-    arr = np.asarray(u, dtype=float)
-    if arr.ndim == 1:
-        return np.asarray(infer.prior_transform(arr), dtype=float)
-    return np.asarray([infer.prior_transform(row) for row in arr], dtype=float)
-
-
-def _eval_loglike_serial_batch(infer, thetas):
-    """Evaluate 1D ``(D,)`` or 2D ``(N, D)`` log-likelihoods in the current process."""
-
-    arr = np.asarray(thetas, dtype=float)
-    if arr.ndim == 1:
-        return safe_loglike_value(infer.calc_loglike(arr), -np.inf)
-    out = np.empty(len(arr), dtype=float)
-    for i, row in enumerate(arr):
-        out[i] = safe_loglike_value(infer.calc_loglike(row), -np.inf)
-    return out
 
 
 def run_nautilus(
@@ -92,6 +73,11 @@ def run_nautilus(
             ``savepath`` is preserved for resuming with ``resume=True``.
     """
 
+    random_seed = validate_seed(random_seed)
+    n_workers = validate_n_workers(n_workers)
+    nlive = validate_scalar('nlive', nlive, int, ge=1)
+    nbatch = validate_scalar('nbatch', nbatch, int, allow_none=True, ge=1)
+
     try:
         import nautilus
     except ImportError as e:
@@ -102,13 +88,9 @@ def run_nautilus(
 
     from ..analyzer import Posterior
 
-    n_workers = validate_n_workers(n_workers)
     _, rank, size = get_mpi_context()
     check_mpi_worker_conflict(n_workers, size, 'nautilus')
     reject_uncoordinated_mpi(rank, size, 'nautilus')
-
-    infer._clear_sampler_outputs()
-    infer.sampler_type = 'nested'
 
     infer._you_free()
 
@@ -119,7 +101,10 @@ def run_nautilus(
             'use ultranest, dynesty, or multinest for 1D fits.'
         )
 
-    batch_size = max(100, 16 * n_workers) if nbatch is None else int(nbatch)
+    infer._clear_sampler_outputs()
+    infer.sampler_type = 'nested'
+
+    batch_size = max(100, 16 * n_workers) if nbatch is None else nbatch
 
     checkpoint_file = None
     savepath_prefix = None
@@ -139,7 +124,7 @@ def run_nautilus(
     extra_run_kwargs = dict(run_kwargs) if run_kwargs is not None else {}
 
     def prior_transform_batch(u):
-        return _eval_prior_batch(infer, u)
+        return eval_prior_batch(infer, u)
 
     precomputed = None
     with suppress_blas_warnings(), ExitStack() as stack:
@@ -151,7 +136,7 @@ def run_nautilus(
         else:
 
             def loglike_batch(thetas):
-                return _eval_loglike_serial_batch(infer, thetas)
+                return eval_loglike_serial_batch(infer, thetas, nonfinite=-np.inf)
 
             pool_arg = None
 

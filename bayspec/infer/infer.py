@@ -9,8 +9,6 @@ prior, log-likelihood, and fit-statistic entry points consumed by
 
 from collections import OrderedDict
 from collections.abc import Callable
-from contextlib import contextmanager
-import ctypes
 import os
 
 import numpy as np
@@ -144,10 +142,15 @@ class Infer:
         self.Model = [pair[1] for pair in self.pairs]
         self.Pair = [Pair(*pair) for pair in self.pairs]
 
-        self.data_names = [key for data in self.Data for key in data.names]
         self.model_exprs = [model.expr for model in self.Model]
 
         self._you_free()
+
+    @property
+    def data_names(self):
+        """Flattened list of unit names across every paired ``Data`` container."""
+
+        return [key for data in self.Data for key in data.names]
 
     @property
     def cdicts(self):
@@ -196,12 +199,6 @@ class Infer:
         """Tuple of current parameter values, preserving ``par`` order."""
 
         return tuple([pr.value for pr in self.par.values()])
-
-    @staticmethod
-    def foo(id):
-        """Recover the Python object at address ``id`` via ``ctypes`` reflection."""
-
-        return ctypes.cast(id, ctypes.py_object).value
 
     @property
     def idpid(self):
@@ -321,6 +318,8 @@ class Infer:
         """Refresh cached ``free_*`` views if any bound config, freeze, or link changed."""
 
         if not hasattr(self, '_struct_snapshot'):
+            if '_EXTRACT' in self.__dict__ and hasattr(self, 'Model') and hasattr(self, 'Data'):
+                self._you_free()
             return
 
         if self._struct_state() != self._struct_snapshot:
@@ -779,7 +778,7 @@ class Infer:
     def has_nonunit_weights(self):
         """Whether any paired data unit uses a non-unit likelihood weight."""
 
-        return any(pair.has_nonunit_weights for pair in self.Pair)
+        return any(pair.has_nonunit_weights for pair in getattr(self, 'Pair', ()))
 
     @property
     def pointwise_loglike(self):
@@ -913,47 +912,6 @@ class Infer:
         for i, thi in enumerate(theta):
             free_par[i + 1].val = thi
 
-    @staticmethod
-    def _same_val(a, b):
-        """Compare scalar or array parameter values safely."""
-
-        if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
-            try:
-                return np.array_equal(a, b, equal_nan=True)
-            except TypeError:
-                return np.array_equal(a, b)
-
-        return a == b or (a != a and b != b)
-
-    @contextmanager
-    def _temp_state(self, theta=None, cfg_vals=None, par_vals=None):
-        """Temporarily apply configs/parameters and unconditionally restore live state."""
-
-        live_cfgs = [(cg, cg.val) for cg, _ in (cfg_vals or ())]
-        live_pars = {}
-        for pr, _ in par_vals or ():
-            live_pars.setdefault(id(pr), (pr, pr.val))
-        for pr in self.free_par.values():
-            live_pars.setdefault(id(pr), (pr, pr.val))
-
-        try:
-            for cg, val in cfg_vals or ():
-                if not self._same_val(cg.val, val):
-                    cg.val = val
-            for pr, val in par_vals or ():
-                if not self._same_val(pr.val, val):
-                    pr.val = val
-            if theta is not None:
-                self.at_par(theta)
-            yield
-        finally:
-            for cg, val in live_cfgs:
-                if not self._same_val(cg.val, val):
-                    cg.val = val
-            for pr, val in live_pars.values():
-                if not self._same_val(pr.val, val):
-                    pr.val = val
-
     @property
     def logprior_func(self):
         """Optional user override for the log-prior computation."""
@@ -1025,7 +983,7 @@ class Infer:
             return theta
 
         else:
-            return self.prior_transform_func(self, cube)
+            return np.array(self.prior_transform_func(self, np.array(cube, copy=True)), copy=True)
 
     def calc_logprior(self, theta):
         """Apply ``theta`` and return the log-prior (or the user override)."""
@@ -1083,7 +1041,7 @@ class Infer:
         return lp + self.calc_loglike(theta)
 
 
-__all__ = ['BayesInfer', 'Infer', 'MaxLikeFit']  # noqa: F822
+__all__ = ['BayesInfer', 'Infer', 'MaxLikeFit']  # noqa: F822  # pyright: ignore[reportUnsupportedDunderAll]
 
 
 def __getattr__(name):
@@ -1098,3 +1056,9 @@ def __getattr__(name):
 
         return MaxLikeFit
     raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
+def __dir__():
+    """Include lazily re-exported inference classes in module introspection."""
+
+    return sorted(set(globals()) | set(__all__))

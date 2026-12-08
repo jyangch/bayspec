@@ -9,6 +9,7 @@ Subpackages
 
    bayspec.model.astro
    bayspec.model.local
+   bayspec.model.physics
    bayspec.model.user
    bayspec.model.xspec
 

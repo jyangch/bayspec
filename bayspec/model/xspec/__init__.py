@@ -7,13 +7,18 @@ XSPEC-native parameter set. Helper functions (``chatter``, ``abund``,
 ``xsect``, ``cosmo``) expose the XSPEC global state through wrappers.
 """
 
+from collections import OrderedDict
+import threading
+
 import numpy as np
 import xspec_models_cxc as xsp
-from collections import OrderedDict
 
-from ..model import Model
+from ...util.param import Cfg, Par
 from ...util.prior import unif
-from ...util.param import Par, Cfg
+from ..model import Model
+
+# Guard process-global XSPEC tables (abundance/cross-section/cosmology) and C++ model calls.
+_XSPEC_LOCK = threading.RLock()
 
 
 __all__ = []
@@ -68,9 +73,9 @@ def abund(val=None):
     """
 
     allowed_abund = ['angr', 'aspl', 'feld', 'aneb', 'grsa', 'wilm', 'lodd', 'lpgp']
-    if val is None:
-        return xsp.abundance()
-    else:
+    with _XSPEC_LOCK:
+        if val is None:
+            return xsp.abundance()
         if val not in allowed_abund:
             msg = f'{val} is not allowed abundance'
             raise ValueError(msg)
@@ -92,9 +97,9 @@ def xsect(val=None):
     """
 
     allowed_xsect = ['bcmc', 'obcm', 'vern']
-    if val is None:
-        return xsp.cross_section()
-    else:
+    with _XSPEC_LOCK:
+        if val is None:
+            return xsp.cross_section()
         if val not in allowed_xsect:
             msg = f'{val} is not allowed cross section'
             raise ValueError(msg)
@@ -116,10 +121,10 @@ def cosmo(val=None):
     """
 
     allowed_key = ['h0', 'lambda0', 'q0']
-    if val is None:
-        return xsp.cosmology()
-    else:
-        if set(val.keys) != set(allowed_key):
+    with _XSPEC_LOCK:
+        if val is None:
+            return xsp.cosmology()
+        if not isinstance(val, dict) or set(val.keys()) != set(allowed_key):
             msg = f'{val} should be dict with keys h0, lambda0 and q0'
             raise ValueError(msg)
         xsp.cosmology(**val)
@@ -128,9 +133,9 @@ def cosmo(val=None):
 __all__.append('cosmo')
 
 
-for name, cls in model_classes.items():
+for name in model_classes:
 
-    def make_init(name, cls):
+    def make_init(name):
         """Closure that produces the ``__init__`` for the wrapped ``XS_<name>`` class."""
 
         def __init__(self):
@@ -139,8 +144,6 @@ for name, cls in model_classes.items():
             self.expr = f'XS_{name}'
             self.type = model_types[name]
             self.comment = f'xspec model {name}'
-
-            self.xsmodel = cls
 
             self.params = OrderedDict()
             self.config = OrderedDict()
@@ -165,6 +168,9 @@ for name, cls in model_classes.items():
                 self.config['redshift'] = Cfg(0)
 
         return __init__
+
+    def get_xsmodel(self):
+        return model_classes[self.xsexpr]
 
     def func(self, E, T=None, O=None):  # noqa: E741
         """Gather parameters, invoke the XSPEC backend, and rescale the result."""
@@ -191,14 +197,16 @@ for name, cls in model_classes.items():
 
         scale = 1e5
         ediff = E.reshape(-1, 1) * [1 - 1 / scale, 1, 1 + 1 / scale]
+        xs_fn = self.xsmodel
 
         def integ(egrid):
-            return np.mean(self.xsmodel(pars=pars, energies=egrid))
+            return np.mean(xs_fn(pars=pars, energies=egrid))
 
-        if self.type == 'add':
-            xsres = norm * np.array(list(map(integ, ediff))) / (E / scale)
-        elif self.type == 'mul':
-            xsres = norm * np.array(list(map(integ, ediff)))
+        with _XSPEC_LOCK:
+            if self.type == 'add':
+                xsres = norm * np.array(list(map(integ, ediff))) / (E / scale)
+            elif self.type == 'mul':
+                xsres = norm * np.array(list(map(integ, ediff)))
 
         return xsres[0] if scalar else xsres
 
@@ -206,7 +214,8 @@ for name, cls in model_classes.items():
         f'XS_{name}',
         (Model,),
         {
-            '__init__': make_init(name, cls),
+            '__init__': make_init(name),
+            'xsmodel': property(get_xsmodel),
             'func': func,
             '__doc__': f'XSPEC ``{name}`` model bridged into bayspec.',
         },

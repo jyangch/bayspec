@@ -48,6 +48,7 @@ class Model:
     """
 
     _allowed_types = ('add', 'mul', 'conv', 'math')
+    _HZ_PER_KEV = 1.602176634e-9 / 6.62607015e-27  # nu = E / h for E = 1 keV in erg
 
     def __init__(self):
         """Initialise the default dummy component.
@@ -287,6 +288,7 @@ class Model:
 
         fgrid = np.asarray(self.func(egrid, tgrid), dtype=float)
         phtflux = trapz_2d(fgrid.reshape(-1, negrid), egrid.reshape(-1, negrid))
+
         if tweights is not None and len(tweights) > 1:
             phtflux = np.sum(phtflux.reshape(-1, len(tweights)) * tweights, axis=1)
 
@@ -375,7 +377,7 @@ class Model:
         """
 
         if self.type != 'add':
-            msg = f'integ is invalid for {self.type} type model'
+            msg = f'convolve_response is invalid for {self.type} type model'
             raise TypeError(msg)
 
         if not isinstance(negrid, (int, np.integer)) or isinstance(negrid, bool) or int(negrid) < 2:
@@ -421,7 +423,7 @@ class Model:
         """
 
         if self.type != 'add':
-            msg = f'integ is invalid for {self.type} type model'
+            msg = f'convolve_dataunit is invalid for {self.type} type model'
             raise TypeError(msg)
 
         if isinstance(dataunit.time, tuple) and not self._valid_time_interval(*dataunit.time):
@@ -454,31 +456,31 @@ class Model:
 
         return ctsrate, ctsspec
 
-    def _convolve(self):
+    def _convolve(self, data=None):
+
+        data = self.fit_to if data is None else data
 
         return [
             np.dot(pf, drm)
-            for (pf, drm) in zip(
-                self._integ_data(self.fit_to), self.fit_to.corr_rsp_drm, strict=False
-            )
+            for (pf, drm) in zip(self._integ_data(data), data.corr_rsp_drm, strict=False)
         ]
 
-    def _convolve_f64(self):
+    def _convolve_f64(self, data=None):
+
+        data = self.fit_to if data is None else data
 
         return [
             np.dot(pf, drm).astype(np.float64)
-            for (pf, drm) in zip(
-                self._integ_data(self.fit_to), self.fit_to.corr_rsp_drm, strict=False
-            )
+            for (pf, drm) in zip(self._integ_data(data), data.corr_rsp_drm, strict=False)
         ]
 
-    def _re_convolve(self):
+    def _re_convolve(self, data=None):
+
+        data = self.fit_to if data is None else data
 
         return [
             np.dot(pf, drm)
-            for (pf, drm) in zip(
-                self._integ_data(self.fit_to), self.fit_to.corr_rsp_re_drm, strict=False
-            )
+            for (pf, drm) in zip(self._integ_data(data), data.corr_rsp_re_drm, strict=False)
         ]
 
     @property
@@ -597,6 +599,24 @@ class Model:
             where=x != 0,
         )
 
+    @staticmethod
+    def _spec_ratios(model_spec, conv_spec):
+        """Compute per-unit elementwise ratios ``model_spec / conv_spec``."""
+
+        return [
+            Model._x_to_y(spec, cts) for (cts, spec) in zip(conv_spec, model_spec, strict=False)
+        ]
+
+    def _cts_to_spec(self, data, spec_func, *, rebin=False):
+        """Compute per-bin counts-to-spectrum factors against an explicit ``data``."""
+
+        conv_rate = self._re_convolve(data) if rebin else self._convolve(data)
+        chbin_width = data.rsp_re_chbin_width if rebin else data.rsp_chbin_width
+        conv_spec = [cr / chw for (cr, chw) in zip(conv_rate, chbin_width, strict=False)]
+        model_spec = self._spec_at_rsp(spec_func, data, rebin=rebin)
+
+        return self._spec_ratios(model_spec, conv_spec)
+
     @property
     def cts_to_pht(self):
         """Per-bin conversion factor from convolved counts to photon density.
@@ -606,50 +626,32 @@ class Model:
         energy spectra on the full or re-binned grids.
         """
 
-        return [
-            self._x_to_y(pht, cts)
-            for (cts, pht) in zip(self.conv_ctsspec, self.phtspec_at_rsp, strict=False)
-        ]
+        return self._spec_ratios(self.phtspec_at_rsp, self.conv_ctsspec)
 
     @property
     def re_cts_to_pht(self):
 
-        return [
-            self._x_to_y(pht, cts)
-            for (cts, pht) in zip(self.conv_re_ctsspec, self.re_phtspec_at_rsp, strict=False)
-        ]
+        return self._spec_ratios(self.re_phtspec_at_rsp, self.conv_re_ctsspec)
 
     @property
     def cts_to_flx(self):
 
-        return [
-            self._x_to_y(flx, cts)
-            for (cts, flx) in zip(self.conv_ctsspec, self.flxspec_at_rsp, strict=False)
-        ]
+        return self._spec_ratios(self.flxspec_at_rsp, self.conv_ctsspec)
 
     @property
     def re_cts_to_flx(self):
 
-        return [
-            self._x_to_y(flx, cts)
-            for (cts, flx) in zip(self.conv_re_ctsspec, self.re_flxspec_at_rsp, strict=False)
-        ]
+        return self._spec_ratios(self.re_flxspec_at_rsp, self.conv_re_ctsspec)
 
     @property
     def cts_to_erg(self):
 
-        return [
-            self._x_to_y(erg, cts)
-            for (cts, erg) in zip(self.conv_ctsspec, self.ergspec_at_rsp, strict=False)
-        ]
+        return self._spec_ratios(self.ergspec_at_rsp, self.conv_ctsspec)
 
     @property
     def re_cts_to_erg(self):
 
-        return [
-            self._x_to_y(erg, cts)
-            for (cts, erg) in zip(self.conv_re_ctsspec, self.re_ergspec_at_rsp, strict=False)
-        ]
+        return self._spec_ratios(self.re_ergspec_at_rsp, self.conv_re_ctsspec)
 
     @property
     def rate_to_flux(self):
@@ -657,9 +659,9 @@ class Model:
 
         ctsrate = [np.sum(cr) for cr in self.fit_to.net_ctsrate]
         ergflux = [
-            np.sum([self.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in notc])
-            for notc, time, ntgrid in zip(
-                self.fit_to.notcs, self.fit_to.times, self.fit_to.ntgrid, strict=False
+            np.sum([self.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in bands])
+            for bands, time, ntgrid in zip(
+                self.fit_to.flux_bands, self.fit_to.times, self.fit_to.ntgrid, strict=False
             )
         ]
 
@@ -671,13 +673,35 @@ class Model:
 
         ctsrate = [np.sum(cr) for cr in self.conv_ctsrate]
         ergflux = [
-            np.sum([self.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in notc])
-            for notc, time, ntgrid in zip(
-                self.fit_to.notcs, self.fit_to.times, self.fit_to.ntgrid, strict=False
+            np.sum([self.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in bands])
+            for bands, time, ntgrid in zip(
+                self.fit_to.flux_bands, self.fit_to.times, self.fit_to.ntgrid, strict=False
             )
         ]
 
         return [flux / rate for (flux, rate) in zip(ergflux, ctsrate, strict=False)]
+
+    def _fluxdensity(self, E, T, unit):
+        """Flux density at ``(E, T)`` in the requested unit.
+
+        Args:
+            E: Energy in keV.
+            T: Optional time.
+            unit: ``'NE'`` (photons/cm²/s/keV), ``'Fv'`` (erg/cm²/s/keV),
+                or ``'Jy'``.
+
+        Raises:
+            ValueError: If ``unit`` is not recognized.
+        """
+
+        if unit == 'NE':
+            return self.phtspec(E, T)
+        elif unit == 'Fv':
+            return self.flxspec(E, T)
+        elif unit == 'Jy':  # 1 Jy = 1e-23 erg cm-2 s-1 Hz-1
+            return self.flxspec(E, T) / self._HZ_PER_KEV * 1e23
+        else:
+            raise ValueError(f'unsupported value of unit: {unit}')
 
     def rate_to_fluxdensity(self, E=1, T=None, unit='Fv'):
         """Per-unit conversion from net count rate to flux density at ``(E, T)``.
@@ -696,14 +720,7 @@ class Model:
         """
 
         ctsrate = [np.sum(cr) for cr in self.fit_to.net_ctsrate]
-        if unit == 'NE':  # photons cm-2 s-1 keV-1
-            fluxdensity = self.phtspec(E, T)
-        elif unit == 'Fv':  # erg cm-2 s-1 keV-1
-            fluxdensity = self.flxspec(E, T)
-        elif unit == 'Jy':  # Jansky
-            fluxdensity = self.flxspec(E, T) * 1e6 / 2.416
-        else:
-            raise ValueError(f'unsupported value of unit: {unit}')
+        fluxdensity = self._fluxdensity(E, T, unit)
 
         return [fluxdensity / rate for rate in ctsrate]
 
@@ -711,14 +728,7 @@ class Model:
         """Like :meth:`rate_to_fluxdensity` but using convolved count rates."""
 
         ctsrate = [np.sum(cr) for cr in self.conv_ctsrate]
-        if unit == 'NE':  # photons cm-2 s-1 keV-1
-            fluxdensity = self.phtspec(E, T)
-        elif unit == 'Fv':  # erg cm-2 s-1 keV-1
-            fluxdensity = self.flxspec(E, T)
-        elif unit == 'Jy':  # Jansky
-            fluxdensity = self.flxspec(E, T) * 1e6 / 2.416
-        else:
-            raise ValueError(f'unsupported value of unit: {unit}')
+        fluxdensity = self._fluxdensity(E, T, unit)
 
         return [fluxdensity / rate for rate in ctsrate]
 
@@ -776,6 +786,9 @@ class Model:
 
     def _flux(self, spec_func, emin, emax, negrid, time=None, ntgrid=5):
 
+        if not emin > 0:
+            raise ValueError(f'emin should be > 0 for the log energy grid, got {emin}')
+
         parsed_time = parse_time(time)
         tnodes, tweights = time_quad(parsed_time, ntgrid)
         if isinstance(parsed_time, tuple) and not self._valid_time_interval(*parsed_time):
@@ -786,12 +799,13 @@ class Model:
 
         if ntnode == 1:
             tgrid = np.repeat(tnodes[0], negrid)
-            return trapz_1d(spec_func(egrid, tgrid), egrid)
+            vals = np.asarray(spec_func(egrid, tgrid), dtype=float)
+            return float(trapz_1d(vals, egrid))
 
-        egrid = np.tile(egrid, ntnode)
+        egrid_2d = np.tile(egrid, ntnode)
         tgrid = np.repeat(tnodes, negrid)
-        fgrid = np.asarray(spec_func(egrid, tgrid), dtype=float)
-        flux = trapz_2d(fgrid.reshape(-1, negrid), egrid.reshape(-1, negrid))
+        fgrid = np.asarray(spec_func(egrid_2d, tgrid), dtype=float).reshape(ntnode, negrid)
+        flux = trapz_2d(fgrid, egrid_2d.reshape(ntnode, negrid))
 
         return float(np.sum(flux * tweights))
 
@@ -799,7 +813,8 @@ class Model:
         """Integrated photon flux over ``[emin, emax]`` in photons/cm²/s.
 
         Args:
-            emin: Lower energy bound in keV.
+            emin: Lower energy bound in keV; must be positive because the
+                energy grid is log-spaced.
             emax: Upper energy bound in keV.
             negrid: Number of log-spaced energy grid points.
             time: Optional scalar time or ``(t1, t2)`` interval.
@@ -808,6 +823,7 @@ class Model:
 
         Raises:
             TypeError: If the model type is not ``'add'``.
+            ValueError: If ``emin`` is not positive.
         """
 
         if self.type not in ['add']:
@@ -819,8 +835,11 @@ class Model:
     def ergflux(self, emin, emax, negrid, time=None, ntgrid=5):
         """Integrated energy flux over ``[emin, emax]`` in erg/cm²/s.
 
+        Arguments are as in :meth:`phtflux`; ``emin`` must be positive.
+
         Raises:
             TypeError: If the model type is not ``'add'``.
+            ValueError: If ``emin`` is not positive.
         """
 
         if self.type not in ['add']:
@@ -830,7 +849,7 @@ class Model:
         return self._flux(self.flxspec, emin, emax, negrid, time, ntgrid)
 
     def at_par(self, theta):
-        """Write every free parameter value from the 1-indexed sequence ``theta``."""
+        """Write every parameter value, frozen ones included, from ``theta``."""
 
         for i, thi in enumerate(theta):
             self.par[i + 1].val = thi
@@ -1133,14 +1152,14 @@ class Model:
         return sample
 
     def sample_statistic(self, sample):
-        """Summarize a draw matrix with mean, median, and 1/2/3-sigma intervals.
+        """Summarize a draw matrix with mean, median, and credible intervals.
 
         Args:
             sample: ``(nsample, ...)`` array of draws.
 
         Returns:
             Dict with keys ``mean``, ``median``, ``Isigma``, ``IIsigma``,
-            ``IIIsigma``.
+            ``IIIsigma`` (1/2/3-sigma intervals) and ``90%``.
         """
 
         mean = np.mean(sample, axis=0)
@@ -1409,8 +1428,8 @@ class FrozenConst(Mathematic):
 class CompositeModel(Model):
     """Binary combination of two models under ``+``/``-``/``*``/``/``/``()``.
 
-    The composite's type is inferred from ``type_operation`` via
-    :attr:`tdict`; invalid combinations raise ``ValueError``. Duplicate
+    The composite's type is looked up in :attr:`tdict`; invalid
+    combinations raise ``ValueError``. Duplicate
     component names are made unique with a numeric suffix.
     """
 
@@ -1531,64 +1550,10 @@ class CompositeModel(Model):
     def _generate_unique_name(name, family, number=2):
         """Return ``name`` suffixed with the first integer that is not in ``family``."""
 
-        while True:
-            new_name = f'{name}_{number}'
-            if new_name in family:
-                continue
-            else:
-                break
-        return new_name
+        while f'{name}_{number}' in family:
+            number += 1
 
-    def type_operation(self):
-        """Return the resulting type for the current ``(m1, op, m2)`` triple.
-
-        Raises:
-            ValueError: If the operand-type pair is not a legal combination.
-            AssertionError: If either operand has an unknown type tag.
-        """
-
-        assert self.m1.type in self._allowed_types, f'unsupported model.type: {self.m1.type}'
-        assert self.m2.type in self._allowed_types, f'unsupported model.type: {self.m2.type}'
-
-        types = (self.m1.type, self.m2.type)
-        msg = f'unsupported model.type {types} for {self.op}'
-
-        if self.op == '()':
-            assert self.m1.type == 'conv', msg
-            return self.m2.type
-        elif self.op == '+' or self.op == '-':
-            if set(types) < set(('add', 'math')):
-                if 'add' in types:
-                    return 'add'
-                else:
-                    return 'math'
-            elif set(types) <= set(('mul', 'math')):
-                if 'mul' in types:
-                    return 'mul'
-                else:
-                    return 'math'
-            else:
-                raise ValueError(msg)
-        elif self.op == '*':
-            assert 'mul' in types or 'math' in types, msg
-            if 'conv' in types:
-                raise ValueError(msg)
-            elif 'add' in types:
-                return 'add'
-            elif 'mul' in types:
-                return 'mul'
-            else:
-                return 'math'
-        elif self.op == '/':
-            assert self.m2.type in ('mul', 'math'), msg
-            if 'conv' in types:
-                raise ValueError(msg)
-            elif 'add' in types:
-                return 'add'
-            elif 'mul' in types:
-                return 'mul'
-            else:
-                return 'math'
+        return f'{name}_{number}'
 
     @cached_property()
     def tdict(self):

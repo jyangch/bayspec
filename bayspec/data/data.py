@@ -175,6 +175,8 @@ class Data:
 
     def __setstate__(self, state):
 
+        state = dict(state)
+        state.pop('times', None)
         self.__dict__.update(state)
         for unit in getattr(self, '_data', {}).values():
             unit._register_container(self)
@@ -183,8 +185,6 @@ class Data:
 
         if self.data is None:
             raise ValueError('data is None')
-
-        self._UPDATE = object()
 
         clear_cached_property(self)
 
@@ -200,7 +200,7 @@ class Data:
         self.cdicts = OrderedDict([(name, unit.config) for name, unit in self.data.items()])
         self.pdicts = OrderedDict([(name, unit.params) for name, unit in self.data.items()])
 
-    @cached_property()
+    @cached_property(lambda self: tuple(id(cg) for config in self.cdicts.values() for cg in config.values()))
     def cfg(self):
         """Flat :class:`SuperDict` of every config parameter across all units."""
 
@@ -214,7 +214,7 @@ class Data:
 
         return cfg
 
-    @cached_property()
+    @cached_property(lambda self: tuple(id(pr) for params in self.pdicts.values() for pr in params.values()))
     def par(self):
         """Flat :class:`SuperDict` of every free/fixed parameter across all units."""
 
@@ -232,7 +232,7 @@ class Data:
     def pvalues(self):
         """Tuple of current parameter values, preserving ``par`` order."""
 
-        return tuple([pr.value for pr in self.par.values()])
+        return tuple([pr.value for unit in self.data.values() for pr in unit.params.values()])
 
     @property
     def all_config(self):
@@ -245,9 +245,7 @@ class Data:
             for cl, cg in config.items():
                 cid += 1
 
-                all_config.append(
-                    {'cfg#': str(cid), 'Component': expr, 'Parameter': cl, 'Value': cg.val}
-                )
+                all_config.append({'cfg#': str(cid), 'Component': expr, 'Parameter': cl, 'Value': cg.val})
 
         return all_config
 
@@ -357,6 +355,32 @@ class Data:
             if self._fit_with.fit_to != self:
                 self._fit_with.fit_to = self
 
+    @property
+    def flux_bands(self):
+        """Per-unit energy windows clipped to each response's photon energy range.
+
+        Each unit uses its ``notc`` windows, or the full channel range when
+        ``notc`` is ``None``, intersected with ``[min(phbin), max(phbin)]`` (keV):
+        the response carries no information outside its photon axis.
+
+        Raises:
+            ValueError: If a window does not overlap the photon energy range.
+        """
+
+        flux_bands = []
+        for name, notc, rsp in zip(self.names, self.notcs, self.rsps, strict=True):
+            ph_lo, ph_hi = float(np.min(rsp.phbin)), float(np.max(rsp.phbin))
+            windows = [[float(rsp.chbin[0, 0]), float(rsp.chbin[-1, 1])]] if notc is None else notc
+            bands = [[max(lo, ph_lo), min(hi, ph_hi)] for lo, hi in windows]
+            if any(lo >= hi for lo, hi in bands):
+                raise ValueError(
+                    f'flux bands {windows} of unit {name!r} do not all overlap the photon '
+                    f'energy range [{ph_lo}, {ph_hi}] keV'
+                )
+            flux_bands.append(bands)
+
+        return flux_bands
+
     @cached_property()
     def ebin(self):
 
@@ -436,9 +460,7 @@ class Data:
         tweights = [unit.tweights for unit in units]
         times = [unit.time for unit in units]
         has_interval = any(isinstance(time, tuple) for time in times)
-        uniform = all(n == negrid[0] for n in negrid) and all(
-            np.array_equal(tw, tweights[0]) for tw in tweights
-        )
+        uniform = all(n == negrid[0] for n in negrid) and all(np.array_equal(tw, tweights[0]) for tw in tweights)
 
         return egrid, tgrid, negrid, tweights, times, has_interval, uniform
 
@@ -575,9 +597,7 @@ class Data:
     @cached_property(lambda self: self.pvalues)
     def corr_src_efficiency_f64(self):
 
-        return [
-            np.asarray(unit.corr_src_efficiency, dtype=np.float64) for unit in self.data.values()
-        ]
+        return [np.asarray(unit.corr_src_efficiency, dtype=np.float64) for unit in self.data.values()]
 
     @cached_property(lambda self: self.pvalues)
     def corr_bkg_efficiency(self):
@@ -592,9 +612,7 @@ class Data:
     @cached_property(lambda self: self.pvalues)
     def corr_bkg_efficiency_f64(self):
 
-        return [
-            np.asarray(unit.corr_bkg_efficiency, dtype=np.float64) for unit in self.data.values()
-        ]
+        return [np.asarray(unit.corr_bkg_efficiency, dtype=np.float64) for unit in self.data.values()]
 
     @cached_property(lambda self: self.pvalues)
     def src_ctsrate(self):
@@ -757,114 +775,115 @@ class Data:
 
         return [unit.net_ctsrate_significance_limit(sig) for unit in self.data.values()]
 
+    def _deconv_spec(self, ctsspec, *, factors=None, spec_func=None, prop_name=None, rebin=False):
+        """Scale net count spectra by counts-to-spectrum factors for ``self``."""
+
+        if factors is None:
+            model = self.fit_with
+            if prop_name is not None and getattr(model, '_fit_to', None) is self:
+                factors = getattr(model, prop_name)
+            else:
+                factors = model._cts_to_spec(self, spec_func, rebin=rebin)
+
+        return [factor * cts for (factor, cts) in zip(factors, ctsspec, strict=True)]
+
     @property
     def deconv_phtspec(self):
-        """Deconvolved photon spectrum: net counts × model ``cts_to_pht``.
+        """Deconvolved photon spectrum: net counts times model conversion factor.
 
         Each deconvolved-spectrum property (``deconv_phtspec``,
         ``deconv_flxspec``, ``deconv_ergspec``, their ``_error`` and
-        ``_re_`` variants) multiplies per-unit net counts by the conversion
-        factor published by the bound model.
+        ``_re_`` variants) evaluates conversion factors directly against
+        this ``Data`` container so shared models cannot cross-talk across
+        containers.
         """
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.fit_with.cts_to_pht, self.net_ctsspec, strict=True)
-        ]
+        return self._deconv_spec(self.net_ctsspec, spec_func=self.fit_with.phtspec, prop_name='cts_to_pht')
 
     @property
     def deconv_re_phtspec(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.fit_with.re_cts_to_pht, self.net_re_ctsspec, strict=True)
-        ]
+        return self._deconv_spec(
+            self.net_re_ctsspec,
+            spec_func=self.fit_with.phtspec,
+            prop_name='re_cts_to_pht',
+            rebin=True,
+        )
 
     @property
     def deconv_phtspec_error(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.fit_with.cts_to_pht, self.net_ctsspec_error, strict=True)
-        ]
+        return self._deconv_spec(self.net_ctsspec_error, spec_func=self.fit_with.phtspec, prop_name='cts_to_pht')
 
     @property
     def deconv_re_phtspec_error(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(
-                self.fit_with.re_cts_to_pht, self.net_re_ctsspec_error, strict=True
-            )
-        ]
+        return self._deconv_spec(
+            self.net_re_ctsspec_error,
+            spec_func=self.fit_with.phtspec,
+            prop_name='re_cts_to_pht',
+            rebin=True,
+        )
 
     @property
     def deconv_flxspec(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.fit_with.cts_to_flx, self.net_ctsspec, strict=True)
-        ]
+        return self._deconv_spec(self.net_ctsspec, spec_func=self.fit_with.flxspec, prop_name='cts_to_flx')
 
     @property
     def deconv_re_flxspec(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.fit_with.re_cts_to_flx, self.net_re_ctsspec, strict=True)
-        ]
+        return self._deconv_spec(
+            self.net_re_ctsspec,
+            spec_func=self.fit_with.flxspec,
+            prop_name='re_cts_to_flx',
+            rebin=True,
+        )
 
     @property
     def deconv_flxspec_error(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.fit_with.cts_to_flx, self.net_ctsspec_error, strict=True)
-        ]
+        return self._deconv_spec(self.net_ctsspec_error, spec_func=self.fit_with.flxspec, prop_name='cts_to_flx')
 
     @property
     def deconv_re_flxspec_error(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(
-                self.fit_with.re_cts_to_flx, self.net_re_ctsspec_error, strict=True
-            )
-        ]
+        return self._deconv_spec(
+            self.net_re_ctsspec_error,
+            spec_func=self.fit_with.flxspec,
+            prop_name='re_cts_to_flx',
+            rebin=True,
+        )
 
     @property
     def deconv_ergspec(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.fit_with.cts_to_erg, self.net_ctsspec, strict=True)
-        ]
+        return self._deconv_spec(self.net_ctsspec, spec_func=self.fit_with.ergspec, prop_name='cts_to_erg')
 
     @property
     def deconv_re_ergspec(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.fit_with.re_cts_to_erg, self.net_re_ctsspec, strict=True)
-        ]
+        return self._deconv_spec(
+            self.net_re_ctsspec,
+            spec_func=self.fit_with.ergspec,
+            prop_name='re_cts_to_erg',
+            rebin=True,
+        )
 
     @property
     def deconv_ergspec_error(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.fit_with.cts_to_erg, self.net_ctsspec_error, strict=True)
-        ]
+        return self._deconv_spec(self.net_ctsspec_error, spec_func=self.fit_with.ergspec, prop_name='cts_to_erg')
 
     @property
     def deconv_re_ergspec_error(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(
-                self.fit_with.re_cts_to_erg, self.net_re_ctsspec_error, strict=True
-            )
-        ]
+        return self._deconv_spec(
+            self.net_re_ctsspec_error,
+            spec_func=self.fit_with.ergspec,
+            prop_name='re_cts_to_erg',
+            rebin=True,
+        )
 
     @property
     def expr(self):
@@ -920,12 +939,7 @@ class Data:
 
     def __str__(self):
 
-        return (
-            f'*** Data ***\n'
-            f'{self.info.text_table}\n'
-            f'*** Data Parameters ***\n'
-            f'{self.par_info.text_table}'
-        )
+        return f'*** Data ***\n{self.info.text_table}\n*** Data Parameters ***\n{self.par_info.text_table}'
 
     def __repr__(self):
 
@@ -995,6 +1009,25 @@ class DataUnit:
 
     _UNSET = object()
     _ALLOWED_STATS = ('gstat', 'chi2', 'pstat', 'ppstat', 'cstat', 'pgstat', 'pgstat_marg')
+    # load order matters: a zero bkg derives from src, an rmf * arf rsp from rmf and arf
+    _INPUT_CLASSES = MappingProxyType(
+        {
+            'src': Source,
+            'bkg': Background,
+            'rmf': Redistribution,
+            'arf': Auxiliary,
+            'rsp': Response,
+        }
+    )
+    _GROUPING_DEFAULTS = MappingProxyType(
+        {
+            'method': 'threshold',
+            'min_evt': None,
+            'min_nevt': None,
+            'min_sigma': None,
+            'max_bin': None,
+        }
+    )
 
     def __init__(
         self,
@@ -1027,7 +1060,10 @@ class DataUnit:
             grpg: Optional grouping rule dict. The default threshold method
                 accepts ``min_evt``/``min_nevt``/``min_sigma``/``max_bin``.
                 Set ``method='optimal'`` for optimal grouping within valid channels;
-                the same thresholds can then make the optimal bins coarser.
+                the same thresholds can then make the optimal bins coarser. When
+                using ``BalrogResponse`` with ``method='optimal'``, re-assign
+                ``unit.grpg = unit.grpg`` after changing frozen ``ra``/``dec`` to
+                rebuild the FWHM-dependent optimal bins.
             rebn: Optional rebinning rule dict for plotting, accepting the same
                 keys as ``grpg`` (``method`` and thresholds). Defaults to
                 following ``grpg`` when ``None``.
@@ -1036,7 +1072,11 @@ class DataUnit:
             weight: Non-negative finite likelihood weight for this unit.
             negrid: Number of energy sub-grid points per photon bin (default 5).
             ntgrid: Number of Gauss-Legendre time quadrature nodes when
-                ``time`` is an interval (default 5).
+                ``time`` is an interval (default 5). For a power-law decay with
+                ``r = (t2 - t0) / (t1 - t0)``, 5 nodes give a relative error
+                below 2e-6 for r <= 2, about 1e-4 at r = 3, 0.1-0.4% at r = 5 and
+                2-6% at r = 10; intervals spanning a sharp change (e.g. the end of
+                injection in ``eatssync``) need more nodes.
 
         Raises:
             ValueError: If input files/objects, channel counts, binning
@@ -1138,92 +1178,55 @@ class DataUnit:
 
         return input_cls.from_plain(file_obj, index), name, file_obj, index
 
-    def _update_src(self):
+    @staticmethod
+    def _zero_background(src_ins, factor=None):
+        """Return a zeroed ``Background`` with the layout of ``src_ins`` and ``factor``."""
 
-        self.src_ins, self.src_name, self.src_file, self.src_ii = self._load_input(
-            self._src, Source, 'src'
+        src_copy = copy.deepcopy(src_ins)
+        bkg_ins = Background(
+            src_copy.counts,
+            src_copy.errors,
+            src_copy.exposure,
+            src_copy.quality,
+            src_copy.grouping,
+            src_copy.backscale,
+            factor,
         )
+        bkg_ins.set_zero()
 
-    def _update_bkg(self):
+        return bkg_ins
 
-        if self._bkg is None:
-            src_copy = copy.deepcopy(self.src_ins)
-            self.bkg_ins = Background(
-                src_copy.counts,
-                src_copy.errors,
-                src_copy.exposure,
-                src_copy.quality,
-                src_copy.grouping,
-                src_copy.backscale,
-            )
-            self.bkg_ins.set_zero()
-            self.bkg_name = self.bkg_file = self.bkg_ii = None
-        else:
-            self.bkg_ins, self.bkg_name, self.bkg_file, self.bkg_ii = self._load_input(
-                self._bkg, Background, 'bkg'
-            )
-
-    def _update_rmf(self):
-
-        if self._rmf is None:
-            self.rmf_ins = self.rmf_name = self.rmf_file = self.rmf_ii = None
-        else:
-            self.rmf_ins, self.rmf_name, self.rmf_file, self.rmf_ii = self._load_input(
-                self._rmf, Redistribution, 'rmf'
-            )
-
-    def _update_arf(self):
-
-        if self._arf is None:
-            self.arf_ins = self.arf_name = self.arf_file = self.arf_ii = None
-        else:
-            self.arf_ins, self.arf_name, self.arf_file, self.arf_ii = self._load_input(
-                self._arf, Auxiliary, 'arf'
-            )
-
-    def _update_rsp(self):
-
-        if self._rsp is None:
-            self.rsp_name = self.rsp_file = self.rsp_ii = None
-            if self.rmf is not None and self.arf is not None:
-                self.rsp_ins = self.rmf_ins * self.arf_ins
-            else:
-                self.rsp_ins = None
-                warnings.warn(f'response is missing for spectrum {self.src_name}', stacklevel=2)
-        else:
-            self.rsp_ins, self.rsp_name, self.rsp_file, self.rsp_ii = self._load_input(
-                self._rsp, Response, 'rsp'
-            )
-
-    def _validate_inputs(self):
+    @staticmethod
+    def _validate_inputs(src_ins, bkg_ins, rsp_ins):
         """Verify channel-count alignment across source, background, and response."""
 
-        src_nchan = len(self.src_ins.counts)
-        bkg_nchan = len(self.bkg_ins.counts)
+        src_nchan = len(src_ins.counts)
+        bkg_nchan = len(bkg_ins.counts)
         if bkg_nchan != src_nchan:
-            raise ValueError(
-                f'src and bkg channel counts do not match ({src_nchan} vs {bkg_nchan})'
-            )
+            raise ValueError(f'src and bkg channel counts do not match ({src_nchan} vs {bkg_nchan})')
 
-        if self.rsp_ins is not None:
-            rsp_nchan = len(self.rsp_ins.chbin)
+        if rsp_ins is not None:
+            rsp_nchan = len(rsp_ins.chbin)
             if rsp_nchan != src_nchan:
-                raise ValueError(
-                    f'src and rsp channel counts do not match ({src_nchan} vs {rsp_nchan})'
-                )
+                raise ValueError(f'src and rsp channel counts do not match ({src_nchan} vs {rsp_nchan})')
 
     def _update_config(self):
 
         self.config = OrderedDict()
 
-    def _update_params(self):
+    def _update_params(self, reloaded):
+        """Take the ``Par`` objects of reloaded inputs, keep the existing ones otherwise."""
 
-        self.params = OrderedDict()
-        self.params['sf'] = self.src_ins.factor
-        self.params['bf'] = self.bkg_ins.factor
-        self.params['rf'] = self.rsp_ins.factor
-        self.params['ra'] = self.rsp_ins.ra
-        self.params['dec'] = self.rsp_ins.dec
+        prev_params = getattr(self, 'params', None)
+        fresh = prev_params is None
+        params = OrderedDict() if fresh else OrderedDict(prev_params)
+        if fresh or 'src' in reloaded:
+            params['sf'] = self.src_ins.factor
+        if fresh or 'bkg' in reloaded:
+            params['bf'] = self.bkg_ins.factor
+        if fresh or 'rsp' in reloaded:
+            params.update(rf=self.rsp_ins.factor, ra=self.rsp_ins.ra, dec=self.rsp_ins.dec)
+        self.params = params
 
     def _update_inputs(
         self,
@@ -1234,53 +1237,74 @@ class DataUnit:
         arf=_UNSET,
         rsp=_UNSET,
     ):
-        """Reload spectrum/response inputs, rebuild config/params and binning, and notify."""
+        """Load the assigned inputs, validate them, then commit, rebin and notify.
 
-        new_rmf = self._rmf if rmf is self._UNSET else rmf
-        new_arf = self._arf if arf is self._UNSET else arf
-        new_rsp = self._rsp if rsp is self._UNSET else rsp
-        if (
-            new_rsp is None
-            and (new_rmf is None or new_arf is None)
-            and self._has_bound_containers()
-        ):
-            raise ValueError(
-                'cannot make a DataUnit incomplete while it is bound to a Data container'
-            )
+        Only the assigned slots are reloaded, plus the slots derived from them: a
+        zero background follows ``src`` and an ``rmf * arf`` response follows
+        ``rmf``/``arf``. Untouched slots keep their instances and their entries in
+        ``params``. A failure at any stage, binning included, leaves the unit
+        unchanged.
+        """
 
-        if src is not self._UNSET:
-            self._src = src
-        if bkg is not self._UNSET:
-            self._bkg = bkg
-        if rmf is not self._UNSET:
-            self._rmf = rmf
-        if arf is not self._UNSET:
-            self._arf = arf
-        if rsp is not self._UNSET:
-            self._rsp = rsp
+        assigned = {
+            key: value
+            for key, value in zip(self._INPUT_CLASSES, (src, bkg, rmf, arf, rsp), strict=True)
+            if value is not self._UNSET
+        }
+        raw = {key: assigned.get(key, getattr(self, f'_{key}')) for key in self._INPUT_CLASSES}
+        # a zero bkg rebuilt for a new src keeps the bf Par unless bkg itself is assigned
+        kept_bf = None if 'bkg' in assigned else (getattr(self, 'params', None) or {}).get('bf')
+        if raw['bkg'] is None and 'src' in assigned:
+            assigned['bkg'] = None
+        if raw['rsp'] is None and ('rmf' in assigned or 'arf' in assigned):
+            assigned['rsp'] = None
 
-        self._UPDATE = object()
-        clear_cached_property(self)
+        if raw['rsp'] is None and (raw['rmf'] is None or raw['arf'] is None) and self._has_bound_containers():
+            raise ValueError('cannot make a DataUnit incomplete while it is bound to a Data container')
 
-        self._update_src()
-        self._update_bkg()
-        self._update_rmf()
-        self._update_arf()
-        self._update_rsp()
-        self._validate_inputs()
+        # ---- load the assigned slots into locals and validate ----
+        loaded = {}
+        ins = {key: getattr(self, f'{key}_ins', None) for key in self._INPUT_CLASSES}
+        for key, input_cls in self._INPUT_CLASSES.items():
+            if key not in assigned:
+                continue
+            if raw[key] is not None or key == 'src':
+                loaded[key] = self._load_input(raw[key], input_cls, key)
+            elif key == 'bkg':
+                loaded[key] = (self._zero_background(ins['src'], kept_bf), None, None, None)
+            elif key == 'rsp' and ins['rmf'] is not None and ins['arf'] is not None:
+                loaded[key] = (ins['rmf'] * ins['arf'], None, None, None)
+            else:
+                loaded[key] = (None, None, None, None)
+            ins[key] = loaded[key][0]
+        self._validate_inputs(ins['src'], ins['bkg'], ins['rsp'])
 
-        if self.completeness:
-            self._update_config()
-            self._update_params()
-            self._update_binning()
-        else:
+        # ---- commit; a binning failure restores the previous state ----
+        saved_state = self.__dict__.copy()
+        for key, (instance, name, file_obj, index) in loaded.items():
+            setattr(self, f'_{key}', raw[key])
+            setattr(self, f'{key}_ins', instance)
+            setattr(self, f'{key}_name', name)
+            setattr(self, f'{key}_file', file_obj)
+            setattr(self, f'{key}_ii', index)
+
+        if not self.completeness:
+            clear_cached_property(self)
             self.qualifying = self.noticing = None
             self.grouping = self.grouping_slice = None
             self.rebining = self.rebining_slice = None
             self.config = self.params = None
+            warnings.warn(f'response is missing for spectrum {self.src_name}', stacklevel=2)
+            return
 
-            warnings.warn('data unit is uncomplete with missing src or rsp!', stacklevel=2)
-            self._notify_containers()
+        self._update_config()
+        self._update_params(loaded)
+        try:
+            self._update_binning()
+        except Exception:
+            self.__dict__.clear()
+            self.__dict__.update(saved_state)
+            raise
 
     @property
     def stat(self):
@@ -1334,34 +1358,66 @@ class DataUnit:
         return value
 
     @staticmethod
-    def _parse_notc(value):
+    def _validate_notc_pair(pair):
+        if (
+            not isinstance(pair, (list, tuple, np.ndarray))
+            or (isinstance(pair, np.ndarray) and pair.ndim != 1)
+            or len(pair) != 2
+        ):
+            raise ValueError('<notc> entries must be [low, high] pairs')
+
+        lo, hi = pair[0], pair[1]
+        if (
+            isinstance(lo, (bool, np.bool_))
+            or isinstance(hi, (bool, np.bool_))
+            or not isinstance(lo, Real)
+            or not isinstance(hi, Real)
+            or not (np.isfinite(lo) and np.isfinite(hi))
+            or not (lo < hi)
+        ):
+            raise ValueError(f'<notc> bounds must be finite numbers with low < high, got {pair!r}')
+
+        lo_val = float(lo) if isinstance(lo, (float, np.floating)) else int(lo)
+        hi_val = float(hi) if isinstance(hi, (float, np.floating)) else int(hi)
+
+        return [lo_val, hi_val]
+
+    @classmethod
+    def _parse_notc(cls, value):
 
         if value is None:
             return None
 
-        if not isinstance(value, (list, np.ndarray)):
+        if not isinstance(value, (list, tuple, np.ndarray)) or (isinstance(value, np.ndarray) and value.ndim == 0):
             raise ValueError('<notc> parameter should be list or array')
 
         notc = list(value)
         if len(notc) == 0:
             raise ValueError('<notc> parameter should not be empty')
-        return [notc] if type(notc[0]) is not list else DataUnit._union(notc)
 
-    @staticmethod
-    def _parse_grpg(value):
+        if isinstance(notc[0], (list, tuple, np.ndarray)):
+            pairs = [cls._validate_notc_pair(item) for item in notc]
+            return cls._union(pairs)
 
-        if value is not None and not isinstance(value, dict):
-            raise ValueError('<grpg> parameter should be dict')
+        return [cls._validate_notc_pair(notc)]
 
-        return None if value is None else dict(value)
+    @classmethod
+    def _parse_grouping_rule(cls, value, label):
+        """Copy a ``grpg``/``rebn`` rule dict, rejecting unknown keys."""
 
-    @staticmethod
-    def _parse_rebn(value):
+        if value is None:
+            return None
 
-        if value is not None and not isinstance(value, dict):
-            raise ValueError('<rebn> parameter should be dict')
+        if not isinstance(value, dict):
+            raise ValueError(f'<{label}> parameter should be dict')
 
-        return None if value is None else dict(value)
+        unknown_keys = [key for key in value if key not in cls._GROUPING_DEFAULTS]
+        if unknown_keys:
+            raise ValueError(
+                f'unknown <{label}> keys {unknown_keys}; expected keys from {list(cls._GROUPING_DEFAULTS)}'
+            )
+
+        return dict(value)
 
     def _resolve_qual(self):
         """Compute per-channel quality flags from the loaded source spectrum."""
@@ -1386,11 +1442,7 @@ class DataUnit:
                 "check the <notc> energy range against this unit's response/PHA quality flags"
             )
 
-        grouping = (
-            self.src_ins.grouping
-            if grpg is None
-            else self._build_grouping(grpg, stat, qualifying, noticing)
-        )
+        grouping = self.src_ins.grouping if grpg is None else self._build_grouping(grpg, stat, qualifying, noticing)
         grouping_slice = self._get_grouping_slice(qualifying, noticing, grouping)
 
         return grouping, grouping_slice
@@ -1398,9 +1450,7 @@ class DataUnit:
     def _resolve_rebn(self, rebn, stat, qualifying, noticing, grouping):
         """Build candidate plot rebinning flags and slices."""
 
-        rebining = (
-            grouping if rebn is None else self._build_grouping(rebn, stat, qualifying, noticing)
-        )
+        rebining = grouping if rebn is None else self._build_grouping(rebn, stat, qualifying, noticing)
         rebining_slice = self._get_rebining_slice(qualifying, noticing, rebining)
 
         return rebining, rebining_slice
@@ -1408,14 +1458,9 @@ class DataUnit:
     def _build_grouping(self, gr_params, stat, qualifying, noticing):
         """Run ``build_grouping`` for a ``grpg`` or ``rebn`` parameter dict."""
 
-        params = {
-            'method': 'threshold',
-            'min_evt': None,
-            'min_nevt': None,
-            'min_sigma': None,
-            'max_bin': None,
-        }
-        params.update(gr_params)
+        params = {**self._GROUPING_DEFAULTS, **gr_params}
+        if isinstance(getattr(self, 'params', None), dict):
+            self._sync_rsp_sky_pars()
 
         if (
             params['method'] == 'optimal'
@@ -1491,30 +1536,20 @@ class DataUnit:
 
         new_stat = self._parse_stat(self._stat if stat is self._UNSET else stat)
         new_notc = self._parse_notc(self._notc if notc is self._UNSET else notc)
-        new_grpg = self._parse_grpg(self._grpg if grpg is self._UNSET else grpg)
-        new_rebn = self._parse_rebn(self._rebn if rebn is self._UNSET else rebn)
+        new_grpg = self._parse_grouping_rule(self._grpg if grpg is self._UNSET else grpg, 'grpg')
+        new_rebn = self._parse_grouping_rule(self._rebn if rebn is self._UNSET else rebn, 'rebn')
 
         if not self.completeness:
             self._stat, self._notc = new_stat, new_notc
             self._grpg, self._rebn = new_grpg, new_rebn
             return
 
-        rebuild_all = (
-            stat is self._UNSET
-            and notc is self._UNSET
-            and grpg is self._UNSET
-            and rebn is self._UNSET
-        )
-        rebin_only = (
-            not rebuild_all and stat is self._UNSET and notc is self._UNSET and grpg is self._UNSET
-        )
+        rebuild_all = stat is self._UNSET and notc is self._UNSET and grpg is self._UNSET and rebn is self._UNSET
+        rebin_only = not rebuild_all and stat is self._UNSET and notc is self._UNSET and grpg is self._UNSET
 
         need_notc = rebuild_all or notc is not self._UNSET
         need_grpg = (
-            rebuild_all
-            or need_notc
-            or grpg is not self._UNSET
-            or (stat is not self._UNSET and new_grpg is not None)
+            rebuild_all or need_notc or grpg is not self._UNSET or (stat is not self._UNSET and new_grpg is not None)
         )
         need_rebn = (
             rebuild_all
@@ -1548,9 +1583,7 @@ class DataUnit:
             or not np.array_equal(grouping_slice, self.grouping_slice)
         )
         rebin_changed = (
-            fit_changed
-            or self.rebining_slice is None
-            or not np.array_equal(rebining_slice, self.rebining_slice)
+            fit_changed or self.rebining_slice is None or not np.array_equal(rebining_slice, self.rebining_slice)
         )
 
         self._stat, self._notc = new_stat, new_notc
@@ -1566,7 +1599,6 @@ class DataUnit:
         elif rebin_changed:
             self._clear_rebin_cache()
 
-        self._UPDATE = object()
         self._notify_containers()
 
     @property
@@ -1612,11 +1644,7 @@ class DataUnit:
     @staticmethod
     def _parse_negrid(value):
 
-        if (
-            isinstance(value, (bool, np.bool_))
-            or not isinstance(value, (int, np.integer))
-            or int(value) < 2
-        ):
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or int(value) < 2:
             raise ValueError('<negrid> parameter should be an integer >= 2')
 
         return int(value)
@@ -1624,11 +1652,7 @@ class DataUnit:
     @staticmethod
     def _parse_ntgrid(value):
 
-        if (
-            isinstance(value, (bool, np.bool_))
-            or not isinstance(value, (int, np.integer))
-            or int(value) < 1
-        ):
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or int(value) < 1:
             raise ValueError('<ntgrid> parameter should be a positive integer')
 
         return int(value)
@@ -1667,7 +1691,6 @@ class DataUnit:
         elif negrid is not self._UNSET:
             clear_cached_property(self, 'egrid', 'tgrid')
 
-        self._UPDATE = object()
         self._notify_containers()
 
     def _update(self):
@@ -1675,21 +1698,31 @@ class DataUnit:
 
         self._stat = self._parse_stat(self._stat)
         self._notc = self._parse_notc(self._notc)
-        self._grpg = self._parse_grpg(self._grpg)
-        self._rebn = self._parse_rebn(self._rebn)
+        self._grpg = self._parse_grouping_rule(self._grpg, 'grpg')
+        self._rebn = self._parse_grouping_rule(self._rebn, 'rebn')
         self._time = parse_time(self._time)
         self._negrid = self._parse_negrid(self._negrid)
         self._ntgrid = self._parse_ntgrid(self._ntgrid)
         self._weight = self._parse_weight(self._weight)
-        self._update_inputs()
+        self._update_inputs(src=self._src, bkg=self._bkg, rmf=self._rmf, arf=self._arf, rsp=self._rsp)
+
+    def __setstate__(self, state):
+
+        state = dict(state)
+        state.setdefault('_negrid', 5)
+        state.setdefault('_ntgrid', 5)
+        for prefix in ('src', 'bkg', 'rmf', 'arf', 'rsp'):
+            state.setdefault(f'{prefix}_file', None)
+            state.setdefault(f'{prefix}_ii', None)
+        self.__dict__.update(state)
+        if not hasattr(self, '_containers'):
+            self._containers = WeakRefSet()
 
     def _has_bound_containers(self):
 
         if not hasattr(self, '_containers'):
             return False
-        return any(
-            any(unit is self for unit in container._data.values()) for container in self._containers
-        )
+        return any(any(unit is self for unit in container._data.values()) for container in self._containers)
 
     def _register_container(self, container):
 
@@ -1709,7 +1742,7 @@ class DataUnit:
         for container in self._containers:
             container._on_unit_update(self)
 
-    @cached_property()
+    @cached_property(lambda self: tuple(id(cg) for cg in self.config.values()))
     def cfg(self):
         """:class:`SuperDict` indexed view of this unit's config parameters."""
 
@@ -1720,7 +1753,7 @@ class DataUnit:
 
         return cfg
 
-    @cached_property()
+    @cached_property(lambda self: tuple(id(pr) for pr in self.params.values()))
     def par(self):
         """:class:`SuperDict` indexed view of this unit's fit parameters."""
 
@@ -1735,7 +1768,7 @@ class DataUnit:
     def pvalues(self):
         """Tuple of current parameter values, preserving ``par`` order."""
 
-        return tuple([pr.value for pr in self.par.values()])
+        return tuple([pr.value for pr in self.params.values()])
 
     @property
     def info(self):
@@ -1755,9 +1788,7 @@ class DataUnit:
         info_dict['negrid'] = self.negrid
         info_dict['ntgrid'] = self.ntgrid
 
-        info_dict = OrderedDict(
-            [('Property', list(info_dict.keys())), (self.name, list(info_dict.values()))]
-        )
+        info_dict = OrderedDict([('Property', list(info_dict.keys())), (self.name, list(info_dict.values()))])
 
         return Info.from_dict(info_dict)
 
@@ -1809,9 +1840,7 @@ class DataUnit:
                     row_index = 0
 
                 if row_index is None:
-                    raise ValueError(
-                        'ii is required when writing grouping to a multi-row SPECTRUM table'
-                    )
+                    raise ValueError('ii is required when writing grouping to a multi-row SPECTRUM table')
 
                 if 'GROUPING' in spec_data.names:
                     src_grpg_array = np.asarray(spec_data['GROUPING'], dtype=int)
@@ -1995,9 +2024,18 @@ class DataUnit:
 
         return np.diff(self.rsp_re_chbin, axis=1).reshape(1, -1)[0]
 
+    def _sync_rsp_sky_pars(self):
+        """Keep ``rsp_ins.ra`` and ``rsp_ins.dec`` aligned with ``self.params``."""
+
+        if self.rsp_ins.ra is not self.params['ra']:
+            self.rsp_ins.ra = self.params['ra']
+        if self.rsp_ins.dec is not self.params['dec']:
+            self.rsp_ins.dec = self.params['dec']
+
     @cached_property(lambda self: self.pvalues[-2:])
     def rsp_drm(self):
 
+        self._sync_rsp_sky_pars()
         rsp_drm_cumsum = np.hstack(
             [
                 np.zeros((self.rsp_ins.drm.shape[0], 1), dtype=float),
@@ -2011,6 +2049,7 @@ class DataUnit:
     @cached_property(lambda self: self.pvalues[-2:])
     def rsp_re_drm(self):
 
+        self._sync_rsp_sky_pars()
         rsp_drm_cumsum = np.hstack(
             [
                 np.zeros((self.rsp_ins.drm.shape[0], 1), dtype=float),
@@ -2024,28 +2063,25 @@ class DataUnit:
     @cached_property(lambda self: self.pvalues[-3:])
     def corr_rsp_drm(self):
 
-        return self.rsp_drm * self.rsp_ins.factor.value
+        return self.rsp_drm * self.params['rf'].value
 
     @cached_property(lambda self: self.pvalues[-3:])
     def corr_rsp_re_drm(self):
 
-        return self.rsp_re_drm * self.rsp_ins.factor.value
+        return self.rsp_re_drm * self.params['rf'].value
 
     @cached_property(lambda self: self.pvalues[0])
     def corr_src_efficiency(self):
 
-        return self.src_efficiency * self.src_ins.factor.value
+        return self.src_efficiency * self.params['sf'].value
 
     @cached_property(lambda self: self.pvalues[1])
     def corr_bkg_efficiency(self):
 
-        return self.bkg_efficiency * self.bkg_ins.factor.value
+        return self.bkg_efficiency * self.params['bf'].value
 
     @cached_property(
-        lambda self: tuple(
-            factor.value if factor.frozen else None
-            for factor in (self.src_ins.factor, self.bkg_ins.factor)
-        )
+        lambda self: tuple(factor.value if factor.frozen else None for factor in (self.params['sf'], self.params['bf']))
     )
     def pgstat_marg_saturation(self):
         """Saturated offset for ``stat='pgstat_marg'``; ``None`` for other statistics.
@@ -2208,12 +2244,7 @@ class DataUnit:
         N = np.sum(self.src_counts)
         B = np.sum(self.bkg_counts) * self.alpha
 
-        return (
-            special.gammaincinv(
-                N + 1, cl * special.gammaincc(N + 1, B) + special.gammainc(N + 1, B)
-            )
-            - B
-        )
+        return special.gammaincinv(N + 1, cl * special.gammaincc(N + 1, B) + special.gammainc(N + 1, B)) - B
 
     def net_ctsrate_upperlimit(self, cl=0.9):
         """Return the net-count-rate upper limit at confidence ``cl``."""
@@ -2270,12 +2301,7 @@ class DataUnit:
                 supported Poisson-source statistic.
         """
 
-        if (
-            isinstance(sig, (bool, np.bool_))
-            or not isinstance(sig, Real)
-            or not np.isfinite(sig)
-            or sig <= 0
-        ):
+        if isinstance(sig, (bool, np.bool_)) or not isinstance(sig, Real) or not np.isfinite(sig) or sig <= 0:
             raise ValueError('sig must be positive and finite')
 
         try:
@@ -2390,12 +2416,7 @@ class DataUnit:
             A list of booleans aligned with ``chbin`` rows.
         """
 
-        if notc is None:
-            notc = [[np.min(chbin), np.max(chbin)]]
-        elif type(notc[0]) is not list:
-            notc = [notc]
-        else:
-            notc = notc
+        notc = [[np.min(chbin), np.max(chbin)]] if notc is None else DataUnit._parse_notc(notc)
 
         flag = [False] * len(chbin)
         for _, (low, upp) in enumerate(notc):

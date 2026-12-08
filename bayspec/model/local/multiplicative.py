@@ -80,9 +80,9 @@ class wabs(Multiplicative):
 
         self.xsect_prefix = docs_path + '/xsect'
         self.xsect_dir = self.xsect_prefix + '/xsect_wabs_angr.npz'
-        self.xsect_data = np.load(self.xsect_dir)
-        self.xsect_energy = self.xsect_data['energy']
-        self.xsect_sigma = self.xsect_data['sigma']
+        with np.load(self.xsect_dir) as xsect_data:
+            self.xsect_energy = np.array(xsect_data['energy'], dtype=np.float64)
+            self.xsect_sigma = np.array(xsect_data['sigma'], dtype=np.float64)
 
     def func(self, E, T=None, O=None):  # noqa: E741
         r"""Return :math:`\exp(-N_H \, \sigma(E))` using the tabulated cross section."""
@@ -130,9 +130,9 @@ class phabs(Multiplicative):
 
         self.xsect_prefix = docs_path + '/xsect'
         self.xsect_dir = self.xsect_prefix + '/xsect_phabs_aspl.npz'
-        self.xsect_data = np.load(self.xsect_dir)
-        self.xsect_energy = self.xsect_data['energy']
-        self.xsect_sigma = self.xsect_data['sigma']
+        with np.load(self.xsect_dir) as xsect_data:
+            self.xsect_energy = np.array(xsect_data['energy'], dtype=np.float64)
+            self.xsect_sigma = np.array(xsect_data['sigma'], dtype=np.float64)
 
     def func(self, E, T=None, O=None):  # noqa: E741
         r"""Return :math:`\exp(-N_H \, \sigma(E))` using the tabulated cross section."""
@@ -180,9 +180,9 @@ class tbabs(Multiplicative):
 
         self.xsect_prefix = docs_path + '/xsect'
         self.xsect_dir = self.xsect_prefix + '/xsect_tbabs_wilm.npz'
-        self.xsect_data = np.load(self.xsect_dir)
-        self.xsect_energy = self.xsect_data['energy']
-        self.xsect_sigma = self.xsect_data['sigma']
+        with np.load(self.xsect_dir) as xsect_data:
+            self.xsect_energy = np.array(xsect_data['energy'], dtype=np.float64)
+            self.xsect_sigma = np.array(xsect_data['sigma'], dtype=np.float64)
 
     def func(self, E, T=None, O=None):  # noqa: E741
         r"""Return :math:`\exp(-N_H \, \sigma(E))` using the tabulated cross section."""
@@ -474,7 +474,7 @@ class tinvabs(Multiplicative):
         NH0 = self.params[r'$N_{H,0}$'].value
         tau = self.params[r'$\tau$'].value
 
-        self.tbabs.parameters['redshift'].value = redshift
+        self.tbabs.config['redshift'].val = redshift
 
         E = np.asarray(E)
         E_scalar = E.ndim == 0
@@ -494,18 +494,17 @@ class tinvabs(Multiplicative):
         else:
             raise ValueError('E and T must both be scalars or both be arrays')
 
+        if NH0 < 0 or tau <= 0:
+            fracspec = np.full_like(E, np.nan, dtype=float)
+            return fracspec[0] if scalar else fracspec
+
         fracspec = np.zeros_like(E, dtype=float)
 
-        for Ti in set(T):
-            idx = np.where(Ti == T)[0]
+        for Ti in np.unique(T):
+            idx = Ti == T
             NH = NH0 * np.exp(-Ti / tau)
 
-            if NH < 1e-4:
-                return np.nan if scalar else np.ones_like(E) * np.nan
-
-            self.tbabs.params[r'$N_H$'].value = NH
-
-            res = self.tbabs(np.array(E, dtype=float))
-            fracspec[idx] = res
+            self.tbabs.params[r'$N_H$'].val = NH
+            fracspec[idx] = self.tbabs.func(np.asarray(E[idx], dtype=float))
 
         return fracspec[0] if scalar else fracspec

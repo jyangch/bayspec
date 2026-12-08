@@ -457,9 +457,88 @@ def _is_real_scalar(val):
 
     return (
         isinstance(val, (int, float, np.integer, np.floating))
-        and not isinstance(val, bool)
+        and not isinstance(val, (bool, np.bool_))
         and np.isfinite(val)
     )
+
+
+def validate_scalar(
+    name,
+    value,
+    dtype=float,
+    *,
+    allow_none=False,
+    gt=None,
+    ge=None,
+    lt=None,
+    le=None,
+):
+    """Validate a scalar parameter or config value against type and bounds.
+
+    Args:
+        name: Parameter or config key name used in error messages.
+        value: Candidate value to validate.
+        dtype: Expected scalar type (``bool``, ``int``, or ``float``).
+        allow_none: Whether ``None`` is accepted and returned as-is.
+        gt: Optional strict lower bound (``value > gt``).
+        ge: Optional inclusive lower bound (``value >= ge``).
+        lt: Optional strict upper bound (``value < lt``).
+        le: Optional inclusive upper bound (``value <= le``).
+
+    Returns:
+        Normalized Python ``bool``, ``int``, ``float``, or ``None``.
+
+    Raises:
+        ValueError: If ``dtype`` or a bound is invalid, or ``value`` fails
+            type, finiteness, or bound checks.
+    """
+
+    if dtype not in (bool, int, float):
+        raise ValueError(f'unsupported scalar dtype {dtype!r}; expected bool, int, or float')
+    if not isinstance(allow_none, (bool, np.bool_)):
+        raise ValueError(f"flag 'allow_none' must be bool, got {allow_none!r}")
+    if dtype is bool and (gt is not None or ge is not None or lt is not None or le is not None):
+        raise ValueError('numeric bounds are not supported when dtype is bool')
+
+    if allow_none and value is None:
+        return None
+
+    if dtype is bool:
+        if not isinstance(value, (bool, np.bool_)):
+            raise ValueError(f"'{name}' must be bool, got {value!r}")
+        return bool(value)
+
+    if dtype is int:
+        if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+            raise ValueError(f"'{name}' must be an integer, got {value!r}")
+        out = int(value)
+    else:
+        if not _is_real_scalar(value):
+            raise ValueError(f"'{name}' must be a finite real number, got {value!r}")
+        out = float(value)
+
+    if gt is not None:
+        if not _is_real_scalar(gt):
+            raise ValueError(f"bound 'gt' must be a finite real number, got {gt!r}")
+        if not (out > gt):
+            raise ValueError(f"'{name}' must be > {gt}, got {value!r}")
+    if ge is not None:
+        if not _is_real_scalar(ge):
+            raise ValueError(f"bound 'ge' must be a finite real number, got {ge!r}")
+        if not (out >= ge):
+            raise ValueError(f"'{name}' must be >= {ge}, got {value!r}")
+    if lt is not None:
+        if not _is_real_scalar(lt):
+            raise ValueError(f"bound 'lt' must be a finite real number, got {lt!r}")
+        if not (out < lt):
+            raise ValueError(f"'{name}' must be < {lt}, got {value!r}")
+    if le is not None:
+        if not _is_real_scalar(le):
+            raise ValueError(f"bound 'le' must be a finite real number, got {le!r}")
+        if not (out <= le):
+            raise ValueError(f"'{name}' must be <= {le}, got {value!r}")
+
+    return out
 
 
 def parse_time(time):
@@ -515,8 +594,7 @@ def time_quad(time, ntgrid=5):
         ValueError: If ``time`` is invalid or ``ntgrid`` is not a positive int.
     """
 
-    if not isinstance(ntgrid, (int, np.integer)) or isinstance(ntgrid, bool) or int(ntgrid) < 1:
-        raise ValueError('<ntgrid> parameter should be a positive integer')
+    ntgrid = validate_scalar('ntgrid', ntgrid, int, ge=1)
 
     parsed = parse_time(time)
     if parsed is None:
@@ -524,7 +602,7 @@ def time_quad(time, ntgrid=5):
 
     if isinstance(parsed, tuple):
         t1, t2 = parsed
-        xi, wi = _leggauss_cached(int(ntgrid))
+        xi, wi = _leggauss_cached(ntgrid)
         tnodes = 0.5 * ((1.0 - xi) * t1 + (1.0 + xi) * t2)
         tweights = 0.5 * wi
         return tnodes, tweights

@@ -4,24 +4,33 @@ Provides a cross-platform worker pool (``forkserver`` on Linux to stay safe
 with Numba/OpenBLAS/CUDA while minimising startup latency; ``spawn`` on
 macOS/Windows), one-time ``Infer`` serialisation via ``dill`` (with
 ``recurse=True`` to capture runtime globals by value, plus stdlib ``pickle``
-fallback), runtime BLAS/OpenMP/Numba single-thread pinning, startup
+fallback), runtime BLAS/OpenMP single-thread pinning, startup
 parent-vs-worker likelihood equivalence verification, targeted Apple
 Accelerate BLAS warning suppression, and low-variance systematic equal-weight
 posterior resampling.
 """
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 import multiprocessing as mp
 import os
 import pickle
 import sys
+import tempfile
+import threading
+import time
 import warnings
 
 import numpy as np
 
+from ...util.tools import validate_scalar
+
 _WORKER_INFER = None
 _WORKER_NONFINITE = -np.inf
 _WORKER_INIT_ERROR = None
+_THREAD_STATE = threading.local()
+_ENV_LOCK = threading.Lock()
+_ENV_PIN_COUNT = 0
+_ENV_SAVED = None
 
 _THREAD_ENV_VARS = (
     'OMP_NUM_THREADS',
@@ -36,12 +45,13 @@ _THREAD_ENV_VARS = (
 def validate_n_workers(n_workers):
     """Validate and return ``n_workers`` as a positive integer."""
 
-    if isinstance(n_workers, bool) or not isinstance(n_workers, (int, np.integer)):
-        raise ValueError(f'n_workers must be a positive integer, got {n_workers!r}')
-    n_workers = int(n_workers)
-    if n_workers < 1:
-        raise ValueError(f'n_workers must be >= 1, got {n_workers}')
-    return n_workers
+    return validate_scalar('n_workers', n_workers, int, ge=1)
+
+
+def validate_seed(random_seed, upper=2**32 - 1):
+    """Validate and return ``random_seed`` as ``None`` or an integer in ``[0, upper]``."""
+
+    return validate_scalar('random_seed', random_seed, int, allow_none=True, ge=0, le=upper)
 
 
 def safe_loglike_value(loglike, nonfinite=-np.inf):
@@ -60,6 +70,30 @@ def safe_logprob_value(logprob):
     if not np.isfinite(val):
         return -np.inf
     return val
+
+
+def eval_prior_batch(infer, u):
+    """Apply ``infer.prior_transform`` to 1D ``(D,)`` or 2D ``(N, D)`` input."""
+
+    arr = np.asarray(u, dtype=float)
+    if arr.ndim == 1:
+        return np.array(infer.prior_transform(arr.copy()), dtype=float, copy=True)
+    # Copy each input and output row so in-place or buffer-reusing transforms stay isolated.
+    return np.vstack(
+        [np.array(infer.prior_transform(row.copy()), dtype=float, copy=True) for row in arr]
+    )
+
+
+def eval_loglike_serial_batch(infer, thetas, nonfinite=-np.inf):
+    """Evaluate 1D ``(D,)`` or 2D ``(N, D)`` log-likelihoods in process."""
+
+    arr = np.asarray(thetas, dtype=float)
+    if arr.ndim == 1:
+        return safe_loglike_value(infer.calc_loglike(arr), nonfinite)
+    out = np.empty(len(arr), dtype=float)
+    for i, row in enumerate(arr):
+        out[i] = safe_loglike_value(infer.calc_loglike(row), nonfinite)
+    return out
 
 
 @contextmanager
@@ -115,28 +149,96 @@ def _deserialize_infer(blob, use_dill):
 
 
 def _pin_worker_threads():
-    """Enforce single-threaded BLAS/OpenMP/Numba execution inside workers."""
+    """Enforce single-threaded BLAS/OpenMP execution inside workers."""
 
+    numba_loaded = 'numba' in sys.modules
     for var in _THREAD_ENV_VARS:
+        # Never rewrite NUMBA_NUM_THREADS once numba is already imported (e.g. under
+        # forkserver), otherwise first-time @njit compilation raises on pool capacity mismatch.
+        if var == 'NUMBA_NUM_THREADS' and numba_loaded:
+            continue
         os.environ[var] = '1'
 
-    try:
+    with suppress(Exception):
         import threadpoolctl
 
         threadpoolctl.threadpool_limits(limits=1)
+
+
+def capture_xspec_state():
+    """Snapshot loaded XSPEC abundance, cross-section, and cosmology settings."""
+
+    xsp_mod = sys.modules.get('bayspec.model.xspec')
+    if xsp_mod is None:
+        return None
+    try:
+        return (xsp_mod.abund(), xsp_mod.xsect(), dict(xsp_mod.cosmo()))
     except Exception:
-        pass
+        return None
 
-    if 'numba' in sys.modules:
+
+def apply_xspec_state(xspec_state):
+    """Restore XSPEC global settings when ``xspec_state`` is provided."""
+
+    if xspec_state is None:
+        return
+    from ...model import xspec as xsp_mod
+
+    with xsp_mod._XSPEC_LOCK:
+        ab, xs, co = xspec_state
+        if xsp_mod.abund() != ab:
+            xsp_mod.abund(ab)
+        if xsp_mod.xsect() != xs:
+            xsp_mod.xsect(xs)
+        if xsp_mod.cosmo() != co:
+            xsp_mod.cosmo(co)
+
+
+@contextmanager
+def xspec_state_context(xspec_state):
+    """Temporarily apply ``xspec_state`` while holding the process XSPEC lock."""
+
+    if xspec_state is None:
+        yield
+        return
+
+    from ...model import xspec as xsp_mod
+
+    with xsp_mod._XSPEC_LOCK:
+        prev = capture_xspec_state()
+        apply_xspec_state(xspec_state)
         try:
-            import numba
-
-            numba.set_num_threads(1)
-        except Exception:
-            pass
+            yield
+        finally:
+            apply_xspec_state(prev)
 
 
-def _init_worker(blob, use_dill, nonfinite_loglike):
+@contextmanager
+def _pinned_spawn_env():
+    """Pin single-thread env vars across concurrent pool spawns and restore cleanly."""
+
+    global _ENV_PIN_COUNT, _ENV_SAVED
+    with _ENV_LOCK:
+        if _ENV_PIN_COUNT == 0:
+            _ENV_SAVED = {var: os.environ.get(var) for var in _THREAD_ENV_VARS}
+            for var in _THREAD_ENV_VARS:
+                os.environ[var] = '1'
+        _ENV_PIN_COUNT += 1
+    try:
+        yield
+    finally:
+        with _ENV_LOCK:
+            _ENV_PIN_COUNT -= 1
+            if _ENV_PIN_COUNT == 0 and _ENV_SAVED is not None:
+                for var, prev in _ENV_SAVED.items():
+                    if prev is None:
+                        os.environ.pop(var, None)
+                    else:
+                        os.environ[var] = prev
+                _ENV_SAVED = None
+
+
+def _init_worker(blob_path, use_dill, nonfinite_loglike, xspec_state=None):
     """Initialise per-worker state once without letting Pool respawn forever on error."""
 
     global _WORKER_INFER, _WORKER_NONFINITE, _WORKER_INIT_ERROR
@@ -154,41 +256,51 @@ def _init_worker(blob, use_dill, nonfinite_loglike):
         )
 
     try:
-        _WORKER_INFER = _deserialize_infer(blob, use_dill)
-        # Re-apply thread limits in case deserialisation imported numba/OpenMP libs.
+        with open(blob_path, 'rb') as f:
+            _WORKER_INFER = _deserialize_infer(f.read(), use_dill)
+        apply_xspec_state(xspec_state)
+        # Re-apply thread limits in case deserialisation loaded BLAS/OpenMP libs.
         _pin_worker_threads()
     except Exception as e:
         _WORKER_INIT_ERROR = (type(e).__name__, str(e))
 
 
-def _ensure_worker_ready():
-    """Raise cleanly inside a worker task if worker initialisation failed."""
+def _active_worker_state():
+    """Return active worker state, preferring thread-local bindings."""
 
-    if _WORKER_INIT_ERROR is not None:
-        exc_name, exc_msg = _WORKER_INIT_ERROR
+    if getattr(_THREAD_STATE, 'active', False):
+        return _THREAD_STATE.infer, _THREAD_STATE.nonfinite, _THREAD_STATE.init_error
+    return _WORKER_INFER, _WORKER_NONFINITE, _WORKER_INIT_ERROR
+
+
+def _ensure_worker_ready():
+    """Return ``(infer, nonfinite)`` or raise cleanly if worker initialisation failed."""
+
+    infer, nonfinite, init_error = _active_worker_state()
+    if init_error is not None:
+        exc_name, exc_msg = init_error
         raise RuntimeError(f'Worker initialisation failed ({exc_name}): {exc_msg}')
-    if _WORKER_INFER is None:
+    if infer is None:
         raise RuntimeError('Worker Infer instance is not initialised.')
+    return infer, nonfinite
 
 
 def _worker_probe(args):
     """Verify worker initialisation and evaluate probe points for consistency check."""
 
     probe_thetas, probe_u, probe_mode = args
-    if _WORKER_INIT_ERROR is not None:
-        return ('init_error', _WORKER_INIT_ERROR)
-    if _WORKER_INFER is None:
+    infer, nonfinite, init_error = _active_worker_state()
+    if init_error is not None:
+        return ('init_error', init_error)
+    if infer is None:
         return ('init_error', ('RuntimeError', 'Worker Infer instance is not initialised.'))
 
     try:
         if probe_mode == 'logprob':
-            values = [safe_logprob_value(_WORKER_INFER.calc_logprob(th)) for th in probe_thetas]
+            values = [safe_logprob_value(infer.calc_logprob(th)) for th in probe_thetas]
         else:
-            values = [
-                safe_loglike_value(_WORKER_INFER.calc_loglike(th), _WORKER_NONFINITE)
-                for th in probe_thetas
-            ]
-        points = [np.asarray(_WORKER_INFER.prior_transform(u), dtype=float) for u in probe_u]
+            values = [safe_loglike_value(infer.calc_loglike(th), nonfinite) for th in probe_thetas]
+        points = [np.array(infer.prior_transform(u), dtype=float, copy=True) for u in probe_u]
         return ('ok', (values, points))
     except Exception as e:
         return ('eval_error', (type(e).__name__, str(e)))
@@ -197,46 +309,46 @@ def _worker_probe(args):
 def worker_prior_transform(u):
     """Top-level worker callable for ``prior_transform``."""
 
-    _ensure_worker_ready()
-    return _WORKER_INFER.prior_transform(u)
+    infer, _ = _ensure_worker_ready()
+    return np.array(infer.prior_transform(np.array(u, copy=True)), dtype=float, copy=True)
 
 
 def worker_loglike(theta):
     """Top-level worker callable for scalar ``calc_loglike``."""
 
-    _ensure_worker_ready()
-    return safe_loglike_value(_WORKER_INFER.calc_loglike(theta), _WORKER_NONFINITE)
+    infer, nonfinite = _ensure_worker_ready()
+    return safe_loglike_value(infer.calc_loglike(theta), nonfinite)
 
 
 def worker_loglike_batch(thetas):
     """Top-level worker callable evaluating a ``(M, D)`` batch of log-likelihoods."""
 
-    _ensure_worker_ready()
+    infer, nonfinite = _ensure_worker_ready()
     arr = np.asarray(thetas, dtype=float)
     out = np.empty(len(arr), dtype=float)
     for i, row in enumerate(arr):
-        out[i] = safe_loglike_value(_WORKER_INFER.calc_loglike(row), _WORKER_NONFINITE)
+        out[i] = safe_loglike_value(infer.calc_loglike(row), nonfinite)
     return out
 
 
 def worker_logprob(theta):
     """Top-level worker callable for scalar ``calc_logprob`` (used by emcee)."""
 
-    _ensure_worker_ready()
-    return safe_logprob_value(_WORKER_INFER.calc_logprob(theta))
+    infer, _ = _ensure_worker_ready()
+    return safe_logprob_value(infer.calc_logprob(theta))
 
 
 def worker_posterior_eval_batch(thetas):
     """Top-level worker callable for ``(pointwise_loglike, logprior)`` on a batch."""
 
-    _ensure_worker_ready()
+    infer, _ = _ensure_worker_ready()
     arr = np.asarray(thetas, dtype=float)
     if len(arr) == 0:
         return None, np.empty(0, dtype=float)
     pw_loglike = np.vstack(
-        [np.array(_WORKER_INFER.calc_pointwise_loglike(row), dtype=float, copy=True) for row in arr]
+        [np.array(infer.calc_pointwise_loglike(row), dtype=float, copy=True) for row in arr]
     )
-    logprior = np.asarray([_WORKER_INFER.calc_logprior(row) for row in arr], dtype=float)
+    logprior = np.asarray([infer.calc_logprior(row) for row in arr], dtype=float)
     return pw_loglike, logprior
 
 
@@ -259,34 +371,36 @@ def attach_precomputed_posterior_eval(infer, precomputed):
     """
 
     if precomputed is not None:
-        infer._precomputed_sample_eval = precomputed
+        infer._precomputed_posterior_eval = precomputed
     try:
         yield
     finally:
-        infer.__dict__.pop('_precomputed_sample_eval', None)
+        infer.__dict__.pop('_precomputed_posterior_eval', None)
 
 
 @contextmanager
 def bind_worker_infer(infer, nonfinite_loglike=-np.inf):
-    """Temporarily bind ``_WORKER_INFER`` in the current process.
+    """Temporarily bind ``infer`` in thread-local worker state for the caller thread.
 
-    Enables top-level picklable callbacks (e.g. ``dynesty`` checkpointing)
-    even in single-process ``n_workers=1`` runs.
+    Enables top-level picklable callbacks (e.g. ``dynesty`` checkpointing) in
+    ``n_workers=1`` runs while keeping concurrent threads completely isolated.
     """
 
-    global _WORKER_INFER, _WORKER_NONFINITE, _WORKER_INIT_ERROR
-    prev_infer = _WORKER_INFER
-    prev_nonfinite = _WORKER_NONFINITE
-    prev_init_error = _WORKER_INIT_ERROR
-    _WORKER_INFER = infer
-    _WORKER_NONFINITE = float(nonfinite_loglike)
-    _WORKER_INIT_ERROR = None
+    prev_active = getattr(_THREAD_STATE, 'active', False)
+    prev_infer = getattr(_THREAD_STATE, 'infer', None)
+    prev_nonfinite = getattr(_THREAD_STATE, 'nonfinite', -np.inf)
+    prev_init_error = getattr(_THREAD_STATE, 'init_error', None)
+    _THREAD_STATE.active = True
+    _THREAD_STATE.infer = infer
+    _THREAD_STATE.nonfinite = float(nonfinite_loglike)
+    _THREAD_STATE.init_error = None
     try:
         yield
     finally:
-        _WORKER_INFER = prev_infer
-        _WORKER_NONFINITE = prev_nonfinite
-        _WORKER_INIT_ERROR = prev_init_error
+        _THREAD_STATE.active = prev_active
+        _THREAD_STATE.infer = prev_infer
+        _THREAD_STATE.nonfinite = prev_nonfinite
+        _THREAD_STATE.init_error = prev_init_error
 
 
 def get_mp_context(start_method=None):
@@ -308,19 +422,21 @@ def _build_probe_inputs(infer, probe_mode, nonfinite_loglike):
 
     probe_u = []
     probe_thetas = []
-    temp_ctx = infer._temp_state() if hasattr(infer, '_temp_state') else nullcontext()
+    has_free = hasattr(infer, 'free_par') and hasattr(infer, 'at_par')
+    saved_vals = [pr.val for pr in infer.free_par.values()] if has_free else None
 
-    with temp_ctx:
+    try:
         if probe_mode != 'logprob' and hasattr(infer, 'prior_transform'):
             probe_u = [np.full(ndim, 0.37, dtype=float), np.full(ndim, 0.63, dtype=float)]
-            ref_points = [np.asarray(infer.prior_transform(u), dtype=float) for u in probe_u]
+            ref_points = [
+                np.array(infer.prior_transform(u.copy()), dtype=float, copy=True) for u in probe_u
+            ]
             probe_thetas.extend(ref_points)
         else:
             ref_points = []
 
-        free_pvalues = getattr(infer, 'free_pvalues', None)
-        if free_pvalues is not None and len(free_pvalues) == ndim:
-            probe_thetas.append(np.asarray(free_pvalues, dtype=float))
+        if saved_vals is not None and len(saved_vals) == ndim:
+            probe_thetas.append(np.asarray(saved_vals, dtype=float))
 
         if probe_mode == 'logprob':
             ref_values = [safe_logprob_value(infer.calc_logprob(th)) for th in probe_thetas]
@@ -328,6 +444,9 @@ def _build_probe_inputs(infer, probe_mode, nonfinite_loglike):
             ref_values = [
                 safe_loglike_value(infer.calc_loglike(th), nonfinite_loglike) for th in probe_thetas
             ]
+    finally:
+        if saved_vals is not None:
+            infer.at_par(saved_vals)
 
     return probe_thetas, probe_u, ref_values, ref_points
 
@@ -366,15 +485,8 @@ class InferPool:
         self.probe_mode = probe_mode
         self.startup_timeout = float(startup_timeout)
         self.pool = None
-        self._prev_infer = None
-        self._prev_nonfinite = -np.inf
-        self._prev_init_error = None
-
-    def _restore_parent_binding(self):
-        global _WORKER_INFER, _WORKER_NONFINITE, _WORKER_INIT_ERROR
-        _WORKER_INFER = self._prev_infer
-        _WORKER_NONFINITE = self._prev_nonfinite
-        _WORKER_INIT_ERROR = self._prev_init_error
+        self._bind_ctx = None
+        self._blob_path = None
 
     def _verify_workers(self):
         """Confirm workers initialised cleanly and agree with parent evaluations."""
@@ -383,13 +495,24 @@ class InferPool:
             self.infer, self.probe_mode, self.nonfinite_loglike
         )
         payload = (probe_thetas, probe_u, self.probe_mode)
+        # Pool silently respawns dead workers, so watch the first ones to fail fast.
+        workers = list(self.pool._pool)
         async_res = self.pool.map_async(_worker_probe, [payload] * self.n_workers)
-        try:
-            outcomes = async_res.get(timeout=self.startup_timeout)
-        except mp.TimeoutError as e:
-            raise RuntimeError(
-                f'Timed out after {self.startup_timeout:g}s waiting for worker pool startup.'
-            ) from e
+        deadline = time.monotonic() + self.startup_timeout
+        while not async_res.ready():
+            exit_codes = [proc.exitcode for proc in workers if proc.exitcode is not None]
+            if exit_codes:
+                raise RuntimeError(
+                    f'Worker process exited during startup (exit code {exit_codes[0]}). '
+                    'Scripts using n_workers > 1 must run the fit under '
+                    "``if __name__ == '__main__':``; otherwise run with n_workers=1."
+                )
+            if time.monotonic() > deadline:
+                raise RuntimeError(
+                    f'Timed out after {self.startup_timeout:g}s waiting for worker pool startup.'
+                )
+            async_res.wait(0.2)
+        outcomes = async_res.get()
 
         for status, detail in outcomes:
             if status == 'init_error':
@@ -420,45 +543,54 @@ class InferPool:
                     )
 
     def __enter__(self):
-        global _WORKER_INFER, _WORKER_NONFINITE, _WORKER_INIT_ERROR
-        blob, use_dill = _serialize_infer(self.infer)
-        self._prev_infer = _WORKER_INFER
-        self._prev_nonfinite = _WORKER_NONFINITE
-        self._prev_init_error = _WORKER_INIT_ERROR
-        _WORKER_INFER = self.infer
-        _WORKER_NONFINITE = self.nonfinite_loglike
-        _WORKER_INIT_ERROR = None
+        """Start the worker pool, verify worker parity, and return ``self``."""
 
-        saved_env = {var: os.environ.get(var) for var in _THREAD_ENV_VARS}
-        try:
-            # Pin thread env vars BEFORE launching workers so spawned OpenBLAS/OpenMP
-            # runtimes initialise single-threaded before numpy is imported.
-            for var in _THREAD_ENV_VARS:
-                os.environ[var] = '1'
-            ctx = get_mp_context(self.start_method)
-            self.pool = ctx.Pool(
-                self.n_workers,
-                initializer=_init_worker,
-                initargs=(blob, use_dill, self.nonfinite_loglike),
+        # Set while a spawn/forkserver child re-imports the main script, i.e. the script
+        # reached this call at top level without a ``__main__`` guard.
+        if getattr(mp.current_process(), '_inheriting', False):
+            raise RuntimeError(
+                'InferPool was started while a worker process re-imported the main script. '
+                'Scripts using n_workers > 1 must run the fit under '
+                "``if __name__ == '__main__':``; otherwise run with n_workers=1."
             )
+
+        blob, use_dill = _serialize_infer(self.infer)
+        xspec_state = capture_xspec_state()
+        self._bind_ctx = bind_worker_infer(self.infer, self.nonfinite_loglike)
+        self._bind_ctx.__enter__()
+
+        try:
+            # Hand the blob to workers through a file: a large ``initargs`` payload blocks the
+            # parent inside ``Pool()`` forever when a spawned child dies before reading it.
+            fd, self._blob_path = tempfile.mkstemp(prefix='bayspec_infer_', suffix='.pkl')
+            with os.fdopen(fd, 'wb') as f:
+                f.write(blob)
+            # Pin thread env vars only under spawn; forkserver workers pin inside _init_worker
+            # without polluting the persistent forkserver daemon for unrelated pools.
+            ctx = get_mp_context(self.start_method)
+            pin_ctx = _pinned_spawn_env() if ctx.get_start_method() == 'spawn' else nullcontext()
+            with pin_ctx:
+                self.pool = ctx.Pool(
+                    self.n_workers,
+                    initializer=_init_worker,
+                    initargs=(self._blob_path, use_dill, self.nonfinite_loglike, xspec_state),
+                )
             self._verify_workers()
         except BaseException:
             if self.pool is not None:
                 self.pool.terminate()
                 self.pool.join()
                 self.pool = None
-            self._restore_parent_binding()
+            self._remove_blob()
+            self._bind_ctx.__exit__(*sys.exc_info())
+            self._bind_ctx = None
             raise
-        finally:
-            for var, prev in saved_env.items():
-                if prev is None:
-                    os.environ.pop(var, None)
-                else:
-                    os.environ[var] = prev
 
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        """Shut down the worker pool and restore parent-process bindings."""
+
         if self.pool is not None:
             if exc_type is not None:
                 self.pool.terminate()
@@ -466,8 +598,19 @@ class InferPool:
                 self.pool.close()
             self.pool.join()
             self.pool = None
-        self._restore_parent_binding()
+        self._remove_blob()
+        if self._bind_ctx is not None:
+            self._bind_ctx.__exit__(exc_type, exc_val, exc_tb)
+            self._bind_ctx = None
         return False
+
+    def _remove_blob(self):
+        """Delete the serialised-infer file handed to workers, if any."""
+
+        if self._blob_path is not None:
+            with suppress(FileNotFoundError):
+                os.remove(self._blob_path)
+            self._blob_path = None
 
     def eval_loglike_batch(self, thetas):
         """Evaluate a 1D ``(D,)`` or 2D ``(N, D)`` batch across the worker pool."""

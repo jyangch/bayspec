@@ -143,6 +143,14 @@ unavailable/non-finite scores and diagnostic warnings before ranking models.
 ``bootstrap.save(directory)`` writes ``boot_ic_criteria.json``. The existing
 ``post_IC.json`` / ``boot_IC.json`` files retain their formatted table layout.
 
+Subpackages
+-----------
+
+.. toctree::
+   :maxdepth: 4
+
+   bayspec.infer.samplers
+
 Submodules
 ----------
 
@@ -150,6 +158,22 @@ bayspec.infer.infer module
 --------------------------
 
 .. automodule:: bayspec.infer.infer
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+bayspec.infer.bayes module
+--------------------------
+
+.. automodule:: bayspec.infer.bayes
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+bayspec.infer.maxlike module
+----------------------------
+
+.. automodule:: bayspec.infer.maxlike
    :members:
    :undoc-members:
    :show-inheritance:

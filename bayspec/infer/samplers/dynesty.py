@@ -1,21 +1,22 @@
 """dynesty static and dynamic nested-sampling driver.
 
-When to use dynesty
--------------------
-- **Best for**: Pure-Python nested sampling without compiled Fortran/C
-  dependencies (unlike MultiNest), low-to-moderate dimensional empirical
-  models, and studies needing explicit control over static (``dynamic=False``)
-  vs dynamic (``dynamic=True``) live-point allocation to boost posterior ESS
-  relative to evidence precision.
-- **Parallelism**: Optional multiprocessing pool via ``n_workers > 1``
-  (keep ``n_workers=1`` on fast ``< 1 ms`` empirical models to avoid pool
-  startup overhead).
-- **Checkpoint / resume**: Persists checkpoints to ``1-dynesty.save`` (static)
-  or ``1-dynesty_dynamic.save`` (dynamic) when ``savepath`` is provided.
-- **Limitations**: Default multi-ellipsoid bounding (``bound='multi'``,
-  ``sample='auto'``) can experience ellipsoid enlargement on strongly curved
-  ``>= 6D`` physical posteriors; switch to ``sample='rslice'`` or ``'rwalk'``,
-  or prefer :func:`run_nautilus` for expensive curved high-D models.
+Note:
+    - **Best for**: Pure-Python nested sampling without compiled Fortran/C
+      dependencies (unlike MultiNest), low-to-moderate dimensional empirical
+      models, and studies needing explicit control over static
+      (``dynamic=False``) vs dynamic (``dynamic=True``) live-point allocation
+      to boost posterior ESS relative to evidence precision.
+    - **Parallelism**: Optional multiprocessing pool via ``n_workers > 1``
+      (keep ``n_workers=1`` on fast ``< 1 ms`` empirical models to avoid pool
+      startup overhead).
+    - **Checkpoint / resume**: Persists checkpoints to ``1-dynesty.save``
+      (static) or ``1-dynesty_dynamic.save`` (dynamic) when ``savepath`` is
+      provided.
+    - **Limitations**: Default multi-ellipsoid bounding (``bound='multi'``,
+      ``sample='auto'``) can experience ellipsoid enlargement on strongly
+      curved ``>= 6D`` physical posteriors; switch to ``sample='rslice'`` or
+      ``'rwalk'``, or prefer :func:`run_nautilus` for expensive curved high-D
+      models.
 """
 
 from contextlib import ExitStack
@@ -24,7 +25,7 @@ import os
 
 import numpy as np
 
-from ...util.tools import JsonEncoder
+from ...util.tools import JsonEncoder, validate_scalar
 from ._mpi import check_mpi_worker_conflict, get_mpi_context, reject_uncoordinated_mpi
 from ._pool import (
     InferPool,
@@ -34,6 +35,7 @@ from ._pool import (
     resample_equal_weighted,
     suppress_blas_warnings,
     validate_n_workers,
+    validate_seed,
     worker_loglike,
     worker_prior_transform,
 )
@@ -161,7 +163,11 @@ def run_dynesty(
     sampler_kwargs=None,
     run_kwargs=None,
 ):
-    """Run ``dynesty.NestedSampler`` or ``DynamicNestedSampler`` and return a :class:`Posterior`."""
+    """Run static or dynamic ``dynesty`` and return a :class:`Posterior`."""
+
+    random_seed = validate_seed(random_seed)
+    n_workers = validate_n_workers(n_workers)
+    nlive = validate_scalar('nlive', nlive, int, ge=1)
 
     try:
         import dynesty
@@ -173,7 +179,6 @@ def run_dynesty(
 
     from ..analyzer import Posterior
 
-    n_workers = validate_n_workers(n_workers)
     _, rank, size = get_mpi_context()
     check_mpi_worker_conflict(n_workers, size, 'dynesty')
     reject_uncoordinated_mpi(rank, size, 'dynesty')
@@ -226,6 +231,11 @@ def run_dynesty(
         restoring = bool(resume and checkpoint_file is not None and os.path.exists(checkpoint_file))
         if restoring:
             sampler = sampler_cls.restore(checkpoint_file, pool=pool)
+            if sampler.ndim != ndim:
+                raise ValueError(
+                    f'Resumed dynesty checkpoint parameter dimension ({sampler.ndim}) does not '
+                    f'match current free_nparams ({ndim}); set resume=False or use a new savepath'
+                )
             _sync_restored_queue_size(sampler, pool, queue_size)
             if _dynesty_is_finished(sampler, dynamic):
                 resumed_finished = True

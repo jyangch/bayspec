@@ -1,6 +1,6 @@
 """Binding between a :class:`Data` and a :class:`Model` for fit evaluation.
 
-Holds the bound model-data pair, caches the forward convolution through
+Holds the bound model-data pair, computes the forward convolution through
 the detector response, exposes both observed and convolved count
 rates/densities, and aggregates the per-unit likelihood statistic that
 the inference layer minimises.
@@ -12,7 +12,6 @@ import numpy as np
 
 from ..data.data import Data
 from ..model.model import Model
-from ..util.tools import cached_property, clear_cached_property
 from .statistic import Statistic
 
 
@@ -20,8 +19,9 @@ class Pair:
     """Binds one ``Data`` and one ``Model`` and evaluates their joint statistic.
 
     The class dispatches on each unit's statistic tag (``pgstat``,
-    ``pgstat_marg``, ``pstat``, ``cstat``, ``chi2``, etc.) via :attr:`_allowed_stats` and
-    publishes convolved spectra, residuals, and the total log-likelihood.
+    ``pgstat_marg``, ``pstat``, ``cstat``, ``chi2``, etc.) via
+    :attr:`_ALLOWED_STATS` and publishes convolved spectra, residuals,
+    and the total log-likelihood.
 
     Most list-valued properties (``conv_ctsrate``, ``phtspec_at_rsp``,
     ``cts_to_pht``, ``deconv_*``, ...) mirror the same-named properties on
@@ -33,7 +33,7 @@ class Pair:
         model: The bound :class:`~bayspec.model.model.Model`.
     """
 
-    _allowed_stats = MappingProxyType(
+    _ALLOWED_STATS = MappingProxyType(
         {
             'gstat': Statistic.Gstat,
             'chi2': Statistic.Gstat,
@@ -68,7 +68,7 @@ class Pair:
 
     @data.setter
     def data(self, new_data):
-        """Replace the bound ``Data`` and re-run :meth:`_pair` to refresh caches."""
+        """Replace the bound ``Data`` and re-run :meth:`_pair` to revalidate."""
 
         self._data = new_data
 
@@ -81,7 +81,7 @@ class Pair:
 
     @model.setter
     def model(self, new_model):
-        """Replace the bound ``Model`` and re-run :meth:`_pair` to refresh caches."""
+        """Replace the bound ``Model`` and re-run :meth:`_pair` to revalidate."""
 
         self._model = new_model
 
@@ -94,10 +94,6 @@ class Pair:
 
         if not isinstance(self.model, Model):
             raise ValueError('model argument should be Model type')
-
-        self._PAIR = object()
-
-        clear_cached_property(self)
 
         self.data.fit_with = self.model
 
@@ -201,67 +197,35 @@ class Pair:
 
         return self.model._spec_at_rsp(self.model.ergspec, self.data, rebin=True)
 
-    @staticmethod
-    def _x_to_y(y, x):
-        """Divide a spectrum by model counts, leaving zero-count bins undefined."""
-
-        y = np.asarray(y, dtype=float)
-        x = np.asarray(x, dtype=float)
-
-        return np.divide(
-            y,
-            x,
-            out=np.full_like(y, np.nan),
-            where=x != 0,
-        )
-
     @property
     def cts_to_pht(self):
 
-        return [
-            self._x_to_y(pht, cts)
-            for (cts, pht) in zip(self.conv_ctsspec, self.phtspec_at_rsp, strict=False)
-        ]
+        return Model._spec_ratios(self.phtspec_at_rsp, self.conv_ctsspec)
 
     @property
     def re_cts_to_pht(self):
 
-        return [
-            self._x_to_y(pht, cts)
-            for (cts, pht) in zip(self.conv_re_ctsspec, self.re_phtspec_at_rsp, strict=False)
-        ]
+        return Model._spec_ratios(self.re_phtspec_at_rsp, self.conv_re_ctsspec)
 
     @property
     def cts_to_flx(self):
 
-        return [
-            self._x_to_y(flx, cts)
-            for (cts, flx) in zip(self.conv_ctsspec, self.flxspec_at_rsp, strict=False)
-        ]
+        return Model._spec_ratios(self.flxspec_at_rsp, self.conv_ctsspec)
 
     @property
     def re_cts_to_flx(self):
 
-        return [
-            self._x_to_y(flx, cts)
-            for (cts, flx) in zip(self.conv_re_ctsspec, self.re_flxspec_at_rsp, strict=False)
-        ]
+        return Model._spec_ratios(self.re_flxspec_at_rsp, self.conv_re_ctsspec)
 
     @property
     def cts_to_erg(self):
 
-        return [
-            self._x_to_y(erg, cts)
-            for (cts, erg) in zip(self.conv_ctsspec, self.ergspec_at_rsp, strict=False)
-        ]
+        return Model._spec_ratios(self.ergspec_at_rsp, self.conv_ctsspec)
 
     @property
     def re_cts_to_erg(self):
 
-        return [
-            self._x_to_y(erg, cts)
-            for (cts, erg) in zip(self.conv_re_ctsspec, self.re_ergspec_at_rsp, strict=False)
-        ]
+        return Model._spec_ratios(self.re_ergspec_at_rsp, self.conv_re_ctsspec)
 
     @property
     def rate_to_flux(self):
@@ -269,9 +233,9 @@ class Pair:
 
         ctsrate = [np.sum(cr) for cr in self.data.net_ctsrate]
         ergflux = [
-            np.sum([self.model.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in notc])
-            for notc, time, ntgrid in zip(
-                self.data.notcs, self.data.times, self.data.ntgrid, strict=False
+            np.sum([self.model.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in bands])
+            for bands, time, ntgrid in zip(
+                self.data.flux_bands, self.data.times, self.data.ntgrid, strict=False
             )
         ]
 
@@ -283,15 +247,15 @@ class Pair:
 
         ctsrate = [np.sum(cr) for cr in self.conv_ctsrate]
         ergflux = [
-            np.sum([self.model.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in notc])
-            for notc, time, ntgrid in zip(
-                self.data.notcs, self.data.times, self.data.ntgrid, strict=False
+            np.sum([self.model.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in bands])
+            for bands, time, ntgrid in zip(
+                self.data.flux_bands, self.data.times, self.data.ntgrid, strict=False
             )
         ]
 
         return [flux / rate for (flux, rate) in zip(ergflux, ctsrate, strict=False)]
 
-    def rate_to_fluxdensity(self, E=1, T=None, unit='fv'):
+    def rate_to_fluxdensity(self, E=1, T=None, unit='Fv'):
         """Per-unit conversion from net count rate to flux density at ``(E, T)``.
 
         Args:
@@ -308,35 +272,21 @@ class Pair:
         """
 
         ctsrate = [np.sum(cr) for cr in self.data.net_ctsrate]
-        if unit == 'NE':  # photons cm-2 s-1 keV-1
-            fluxdensity = self.model.phtspec(E, T)
-        elif unit == 'Fv':  # erg cm-2 s-1 keV-1
-            fluxdensity = self.model.flxspec(E, T)
-        elif unit == 'Jy':  # Jansky
-            fluxdensity = self.model.flxspec(E, T) * 1e6 / 2.416
-        else:
-            raise ValueError(f'unsupported value of unit: {unit}')
+        fluxdensity = self.model._fluxdensity(E, T, unit)
 
         return [fluxdensity / rate for rate in ctsrate]
 
-    def conv_rate_to_fluxdensity(self, E=1, T=None, unit='fv'):
+    def conv_rate_to_fluxdensity(self, E=1, T=None, unit='Fv'):
         """Like :meth:`rate_to_fluxdensity` but using convolved count rates."""
 
         ctsrate = [np.sum(cr) for cr in self.conv_ctsrate]
-        if unit == 'NE':  # photons cm-2 s-1 keV-1
-            fluxdensity = self.model.phtspec(E, T)
-        elif unit == 'Fv':  # erg cm-2 s-1 keV-1
-            fluxdensity = self.model.flxspec(E, T)
-        elif unit == 'Jy':  # Jansky
-            fluxdensity = self.model.flxspec(E, T) * 1e6 / 2.416
-        else:
-            raise ValueError(f'unsupported value of unit: {unit}')
+        fluxdensity = self.model._fluxdensity(E, T, unit)
 
         return [fluxdensity / rate for rate in ctsrate]
 
     @property
     def deconv_phtspec(self):
-        """Deconvolved photon spectrum: net counts × paired-model ``cts_to_pht``.
+        """Deconvolved photon spectrum: net counts times paired-model ``cts_to_pht``.
 
         Sibling ``deconv_*`` properties (``deconv_re_phtspec``,
         ``deconv_phtspec_error``, ``deconv_flxspec``, ``deconv_ergspec``
@@ -345,104 +295,62 @@ class Pair:
         channel grids.
         """
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.cts_to_pht, self.data.net_ctsspec, strict=False)
-        ]
+        return self.data._deconv_spec(self.data.net_ctsspec, factors=self.cts_to_pht)
 
     @property
     def deconv_re_phtspec(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.re_cts_to_pht, self.data.net_re_ctsspec, strict=False)
-        ]
+        return self.data._deconv_spec(self.data.net_re_ctsspec, factors=self.re_cts_to_pht)
 
     @property
     def deconv_phtspec_error(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.cts_to_pht, self.data.net_ctsspec_error, strict=False)
-        ]
+        return self.data._deconv_spec(self.data.net_ctsspec_error, factors=self.cts_to_pht)
 
     @property
     def deconv_re_phtspec_error(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(
-                self.re_cts_to_pht, self.data.net_re_ctsspec_error, strict=False
-            )
-        ]
+        return self.data._deconv_spec(self.data.net_re_ctsspec_error, factors=self.re_cts_to_pht)
 
     @property
     def deconv_flxspec(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.cts_to_flx, self.data.net_ctsspec, strict=False)
-        ]
+        return self.data._deconv_spec(self.data.net_ctsspec, factors=self.cts_to_flx)
 
     @property
     def deconv_re_flxspec(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.re_cts_to_flx, self.data.net_re_ctsspec, strict=False)
-        ]
+        return self.data._deconv_spec(self.data.net_re_ctsspec, factors=self.re_cts_to_flx)
 
     @property
     def deconv_flxspec_error(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.cts_to_flx, self.data.net_ctsspec_error, strict=False)
-        ]
+        return self.data._deconv_spec(self.data.net_ctsspec_error, factors=self.cts_to_flx)
 
     @property
     def deconv_re_flxspec_error(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(
-                self.re_cts_to_flx, self.data.net_re_ctsspec_error, strict=False
-            )
-        ]
+        return self.data._deconv_spec(self.data.net_re_ctsspec_error, factors=self.re_cts_to_flx)
 
     @property
     def deconv_ergspec(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.cts_to_erg, self.data.net_ctsspec, strict=False)
-        ]
+        return self.data._deconv_spec(self.data.net_ctsspec, factors=self.cts_to_erg)
 
     @property
     def deconv_re_ergspec(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.re_cts_to_erg, self.data.net_re_ctsspec, strict=False)
-        ]
+        return self.data._deconv_spec(self.data.net_re_ctsspec, factors=self.re_cts_to_erg)
 
     @property
     def deconv_ergspec_error(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(self.cts_to_erg, self.data.net_ctsspec_error, strict=False)
-        ]
+        return self.data._deconv_spec(self.data.net_ctsspec_error, factors=self.cts_to_erg)
 
     @property
     def deconv_re_ergspec_error(self):
 
-        return [
-            factor * cts
-            for (factor, cts) in zip(
-                self.re_cts_to_erg, self.data.net_re_ctsspec_error, strict=False
-            )
-        ]
+        return self.data._deconv_spec(self.data.net_re_ctsspec_error, factors=self.re_cts_to_erg)
 
     @property
     def residual(self):
@@ -470,13 +378,19 @@ class Pair:
             )
         )
 
-    @cached_property()
-    def statistic_func(self):
-        """Closure returning the selected statistic's result object."""
+    def statistic_func(self, S, B, m, ts, tb, sigma_S, sigma_B, stat, saturation):
+        """Evaluate the selected statistic and return a :class:`StatisticResult`."""
 
-        return lambda S, B, m, ts, tb, sigma_S, sigma_B, stat, saturation: self._allowed_stats[
-            stat
-        ](S=S, B=B, m=m, ts=ts, tb=tb, sigma_S=sigma_S, sigma_B=sigma_B, saturation=saturation)
+        return self._ALLOWED_STATS[stat](
+            S=S,
+            B=B,
+            m=m,
+            ts=ts,
+            tb=tb,
+            sigma_S=sigma_S,
+            sigma_B=sigma_B,
+            saturation=saturation,
+        )
 
     def _statistic_calculate(self):
         """Evaluate every data unit through the shared result interface."""

@@ -1,19 +1,19 @@
 """MultiNest nested-sampling driver with MPI rank-0 I/O coordination.
 
-When to use MultiNest
----------------------
-- **Best for**: Fast-to-medium (``< 1 ms`` to ``~10 ms``/eval) low-to-moderate
-  dimensional (``~2-6D``) spectral models (e.g. ``pl``, ``cpl``, ``band``,
-  ``bb``, and 6D ``uzsync``) launched via batch ``mpirun -np N`` jobs.
-- **Parallelism**: Native Fortran MPI (``OMP_NUM_THREADS=1 mpirun -np N
-  python run.py``). Under multi-rank MPI, post-sampling
-  :class:`~bayspec.infer.analyzer.Posterior` pointwise evaluations are also
-  sharded across all ranks automatically. Cannot parallelise inside
-  interactive notebooks without ``mpirun``.
-- **Limitations**: Ellipsoidal bounding loses sampling efficiency on strongly
-  curved/banana-shaped high-dimensional physical posteriors (``>= 100 ms``/eval,
-  e.g. 7D ``eatssync``), where :func:`run_nautilus` is typically >2x faster on
-  multi-core CPUs.
+Note:
+    - **Best for**: Fast-to-medium (``< 1 ms`` to ``~10 ms``/eval)
+      low-to-moderate dimensional (``~2-6D``) spectral models (e.g. ``pl``,
+      ``cpl``, ``band``, ``bb``, and 6D ``uzsync``) launched via batch
+      ``mpirun -np N`` jobs.
+    - **Parallelism**: Native Fortran MPI (``OMP_NUM_THREADS=1 mpirun -np N
+      python run.py``). Under multi-rank MPI, post-sampling
+      :class:`~bayspec.infer.analyzer.Posterior` pointwise evaluations are also
+      sharded across all ranks automatically. Cannot parallelise inside
+      interactive notebooks without ``mpirun``.
+    - **Limitations**: Ellipsoidal bounding loses sampling efficiency on
+      strongly curved/banana-shaped high-dimensional physical posteriors
+      (``>= 100 ms``/eval, e.g. 7D ``eatssync``), where :func:`run_nautilus` is
+      typically >2x faster on multi-core CPUs.
 """
 
 from contextlib import suppress
@@ -25,7 +25,7 @@ import warnings
 
 import numpy as np
 
-from ...util.tools import JsonEncoder
+from ...util.tools import JsonEncoder, validate_scalar
 from ._mpi import (
     ensure_dir,
     eval_posterior_sample_mpi,
@@ -33,7 +33,7 @@ from ._mpi import (
     mpi_barrier,
     run_on_root_and_sync,
 )
-from ._pool import attach_precomputed_posterior_eval, can_precompute_posterior
+from ._pool import attach_precomputed_posterior_eval, can_precompute_posterior, validate_seed
 
 
 def get_multinest_evidence_from_plain(stats_file):
@@ -80,6 +80,25 @@ def get_multinest_ev_niter(savepath_prefix):
         return 0
     with open(ev_path) as f:
         return sum(1 for _ in f)
+
+
+def _check_resume_ndim(savepath_prefix, ndim):
+    """Reject resuming saved live points whose dimension differs from ``ndim``.
+
+    MultiNest itself stops the interpreter or spins forever on such a resume.
+    ``phys_live.points`` holds the parameters, the log-likelihood and the mode index.
+    """
+
+    live_path = savepath_prefix + 'phys_live.points'
+    if not os.path.exists(live_path):
+        return
+    with open(live_path) as f:
+        saved_ndim = len(f.readline().split()) - 2
+    if saved_ndim != ndim:
+        raise ValueError(
+            f'Resumed MultiNest parameter dimension ({saved_ndim}) does not match current '
+            f'free_nparams ({ndim}); set resume=False or use a new savepath'
+        )
 
 
 def _make_multinest_callbacks(infer, comm=None, rank=0, size=1, abort_on_mpi_error=False):
@@ -150,22 +169,35 @@ def run_multinest(
     iteration mode.
     """
 
+    # MultiNest takes the seed as a C int
+    random_seed = validate_seed(random_seed, upper=2**31 - 1)
+    nlive = validate_scalar('nlive', nlive, int, ge=1)
+    if max_iter is None:
+        max_iter = nlive * 50
+    elif isinstance(max_iter, (bool, np.bool_)) or not isinstance(max_iter, (int, np.integer)):
+        raise ValueError(f'max_iter must be an integer >= 0 (0 means unlimited), got {max_iter!r}')
+    else:
+        max_iter = int(max_iter)
+        if max_iter < 0:
+            raise ValueError(f'max_iter must be >= 0 (0 means unlimited), got {max_iter}')
+
     import pymultinest
 
     from ..analyzer import Posterior
+
+    comm, rank, size = get_mpi_context()
+
+    savepath_prefix = os.path.join(savepath, '1-')
+    if resume:
+        run_on_root_and_sync(
+            comm, rank, lambda: _check_resume_ndim(savepath_prefix, infer.free_nparams)
+        )
 
     infer._clear_sampler_outputs()
     infer.sampler_type = 'nested'
 
     infer._you_free()
 
-    comm, rank, size = get_mpi_context()
-
-    max_iter = nlive * 50 if max_iter is None else int(max_iter)
-    if max_iter < 0:
-        raise ValueError(f'max_iter must be >= 0 (0 means unlimited), got {max_iter}')
-
-    savepath_prefix = os.path.join(savepath, '1-')
     max_iter_warning_path = savepath_prefix + 'max_iter_warning.txt'
 
     ensure_dir(savepath, comm=comm, rank=rank)
@@ -184,7 +216,7 @@ def run_multinest(
                 'Previous MultiNest run hit max_iter without converging; '
                 'reusing saved outputs (no further sampling). '
                 'Delete 1-max_iter_warning.txt or set resume=False to rerun.',
-                stacklevel=4,
+                stacklevel=5,
             )
 
         run_on_root_and_sync(comm, rank, _warn_capped)
@@ -212,7 +244,7 @@ def run_multinest(
             importance_nested_sampling=ins,
             multimodal=False,
             max_iter=max_iter,
-            seed=-1 if random_seed is None else int(random_seed),
+            seed=-1 if random_seed is None else random_seed,
         )
 
         cb_info, local_exc = get_callback_error()
@@ -244,7 +276,7 @@ def run_multinest(
         )
 
         def _write_cap_warning():
-            warnings.warn(msg, stacklevel=4)
+            warnings.warn(msg, stacklevel=5)
             with open(max_iter_warning_path, 'w') as f:
                 f.write(msg + '\n')
 
@@ -279,7 +311,7 @@ def run_multinest(
                 'INS evidence in stats.dat was unparseable (likely a boundary-pinned, '
                 'non-converged posterior); falling back to the plain nested-sampling '
                 'log-evidence.',
-                stacklevel=4,
+                stacklevel=5,
             )
         else:
             logz, logz_err = get_multinest_evidence_from_stats(posterior_stats, ins)

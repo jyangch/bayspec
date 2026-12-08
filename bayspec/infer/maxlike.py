@@ -198,15 +198,16 @@ class MaxLikeFit(Infer):
         uniform priors add nothing (constant).
         """
 
-        theta = [params[pl] for pl in self.clean_free_plabels]
+        param_items = list(params.values())
+        theta = [p.value for p in param_items]
         residual = self.calc_pseudo_residual(theta)
 
         if self.prior_penalty:
             prior_residual = []
-            for pl, par in zip(self.clean_free_plabels, self.free_par.values(), strict=False):
+            for p, par in zip(param_items, self.free_par.values(), strict=False):
                 if par.prior.expr == 'norm':
                     loc, scale = par.prior.args
-                    prior_residual.append((params[pl].value - loc) / scale)
+                    prior_residual.append((p.value - loc) / scale)
             residual = np.append(residual, prior_residual)
 
         return residual
@@ -226,6 +227,8 @@ class MaxLikeFit(Infer):
                 prior other than ``unif`` or ``norm``.
         """
 
+        import re
+
         import lmfit
 
         from .analyzer import Bootstrap
@@ -244,19 +247,27 @@ class MaxLikeFit(Infer):
         starts = self._clip_start_values(ranges)
 
         lmfit_params = lmfit.Parameters()
-
-        for pl, pv, pr in zip(self.clean_free_plabels, starts, ranges, strict=False):
-            lmfit_params.add(pl, value=pv, min=pr[0], max=pr[1], vary=True)
+        lmfit_keys = []
+        for idx, (pid, pl, pv, pr) in enumerate(
+            zip(self.free_par.keys(), self.clean_free_plabels, starts, ranges, strict=False),
+            start=1,
+        ):
+            sanitized = re.sub(r'\W+', '_', pl).strip('_')
+            key = f'p{pid}_{sanitized}' if sanitized else f'p{pid}_{idx}'
+            lmfit_keys.append(key)
+            lmfit_params.add(key, value=pv, min=pr[0], max=pr[1], vary=True)
 
         lmfit_result = lmfit.minimize(self.lmfit_residual, lmfit_params)
 
         self._display_results(lmfit_result)
 
-        values = np.array([lmfit_result.params[pl].value for pl in self.clean_free_plabels])
+        values = np.array([lmfit_result.params[key].value for key in lmfit_keys])
         errors = np.array(
             [
-                np.nan if lmfit_result.params[pl].stderr is None else lmfit_result.params[pl].stderr
-                for pl in self.clean_free_plabels
+                np.nan
+                if lmfit_result.params[key].stderr is None
+                else lmfit_result.params[key].stderr
+                for key in lmfit_keys
             ]
         )
         covar = getattr(lmfit_result, 'covar', None)

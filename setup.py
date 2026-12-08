@@ -46,6 +46,7 @@ setup(
         'pymultinest>=2.12',
         'lmfit>=1.0.3',
         'iminuit>=2.0.0',
+        'threadpoolctl>=3.0',
     ],
     extras_require={
         'nautilus': ['nautilus-sampler>=1.0', 'h5py>=3.0', 'dill>=0.3'],

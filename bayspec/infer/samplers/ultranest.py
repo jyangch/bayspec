@@ -1,22 +1,21 @@
 """UltraNest reactive nested-sampling driver with native MPI and batch support.
 
-When to use UltraNest
----------------------
-- **Best for**: Fast low-dimensional empirical models (``~2-5D``, fewest
-  evaluations and fastest single-core wall time in our 3D CPL benchmark),
-  multimodal or non-Gaussian posteriors where conservative evidence
-  uncertainties and insertion-order convergence diagnostics matter, and
-  referee-grade cross-checks under ``mpirun -np N``.
-- **Parallelism**: Native ``mpi4py`` MPI (``OMP_NUM_THREADS=1 mpirun -np N
-  python -m mpi4py run.py`` — using ``-m mpi4py`` lets ``mpi4py`` abort peer
-  ranks cleanly if one rank raises an unhandled exception) with
-  ``n_workers=1``, or vectorised batch multiprocessing via ``n_workers > 1``
-  outside MPI.
-- **High-D / curved posteriors**: Default ``MLFriends`` region sampling can
-  collapse in acceptance efficiency on strongly curved ``>= 6D`` targets (such
-  as 7D ``eatssync``); pass ``step_sampler='slice'`` (or an UltraNest
-  step-sampler instance) or prefer :func:`run_nautilus` for expensive curved
-  physical fits.
+Note:
+    - **Best for**: Fast low-dimensional empirical models (``~2-5D``, fewest
+      evaluations and fastest single-core wall time in our 3D CPL benchmark),
+      multimodal or non-Gaussian posteriors where conservative evidence
+      uncertainties and insertion-order convergence diagnostics matter, and
+      referee-grade cross-checks under ``mpirun -np N``.
+    - **Parallelism**: Native ``mpi4py`` MPI (``OMP_NUM_THREADS=1 mpirun -np N
+      python -m mpi4py run.py`` -- using ``-m mpi4py`` lets ``mpi4py`` abort
+      peer ranks cleanly if one rank raises an unhandled exception) with
+      ``n_workers=1``, or vectorised batch multiprocessing via ``n_workers > 1``
+      outside MPI.
+    - **High-D / curved posteriors**: Default ``MLFriends`` region sampling can
+      collapse in acceptance efficiency on strongly curved ``>= 6D`` targets
+      (such as 7D ``eatssync``); pass ``step_sampler='slice'`` (or an UltraNest
+      step-sampler instance) or prefer :func:`run_nautilus` for expensive
+      curved physical fits.
 """
 
 from contextlib import ExitStack
@@ -26,7 +25,7 @@ import os
 
 import numpy as np
 
-from ...util.tools import JsonEncoder
+from ...util.tools import JsonEncoder, validate_scalar
 from ._mpi import (
     check_mpi_worker_conflict,
     ensure_dir,
@@ -38,34 +37,25 @@ from ._pool import (
     InferPool,
     attach_precomputed_posterior_eval,
     can_precompute_posterior,
-    safe_loglike_value,
+    eval_loglike_serial_batch,
+    eval_prior_batch,
     suppress_blas_warnings,
     validate_n_workers,
+    validate_seed,
 )
 
 # UltraNest enforces strictly finite log-likelihood values in its pre-check.
 _ULTRANEST_NONFINITE = -1e100
 
 
-def _eval_prior_batch(infer, u):
-    """Apply ``infer.prior_transform`` to a 2D ``(N, D)`` unit-cube batch."""
+def _validate_step_sampler(step_sampler):
+    """Reject unsupported string ``step_sampler`` options before mutating state."""
 
-    arr = np.asarray(u, dtype=float)
-    if arr.ndim == 1:
-        return np.asarray(infer.prior_transform(arr), dtype=float)
-    return np.asarray([infer.prior_transform(row) for row in arr], dtype=float)
-
-
-def _eval_loglike_serial_batch(infer, thetas):
-    """Evaluate a 2D ``(N, D)`` batch of strictly finite log-likelihoods."""
-
-    arr = np.asarray(thetas, dtype=float)
-    if arr.ndim == 1:
-        return safe_loglike_value(infer.calc_loglike(arr), _ULTRANEST_NONFINITE)
-    out = np.empty(len(arr), dtype=float)
-    for i, row in enumerate(arr):
-        out[i] = safe_loglike_value(infer.calc_loglike(row), _ULTRANEST_NONFINITE)
-    return out
+    if isinstance(step_sampler, str) and step_sampler.lower() != 'slice':
+        raise ValueError(
+            f"Unsupported step_sampler={step_sampler!r}; expected None, 'slice', "
+            'or an UltraNest step-sampler instance.'
+        )
 
 
 def _attach_step_sampler(sampler, step_sampler, ndim):
@@ -74,18 +64,13 @@ def _attach_step_sampler(sampler, step_sampler, ndim):
     if step_sampler is None:
         return
     if isinstance(step_sampler, str):
-        if step_sampler.lower() == 'slice':
-            from ultranest import stepsampler
+        from ultranest import stepsampler
 
-            sampler.stepsampler = stepsampler.SliceSampler(
-                nsteps=max(2 * ndim, 10),
-                generate_direction=stepsampler.generate_mixture_random_direction,
-            )
-            return
-        raise ValueError(
-            f"Unsupported step_sampler={step_sampler!r}; expected None, 'slice', "
-            'or an UltraNest step-sampler instance.'
+        sampler.stepsampler = stepsampler.SliceSampler(
+            nsteps=max(2 * ndim, 10),
+            generate_direction=stepsampler.generate_mixture_random_direction,
         )
+        return
     sampler.stepsampler = step_sampler
 
 
@@ -116,7 +101,13 @@ def run_ultranest(
     sampler_kwargs=None,
     run_kwargs=None,
 ):
-    """Run ``ultranest.ReactiveNestedSampler`` on ``infer`` and return a :class:`Posterior`."""
+    """Run ``ultranest.ReactiveNestedSampler`` and return a :class:`Posterior`."""
+
+    base_seed = validate_seed(random_seed)
+    n_workers = validate_n_workers(n_workers)
+    nlive = validate_scalar('nlive', nlive, int, ge=1)
+    min_ess = validate_scalar('min_ess', min_ess, int, ge=1)
+    _validate_step_sampler(step_sampler)
 
     try:
         import ultranest
@@ -128,8 +119,23 @@ def run_ultranest(
 
     from ..analyzer import Posterior
 
-    n_workers = validate_n_workers(n_workers)
-    comm, rank, size = get_mpi_context()
+    extra_sampler_kwargs = dict(sampler_kwargs) if sampler_kwargs is not None else {}
+    extra_run_kwargs = dict(run_kwargs) if run_kwargs is not None else {}
+    user_comm = extra_sampler_kwargs.get('comm')
+    if user_comm is not None:
+        rank = int(user_comm.Get_rank()) if hasattr(user_comm, 'Get_rank') else 0
+        size = int(user_comm.Get_size()) if hasattr(user_comm, 'Get_size') else 1
+        comm = user_comm if size > 1 else None
+        if size <= 1:
+            rank, size = 0, 1
+    else:
+        extra_sampler_kwargs.pop('comm', None)
+        comm, rank, size = get_mpi_context()
+        # UltraNest <= 4.5 discovers MPI.COMM_WORLD automatically and rejects comm=;
+        # only forward comm when running multi-rank MPI and supported by the installed version.
+        if comm is not None and size > 1 and _sampler_accepts_comm(ultranest.ReactiveNestedSampler):
+            extra_sampler_kwargs['comm'] = comm
+
     check_mpi_worker_conflict(n_workers, size, 'ultranest')
 
     infer._clear_sampler_outputs()
@@ -152,26 +158,12 @@ def run_ultranest(
 
     resume_mode = ('resume' if resume else 'overwrite') if isinstance(resume, bool) else str(resume)
 
-    extra_sampler_kwargs = dict(sampler_kwargs) if sampler_kwargs is not None else {}
-    extra_run_kwargs = dict(run_kwargs) if run_kwargs is not None else {}
-    # UltraNest <= 4.5 discovers MPI.COMM_WORLD automatically and rejects comm=;
-    # only forward comm when running multi-rank MPI and supported by the installed version.
-    if (
-        comm is not None
-        and size > 1
-        and 'comm' not in extra_sampler_kwargs
-        and _sampler_accepts_comm(ultranest.ReactiveNestedSampler)
-    ):
-        extra_sampler_kwargs['comm'] = comm
-
-    if random_seed is not None:
-        base_seed = int(random_seed)
-        if not (0 <= base_seed < 2**32):
-            raise ValueError(f'random_seed must be in [0, 2**32 - 1], got {base_seed}')
+    # NOTE: UltraNest draws directly from global np.random and exposes no local RNG.
+    if base_seed is not None:
         np.random.seed((base_seed + rank) % (2**32))
 
     def prior_transform_batch(u):
-        return _eval_prior_batch(infer, u)
+        return eval_prior_batch(infer, u)
 
     precomputed = None
     with suppress_blas_warnings(), ExitStack() as stack:
@@ -184,7 +176,7 @@ def run_ultranest(
         else:
 
             def loglike_batch(thetas):
-                return _eval_loglike_serial_batch(infer, thetas)
+                return eval_loglike_serial_batch(infer, thetas, nonfinite=_ULTRANEST_NONFINITE)
 
         sampler = ultranest.ReactiveNestedSampler(
             param_names,

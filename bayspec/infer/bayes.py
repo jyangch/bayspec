@@ -15,35 +15,36 @@ class BayesInfer(Infer):
 
     All sampler backends live in :mod:`bayspec.infer.samplers` and return a
     unified :class:`~bayspec.infer.analyzer.Posterior` object. Optional
-    samplers (``nautilus``, ``ultranest``, ``dynesty``) are lazily imported.
+    samplers (``nautilus``, ``ultranest``, ``dynesty``) are lazily imported:
 
-    Quick sampler selection guide:
-        - :meth:`multinest`: Best for fast-to-medium (``< 1 ms`` to ``~10 ms``)
-          low-to-moderate dimensional models (e.g. ``cpl``, ``band``, 6D
-          ``uzsync``) launched via ``mpirun -np N`` batch jobs.
-        - :meth:`nautilus`: Best for expensive (``>= 100 ms``/eval) or strongly
-          curved/degenerate physical models (``>= 5D``, e.g. 7D ``eatssync``),
-          and for multi-core ``n_workers`` runs inside Python scripts or
-          Jupyter notebooks without ``mpirun``.
-        - :meth:`ultranest`: Best for fast low-dimensional empirical models
-          (fewest calls on single core), multimodal posteriors, and
-          referee-grade evidence/convergence checks under ``mpirun`` (pass
-          ``step_sampler='slice'`` for curved ``>= 5D`` targets, as default
-          MLFriends can stall on high-D ridges).
-        - :meth:`dynesty`: Best for pure-Python static or dynamic nested
-          sampling when avoiding compiled C/Fortran dependencies or tuning
-          posterior-vs-evidence sample allocation (``dynamic=True``).
-        - :meth:`emcee`: Best for fast local posterior exploration around a
-          good starting point and walker-trace diagnostics when Bayesian
-          evidence (``logZ``) is not needed.
+    - :meth:`multinest`: Best for fast-to-medium (``< 1 ms`` to ``~10 ms``)
+      low-to-moderate dimensional models (e.g. ``cpl``, ``band``, 6D
+      ``uzsync``) launched via ``mpirun -np N`` batch jobs.
+    - :meth:`nautilus`: Best for expensive (``>= 100 ms``/eval) or strongly
+      curved/degenerate physical models (``>= 5D``, e.g. 7D ``eatssync``),
+      and for multi-core ``n_workers`` runs inside Python scripts or Jupyter
+      notebooks without ``mpirun``.
+    - :meth:`ultranest`: Best for fast low-dimensional empirical models
+      (fewest calls on single core), multimodal posteriors, and referee-grade
+      evidence/convergence checks under ``mpirun`` (pass
+      ``step_sampler='slice'`` for curved ``>= 5D`` targets, as default
+      MLFriends can stall on high-D ridges).
+    - :meth:`dynesty`: Best for pure-Python static or dynamic nested sampling
+      when avoiding compiled C/Fortran dependencies or tuning
+      posterior-vs-evidence sample allocation (``dynamic=True``).
+    - :meth:`emcee`: Best for fast local posterior exploration around a good
+      starting point and walker-trace diagnostics when Bayesian evidence
+      (``logZ``) is not needed.
 
-    Note on parallelism:
+    Note:
         Both ``n_workers > 1`` pools and native multi-rank MPI automatically
         parallelise post-sampling :class:`~bayspec.infer.analyzer.Posterior`
         pointwise evaluations as well. Worker pools serialise the inference
         object once at startup; custom callbacks should pass runtime state via
         closures or instance attributes rather than mutating module-level
-        globals in external imported modules.
+        globals in external imported modules. Scripts using ``n_workers > 1``
+        must run the fit under ``if __name__ == '__main__':``, because each
+        worker re-imports the main script.
     """
 
     def __init__(self, pairs=None):
@@ -61,9 +62,41 @@ class BayesInfer(Infer):
             'logevidence_err',
             'mcmc_chain',
             'sampler_type',
-            '_precomputed_sample_eval',
+            '_precomputed_posterior_eval',
         ):
             self.__dict__.pop(attr, None)
+
+    def _validate_free_priors(self, *, need_transform=True):
+        """Ensure every free parameter has a prior when default prior hooks are used."""
+
+        self._sync_free()
+        if not (hasattr(self, '_free_par') and hasattr(self, '_free_params')):
+            return
+
+        has_custom_logprior = (
+            getattr(self, '_logprior_func', None) is not None
+            or type(self).calc_logprior is not Infer.calc_logprior
+        )
+        has_custom_ppf = (
+            getattr(self, '_prior_transform_func', None) is not None
+            or type(self).prior_transform is not Infer.prior_transform
+        )
+        need_logprior = not has_custom_logprior
+        need_ppf = need_transform and not has_custom_ppf
+        if not (need_logprior or need_ppf):
+            return
+
+        missing = [
+            f'#{row["par#"]} ({row["Component"]}.{row["Parameter"]})'
+            for row, par in zip(self.free_params, self.free_par.values(), strict=True)
+            if par.prior is None
+        ]
+        if missing:
+            raise ValueError(
+                'Bayesian sampling requires a prior for every free parameter; '
+                f'missing prior on {", ".join(missing)}. '
+                'Assign par.prior (or freeze the parameter) before sampling.'
+            )
 
     def multinest(
         self,
@@ -77,15 +110,13 @@ class BayesInfer(Infer):
     ):
         """Run MultiNest and return a :class:`Posterior` wrapping the result.
 
-        Advantages / when to use:
-            Fast, mature ellipsoidal nested sampling with native Fortran MPI
-            parallelism (``OMP_NUM_THREADS=1 mpirun -np N python run.py``).
-            Excels on fast-to-medium (``< 1 ms`` to ``~10 ms``/eval)
-            low-to-moderate dimensional models (``pl``, ``cpl``, ``band``,
-            ``bb``, and 6D ``uzsync``) in scripted MPI batch fits. On
-            expensive curved high-D physical posteriors (``>= 100 ms``/eval,
-            e.g. 7D ``eatssync``) or interactive notebooks without ``mpirun``,
-            prefer :meth:`nautilus`.
+        Fast, mature ellipsoidal nested sampling with native Fortran MPI
+        parallelism (``OMP_NUM_THREADS=1 mpirun -np N python run.py``). Excels
+        on fast-to-medium (``< 1 ms`` to ``~10 ms``/eval) low-to-moderate
+        dimensional models (``pl``, ``cpl``, ``band``, ``bb``, and 6D
+        ``uzsync``) in scripted MPI batch fits. On expensive curved high-D
+        physical posteriors (``>= 100 ms``/eval, e.g. 7D ``eatssync``) or
+        interactive notebooks without ``mpirun``, prefer :meth:`nautilus`.
 
         Args:
             nlive: Number of live points.
@@ -102,6 +133,7 @@ class BayesInfer(Infer):
             A :class:`~bayspec.infer.analyzer.Posterior`.
         """
 
+        self._validate_free_priors()
         return run_multinest(
             self,
             nlive=nlive,
@@ -128,23 +160,21 @@ class BayesInfer(Infer):
         sampler_kwargs=None,
         run_kwargs=None,
     ):
-        """Run Nautilus neural-network-guided nested sampling and return a :class:`Posterior`.
+        """Run Nautilus importance nested sampling and return a :class:`Posterior`.
 
-        Advantages / when to use:
-            Excels on expensive likelihoods (``>= 10 ms``/eval, especially
-            ``>= 100 ms``/eval) and strongly curved or degenerate physical
-            models with ``>= 2`` free parameters (especially ``>= 5D``, e.g.
-            7D ``eatssync``). In 16-core benchmarks, adaptive neural bounds
-            beat MultiNest by >2x on 7D ``eatssync`` and lead on 6D ``uzsync``
-            whenever ``mpirun`` is unavailable (e.g. Jupyter notebooks), with
-            HDF5 checkpointing. Requires at least 2 free parameters (use
-            :meth:`ultranest`, :meth:`dynesty`, or :meth:`multinest` for 1D
-            fits); on fast (``< 1 ms``) low-D empirical models,
-            :meth:`ultranest`, :meth:`multinest`, or :meth:`dynesty` avoids
-            the ~15-70 s neural-network training overhead, and scripted HPC
-            runs at ``~10 ms``/eval can be faster with MPI :meth:`multinest`.
-            Reported ``logevidence_err`` uses Nautilus's ``1 / sqrt(n_eff)``
-            approximation for converged runs.
+        Excels on expensive likelihoods (``>= 10 ms``/eval, especially
+        ``>= 100 ms``/eval) and strongly curved or degenerate physical models
+        with ``>= 2`` free parameters (especially ``>= 5D``, e.g. 7D
+        ``eatssync``). In 16-core benchmarks, adaptive neural bounds beat
+        MultiNest by >2x on 7D ``eatssync`` and lead on 6D ``uzsync`` whenever
+        ``mpirun`` is unavailable (e.g. Jupyter notebooks), with HDF5
+        checkpointing. Requires at least 2 free parameters (use
+        :meth:`ultranest`, :meth:`dynesty`, or :meth:`multinest` for 1D fits);
+        on fast (``< 1 ms``) low-D empirical models, :meth:`ultranest`,
+        :meth:`multinest`, or :meth:`dynesty` avoids the ~15-70 s
+        neural-network training overhead, and scripted HPC runs at ``~10 ms``
+        can be faster with MPI :meth:`multinest`. Reported ``logevidence_err``
+        uses Nautilus's ``1 / sqrt(n_eff)`` approximation for converged runs.
 
         Args:
             nlive: Number of live points.
@@ -168,6 +198,7 @@ class BayesInfer(Infer):
             A :class:`~bayspec.infer.analyzer.Posterior`.
         """
 
+        self._validate_free_priors()
         return run_nautilus(
             self,
             nlive=nlive,
@@ -201,15 +232,14 @@ class BayesInfer(Infer):
     ):
         """Run UltraNest reactive nested sampling and return a :class:`Posterior`.
 
-        Advantages / when to use:
-            Excels on fast low-dimensional empirical models (``~2-5D``, fewest
-            calls and fastest single-core runtime in benchmarks), multimodal
-            or non-Gaussian targets needing conservative bootstrap evidence
-            uncertainties and insertion-order convergence diagnostics, and
-            referee-grade cross-checks under native MPI
-            (``OMP_NUM_THREADS=1 mpirun -np N python -m mpi4py run.py``). For
-            curved ``>= 5D`` targets, set ``step_sampler='slice'`` or prefer
-            :meth:`nautilus`.
+        Excels on fast low-dimensional empirical models (``~2-5D``, fewest
+        calls and fastest single-core runtime in benchmarks), multimodal or
+        non-Gaussian targets needing conservative bootstrap evidence
+        uncertainties and insertion-order convergence diagnostics, and
+        referee-grade cross-checks under native MPI
+        (``OMP_NUM_THREADS=1 mpirun -np N python -m mpi4py run.py``). For
+        curved ``>= 5D`` targets, set ``step_sampler='slice'`` or prefer
+        :meth:`nautilus`.
 
         Args:
             nlive: Minimum number of live points (``min_num_live_points``).
@@ -234,6 +264,7 @@ class BayesInfer(Infer):
             A :class:`~bayspec.infer.analyzer.Posterior`.
         """
 
+        self._validate_free_priors()
         return run_ultranest(
             self,
             nlive=nlive,
@@ -267,14 +298,12 @@ class BayesInfer(Infer):
     ):
         """Run dynesty static or dynamic nested sampling and return a :class:`Posterior`.
 
-        Advantages / when to use:
-            Pure-Python nested sampling requiring no compiled Fortran/C
-            libraries. Excels on low-to-moderate dimensional empirical models
-            and when explicitly balancing posterior precision vs evidence
-            precision via ``dynamic=True``. On strongly curved ``>= 6D``
-            posteriors, default ``bound='multi', sample='auto'`` may suffer
-            ellipsoid enlargement; switch to ``sample='rslice'``/``'rwalk'``
-            or prefer :meth:`nautilus`.
+        Pure-Python nested sampling requiring no compiled Fortran/C libraries.
+        Excels on low-to-moderate dimensional empirical models and when
+        explicitly balancing posterior precision vs evidence precision via
+        ``dynamic=True``. On strongly curved ``>= 6D`` posteriors, default
+        ``bound='multi', sample='auto'`` may suffer ellipsoid enlargement;
+        switch to ``sample='rslice'``/``'rwalk'`` or prefer :meth:`nautilus`.
 
         Args:
             nlive: Live points (``nlive_init`` when ``dynamic=True``).
@@ -298,6 +327,7 @@ class BayesInfer(Infer):
             A :class:`~bayspec.infer.analyzer.Posterior`.
         """
 
+        self._validate_free_priors()
         return run_dynesty(
             self,
             nlive=nlive,
@@ -325,14 +355,12 @@ class BayesInfer(Infer):
     ):
         """Run emcee and return a :class:`Posterior` wrapping the flattened chain.
 
-        Advantages / when to use:
-            Affine-invariant ensemble MCMC retaining the full walker chain
-            (``mcmc_chain``) for trace inspection (``Plot.emcee_walker``).
-            Excels at fast local posterior exploration around a known good
-            starting point (e.g. after ``MaxLikeFit.iminuit()``) when Bayesian
-            evidence (``logZ``) is not needed. Does not compute ``logZ`` and
-            is less efficient than nested samplers on multimodal or strongly
-            curved posteriors.
+        Affine-invariant ensemble MCMC retaining the full walker chain
+        (``mcmc_chain``) for trace inspection (``Plot.emcee_walker``). Excels
+        at fast local posterior exploration around a known good starting point
+        (e.g. after ``MaxLikeFit.iminuit()``) when Bayesian evidence (``logZ``)
+        is not needed. Does not compute ``logZ`` and is less efficient than
+        nested samplers on multimodal or strongly curved posteriors.
 
         Args:
             nstep: Number of MCMC steps per walker.
@@ -347,6 +375,7 @@ class BayesInfer(Infer):
             A :class:`~bayspec.infer.analyzer.Posterior`.
         """
 
+        self._validate_free_priors(need_transform=False)
         return run_emcee(
             self,
             nstep=nstep,

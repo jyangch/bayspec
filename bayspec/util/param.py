@@ -50,6 +50,16 @@ class Par:
         self.unit = unit
         self.mates = set()
 
+    def __setstate__(self, state):
+
+        state = dict(state)
+        if '_frozen' not in state:
+            state['_frozen'] = bool(state.pop('frozen', isinstance(self, Cfg)))
+        else:
+            state.pop('frozen', None)
+        state.setdefault('_struct_version', 0)
+        self.__dict__.update(state)
+
     @property
     def val(self):
 
@@ -114,12 +124,16 @@ class Par:
 
     @frozen.setter
     def frozen(self, new_frozen):
-        """Set the frozen state and bump ``struct_version`` when it changes."""
+        """Set the frozen state, propagate to linked mates, and bump ``struct_version``."""
 
         new_flag = bool(new_frozen)
         if new_flag != self._frozen:
             self._frozen = new_flag
             self._bump_struct_version()
+
+        for mate in self.mates:
+            if mate.frozen != self._frozen:
+                mate.frozen = self._frozen
 
     @property
     def prior(self):
@@ -189,8 +203,9 @@ class Par:
     def link(self, other):
         """Link this parameter with ``other`` to keep them synchronized.
 
-        After linking, setting ``val``/``prior``/``post`` on either side
-        propagates to every mate in the group.
+        After linking, setting ``val``/``frozen``/``prior``/``post`` on either
+        side propagates to every mate in the group. If either side is already
+        frozen, the entire linked component becomes frozen.
 
         Args:
             other: Another ``Par`` instance to link with.
@@ -211,6 +226,8 @@ class Par:
             self._bump_linked_struct_version(other)
 
         self.val = self._val
+        if self._frozen or other._frozen:
+            self.frozen = True
         self.prior = self._prior
         self.post = self._post
 

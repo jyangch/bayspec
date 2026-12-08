@@ -4,8 +4,7 @@ Implements the Gaussian (``Gstat``), Poisson (``Pstat``), Poisson-source
 plus Poisson-background (``PPstat``/``cstat``), Poisson-source plus
 Gaussian-background (``PGstat``) statistics, and the background-marginalized
 variant of the last (``PGstatMarg``). ``Statistic`` exposes the
-Numba-accelerated implementation; ``StatisticNB`` remains as a compatibility
-alias.
+Numba-accelerated dispatch table.
 
 Every statistic takes the same keyword arguments (``S``, ``B``, ``m``,
 ``ts``, ``tb``, ``sigma_S``, ``sigma_B``) and returns a
@@ -410,6 +409,3 @@ class Statistic:
         )
 
         return StatisticResult(pointwise_loglike, pointwise_sign)
-
-
-StatisticNB = Statistic

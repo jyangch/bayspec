@@ -1,7 +1,7 @@
 """Inference layer: model-data pairing, statistics, samplers, and analyzers."""
 
 from .pair import Pair
-from .statistic import Statistic, StatisticNB, StatisticResult
+from .statistic import Statistic, StatisticResult
 from .infer import Infer
 from .bayes import BayesInfer
 from .maxlike import MaxLikeFit
