@@ -9,8 +9,6 @@ initialisation overhead or suffer fork/spawn conflicts.
 import os
 import sys
 
-import numpy as np
-
 _MPI_RANK_ENVS = (
     'OMPI_COMM_WORLD_RANK',
     'PMI_RANK',
@@ -170,56 +168,13 @@ def reject_uncoordinated_mpi(rank, size, sampler_name):
         )
 
 
-def eval_posterior_sample_mpi(infer, param_sample, comm, rank, size):
-    """Shard ``param_sample`` across MPI ranks and gather ``(pw_loglike, logprior)``.
+def require_single_rank(n_workers, sampler_name):
+    """Reject MPI launches that a non-MPI sampler cannot coordinate.
 
-    Preserves exact row ordering and bit-for-bit values relative to serial
-    evaluation while eliminating redundant per-rank post-processing. Any
-    rank-local error is propagated via ``allgather`` so no peer hangs.
+    Combines :func:`check_mpi_worker_conflict` and
+    :func:`reject_uncoordinated_mpi` for the current MPI context.
     """
 
-    arr = np.asarray(param_sample, dtype=float)
-    if arr.ndim != 2 or len(arr) == 0:
-        raise ValueError(f'param_sample must be a non-empty 2D array, got shape {arr.shape}')
-
-    chunks = np.array_split(arr, size)
-    local_chunk = chunks[rank]
-
-    par_now = None
-    local_exc = None
-    try:
-        par_now = [par.val for par in infer.free_par.values()]
-        if len(local_chunk) == 0:
-            local_payload = ('ok', (None, np.empty(0, dtype=float)))
-        else:
-            local_pw_loglike = np.vstack(
-                [np.array(infer.calc_pointwise_loglike(row), dtype=float, copy=True) for row in local_chunk]
-            )
-            local_logprior = np.asarray([infer.calc_logprior(row) for row in local_chunk], dtype=float)
-            local_payload = ('ok', (local_pw_loglike, local_logprior))
-    except Exception as e:
-        local_exc = e
-        local_payload = ('err', (rank, type(e).__name__, str(e)))
-    finally:
-        if par_now is not None:
-            try:
-                infer.at_par(par_now)
-            except Exception as restore_exc:
-                if local_exc is None:
-                    local_exc = restore_exc
-                    local_payload = (
-                        'err',
-                        (rank, type(restore_exc).__name__, str(restore_exc)),
-                    )
-
-    gathered = comm.allgather(local_payload)
-    for status, detail in gathered:
-        if status == 'err':
-            if local_exc is not None:
-                raise local_exc
-            err_rank, exc_name, exc_msg = detail
-            raise RuntimeError(f'MPI rank {err_rank} failed during posterior evaluation ({exc_name}): {exc_msg}')
-
-    pw_loglike = np.vstack([detail[0] for _, detail in gathered if detail[0] is not None])
-    logprior = np.concatenate([detail[1] for _, detail in gathered])
-    return pw_loglike, logprior
+    _, rank, size = get_mpi_context()
+    check_mpi_worker_conflict(n_workers, size, sampler_name)
+    reject_uncoordinated_mpi(rank, size, sampler_name)

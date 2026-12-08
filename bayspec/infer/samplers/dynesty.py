@@ -25,13 +25,13 @@ import os
 
 import numpy as np
 
-from ...util.tools import JsonEncoder, validate_scalar
-from ._mpi import check_mpi_worker_conflict, get_mpi_context, reject_uncoordinated_mpi
+from ...util.tools import json_dump, validate_scalar
+from ._mpi import require_single_rank
 from ._pool import (
     InferPool,
-    attach_precomputed_posterior_eval,
     bind_worker_infer,
-    can_precompute_posterior,
+    precompute_posterior,
+    publish_posterior,
     resample_equal_weighted,
     suppress_blas_warnings,
     validate_n_workers,
@@ -174,16 +174,22 @@ def run_dynesty(
             "BayesInfer.dynesty requires optional dependency 'dynesty'. Install it with `pip install dynesty`."
         ) from e
 
-    from ..analyzer import Posterior
+    require_single_rank(n_workers, 'dynesty')
 
-    _, rank, size = get_mpi_context()
-    check_mpi_worker_conflict(n_workers, size, 'dynesty')
-    reject_uncoordinated_mpi(rank, size, 'dynesty')
+    sampler_opts = dict(sampler_kwargs or {})
+    run_opts = dict(run_kwargs or {})
+    if dynamic:
+        # initial and batch live points follow nlive and dlogz unless run_kwargs overrides them
+        run_opts.setdefault('nlive_init', nlive)
+        run_opts.setdefault('nlive_batch', max(100, nlive // 4))
+        run_opts.setdefault('dlogz_init', dlogz)
+    elif 'dlogz' in run_opts:
+        raise TypeError("run_kwargs must not repeat 'dlogz'; pass it through the dlogz argument")
+    else:
+        run_opts['dlogz'] = dlogz
+    effective_dlogz = run_opts['dlogz_init' if dynamic else 'dlogz']
 
-    infer._clear_sampler_outputs()
-    infer.sampler_type = 'nested'
-
-    infer._you_free()
+    infer._begin_sampler_run('nested')
 
     ndim = infer.free_nparams
     sampler_rng = np.random.default_rng(random_seed)
@@ -200,20 +206,9 @@ def run_dynesty(
         checkpoint_file = savepath_prefix + checkpoint_name
         stats_path = savepath_prefix + stats_name
 
-    extra_sampler_kwargs = dict(sampler_kwargs) if sampler_kwargs is not None else {}
-    extra_run_kwargs = dict(run_kwargs) if run_kwargs is not None else {}
-
     sampler_cls = dynesty.DynamicNestedSampler if dynamic else dynesty.NestedSampler
 
-    def _dynamic_run_opts():
-        opts = dict(extra_run_kwargs)
-        opts.setdefault('nlive_init', int(nlive))
-        opts.setdefault('nlive_batch', max(100, int(nlive) // 4))
-        opts.setdefault('dlogz_init', dlogz)
-        return opts
-
     resumed_finished = False
-    precomputed = None
     with suppress_blas_warnings(), ExitStack() as stack:
         infer_pool = None
         if n_workers > 1:
@@ -234,71 +229,29 @@ def run_dynesty(
                     f'match current free_nparams ({ndim}); set resume=False or use a new savepath'
                 )
             _sync_restored_queue_size(sampler, pool, queue_size)
-            if _dynesty_is_finished(sampler, dynamic):
-                resumed_finished = True
-            elif dynamic:
-                sampler.run_nested(
-                    print_progress=verbose,
-                    checkpoint_file=checkpoint_file,
-                    resume=True,
-                    **_dynamic_run_opts(),
-                )
-            else:
-                sampler.run_nested(
-                    dlogz=dlogz,
-                    print_progress=verbose,
-                    checkpoint_file=checkpoint_file,
-                    resume=True,
-                    **extra_run_kwargs,
-                )
+            resumed_finished = _dynesty_is_finished(sampler, dynamic)
         else:
-            if dynamic:
-                sampler = sampler_cls(
-                    worker_loglike,
-                    worker_prior_transform,
-                    ndim,
-                    nlive=int(nlive),
-                    bound=bound,
-                    sample=sample,
-                    rstate=sampler_rng,
-                    pool=pool,
-                    queue_size=queue_size,
-                    **extra_sampler_kwargs,
-                )
-                sampler.run_nested(
-                    print_progress=verbose,
-                    checkpoint_file=checkpoint_file,
-                    **_dynamic_run_opts(),
-                )
-            else:
-                sampler = sampler_cls(
-                    worker_loglike,
-                    worker_prior_transform,
-                    ndim,
-                    nlive=int(nlive),
-                    bound=bound,
-                    sample=sample,
-                    rstate=sampler_rng,
-                    pool=pool,
-                    queue_size=queue_size,
-                    **extra_sampler_kwargs,
-                )
-                sampler.run_nested(
-                    dlogz=dlogz,
-                    print_progress=verbose,
-                    checkpoint_file=checkpoint_file,
-                    **extra_run_kwargs,
-                )
+            sampler = sampler_cls(
+                worker_loglike,
+                worker_prior_transform,
+                ndim,
+                nlive=nlive,
+                bound=bound,
+                sample=sample,
+                rstate=sampler_rng,
+                pool=pool,
+                queue_size=queue_size,
+                **sampler_opts,
+            )
+        if not resumed_finished:
+            sampler.run_nested(print_progress=verbose, checkpoint_file=checkpoint_file, resume=restoring, **run_opts)
 
         results = sampler.results
         log_weights = np.asarray(results.logwt, dtype=float)
         logz = float(results.logz[-1])
         logz_err = float(results.logzerr[-1])
         posterior_sample, ess = resample_equal_weighted(results.samples, log_weights, rng=resample_rng)
-
-        if infer_pool is not None and can_precompute_posterior(infer) and len(posterior_sample) > 0:
-            pw_loglike, logprior = infer_pool.eval_posterior_sample(posterior_sample)
-            precomputed = (posterior_sample, pw_loglike, logprior)
+        precomputed = precompute_posterior(infer, posterior_sample, infer_pool)
 
     infer.logevidence = logz
     infer.logevidence_err = logz_err
@@ -312,7 +265,6 @@ def run_dynesty(
         existing_stats = _read_existing_stats(stats_path) if resumed_finished else None
         if existing_stats is not None and existing_stats.get('dynamic') != bool(dynamic):
             existing_stats = None
-        effective_dlogz = _dynamic_run_opts()['dlogz_init'] if dynamic else dlogz
         recorded_dlogz = (
             float(existing_stats['dlogz'])
             if existing_stats is not None and 'dlogz' in existing_stats
@@ -330,8 +282,6 @@ def run_dynesty(
             'logevidence': logz,
             'logevidence_err': logz_err,
         }
-        with open(stats_path, 'w') as f:
-            json.dump(stats, f, indent=4, cls=JsonEncoder)
+        json_dump(stats, stats_path)
 
-    with attach_precomputed_posterior_eval(infer, precomputed):
-        return Posterior(infer)
+    return publish_posterior(infer, precomputed)

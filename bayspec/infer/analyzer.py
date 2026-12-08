@@ -27,7 +27,7 @@ from scipy.special import logsumexp
 from ..model._xspec_state import capture_xspec_state, xspec_state_context
 from ..util.info import Info
 from ..util.post import Post
-from ..util.tools import clear_memoized, json_dump, memoized
+from ..util.tools import clear_memoized, json_dump, memoized, sample_statistic
 from .bayes import BayesInfer
 from .infer import Infer
 from .maxlike import MaxLikeFit
@@ -46,7 +46,8 @@ def _preserve_external_attr(val, memo):
         return
     try:
         memo[id(val)] = copy.deepcopy(val, memo)
-    except Exception:
+    except (TypeError, copy.Error):
+        # unpicklable handles (open files, h5py objects) raise these: share them instead
         memo[id(val)] = val
 
 
@@ -68,22 +69,17 @@ def _clone_infer_snapshot(infer):
 
     memo = {}
     for key, val in infer.__dict__.items():
-        if key in (
-            'mcmc_chain',
-            'posterior_sample',
-            'bootstrap_sample',
-            '_precomputed_posterior_eval',
-        ) or isinstance(val, types.ModuleType):
+        if key in ('mcmc_chain', 'posterior_sample', 'bootstrap_sample') or isinstance(val, types.ModuleType):
             memo[id(val)] = val
         else:
             _preserve_external_attr(val, memo)
 
-    for md in getattr(infer, 'Model', ()):
-        for mo in getattr(md, 'mdicts', {}).values():
-            for val in getattr(mo, '__dict__', {}).values():
+    for md in infer.Model:
+        for mo in md.mdicts.values():
+            for val in vars(mo).values():
                 _preserve_external_attr(val, memo)
 
-    for data in getattr(infer, 'Data', ()):
+    for data in infer.Data:
         _share_data_arrays(data, memo)
         for unit in data.data.values():
             _share_data_arrays(unit, memo)
@@ -115,6 +111,8 @@ class SampleAnalyzer(Infer):
     sample_attribute = None
     analyzer_type = 'Sample Analysis Results'
     save_prefix = 'sample'
+
+    # ---- snapshot & lifecycle ----
 
     def __init__(self, infer):
         """Absorb ``infer`` and populate the free-parameter posteriors.
@@ -154,27 +152,19 @@ class SampleAnalyzer(Infer):
         old_dict = self.__dict__.copy()
         old_bound = set(old_dict.get('_bound_keys', ()))
         base_keys = set(old_dict) - old_bound
-        all_pars = getattr(new_infer, 'par', None)
-        tracked = list((all_pars or getattr(new_infer, '_free_par', {})).values())
         seen = {}
-        stack = list(tracked)
+        stack = list(new_infer.par.values())
         while stack:
             cur = stack.pop()
             if id(cur) in seen:
                 continue
-            mset = set(getattr(cur, 'mates', ()))
-            seen[id(cur)] = (cur, cur.val, mset, getattr(cur, 'post', None))
+            mset = set(cur.mates)
+            seen[id(cur)] = (cur, cur.val, mset, cur.post)
             stack.extend(mset)
         old_pars = list(seen.values())
 
         try:
-            for key in old_bound | {
-                '_npoint_snapshot',
-                '_npoint_list_snapshot',
-                '_stat_snapshot',
-                '_max_loglike_snapshot',
-                '_synced_rebn',
-            }:
+            for key in old_bound | {'_npoint_snapshot', '_stat_snapshot', '_max_loglike_snapshot', '_synced_rebn'}:
                 self.__dict__.pop(key, None)
             clear_memoized(self)
 
@@ -189,15 +179,149 @@ class SampleAnalyzer(Infer):
             self.__dict__.clear()
             self.__dict__.update(old_dict)
             for pr, _, _, _ in old_pars:
-                if hasattr(pr, 'mates'):
-                    pr.mates = set()
+                pr.mates = set()
             for pr, val, _, _ in old_pars:
                 pr.val = val
             for pr, _, mset, post in old_pars:
-                if hasattr(pr, 'mates'):
-                    pr.mates = mset
+                pr.mates = mset
                 pr.post = post
             raise
+
+    def _check_sample(self):
+        """Load parameter draws and eagerly evaluate their probability terms."""
+
+        clear_memoized(self)
+
+        if self.sample_attribute is None:
+            raise AttributeError('sample_attribute is not defined')
+
+        sample = getattr(self, self.sample_attribute, None)
+        if sample is None:
+            raise AttributeError(f'{self.sample_attribute} is not available')
+
+        sample = np.asarray(sample, dtype=float)
+        if sample.ndim != 2:
+            raise ValueError(f'{self.sample_attribute} is expected to be a 2D array')
+
+        if sample.shape[1] != self.free_nparams:
+            raise ValueError(f'{self.sample_attribute} is expected to have {self.free_nparams} columns')
+
+        self.param_sample = sample.copy()
+
+        source = self._infer
+        precomputed = self.__dict__.pop('_precomputed_posterior_eval', None)
+        source.__dict__.pop('_precomputed_posterior_eval', None)
+
+        expected_npoint = None
+        if self.Pair or self._source_overrides('npoint'):
+            expected_npoint = int(source.npoint)
+
+        use_precomputed = False
+        if isinstance(precomputed, tuple) and len(precomputed) == 3:
+            cached_sample, cached_pw_loglike, cached_logprior = precomputed
+            cached_sample = np.asarray(cached_sample, dtype=float)
+            cached_pw_loglike = np.asarray(cached_pw_loglike, dtype=float)
+            cached_logprior = np.asarray(cached_logprior, dtype=float)
+            if (
+                cached_sample.shape == self.param_sample.shape
+                and np.array_equal(cached_sample, self.param_sample, equal_nan=True)
+                and cached_pw_loglike.ndim == 2
+                and cached_pw_loglike.shape[0] == len(self.param_sample)
+                and cached_pw_loglike.shape[1] > 0
+                and (expected_npoint is None or cached_pw_loglike.shape[1] == expected_npoint)
+                and cached_logprior.shape == (len(self.param_sample),)
+            ):
+                self.pointwise_loglike_sample = cached_pw_loglike.copy()
+                self.logprior_sample = cached_logprior.copy()
+                use_precomputed = True
+
+        custom_ll = self._source_overrides('calc_loglike')
+        custom_lp = self._source_overrides('calc_logprob')
+        if not use_precomputed or custom_ll or custom_lp:
+            par_now = [par.val for par in source.free_par.values()]
+            try:
+                if not use_precomputed:
+                    self.pointwise_loglike_sample = self._calc_pointwise_loglike_sample()
+                    self.logprior_sample = self._calc_logprior_sample()
+                if custom_ll:
+                    self.loglike_sample = np.asarray([source.calc_loglike(th) for th in self.param_sample], dtype=float)
+                else:
+                    self.loglike_sample = np.sum(self.pointwise_loglike_sample, axis=1)
+                if custom_lp:
+                    self.logprob_sample = np.asarray([source.calc_logprob(th) for th in self.param_sample], dtype=float)
+                else:
+                    self.logprob_sample = self.loglike_sample + self.logprior_sample
+            finally:
+                source.at_par(par_now)
+        else:
+            self.loglike_sample = np.sum(self.pointwise_loglike_sample, axis=1)
+            self.logprob_sample = self.loglike_sample + self.logprior_sample
+
+        self._npoint_snapshot = int(self.pointwise_loglike_sample.shape[1])
+
+    def _calc_pointwise_loglike_sample(self):
+        """Evaluate fitted-channel log-likelihoods for every parameter draw."""
+
+        return np.vstack(
+            [np.array(self._infer.calc_pointwise_loglike(theta), dtype=float, copy=True) for theta in self.param_sample]
+        )
+
+    def _calc_logprior_sample(self):
+        """Evaluate the joint log-prior for every parameter draw."""
+
+        return np.asarray([self._infer.calc_logprior(theta) for theta in self.param_sample], dtype=float)
+
+    def _capture_snapshot(self):
+        """Detach an isolated evaluation clone from ``self._infer`` and freeze summaries."""
+
+        source_infer = self._infer
+        eval_infer = _clone_infer_snapshot(source_infer)
+        self._install_eval_clone(eval_infer, source_infer)
+        self._capture_stat_snapshot()
+
+    def _install_eval_clone(self, eval_infer, live_infer, *, copy_posts=True):
+        """Bind isolated ``eval_infer`` state onto ``self`` and keep ``live_infer`` as source."""
+
+        skip_keys = {'mcmc_chain', 'posterior_sample', 'bootstrap_sample'}
+        for key, val in eval_infer.__dict__.items():
+            if key not in skip_keys:
+                self.__dict__[key] = val
+        self._eval_infer = eval_infer
+        self._infer = live_infer
+        if copy_posts:
+            self._posts = [pr.post for pr in self._free_par.values()]
+        # live Data references, only read by _sync_live_rebin for display rebinning
+        self._live_data = list(live_infer.Data)
+        self._synced_rebn = {
+            (i, key): unit.rebn for i, data in enumerate(self._live_data) for key, unit in data.data.items()
+        }
+        self._xspec_snapshot = capture_xspec_state()
+
+    def _source_overrides(self, *names):
+        """Return True when the source Infer's class overrides any ``Infer`` member in ``names``."""
+
+        source_cls = type(self._infer)
+
+        return any(getattr(source_cls, name) is not getattr(Infer, name) for name in names)
+
+    def _uses_custom_likelihood(self):
+        """Return True when a likelihood callback or override applies, or no pair exists."""
+
+        return (
+            self._loglike_func is not None
+            or self._source_overrides('calc_pointwise_loglike', 'calc_loglike')
+            or not self.Pair
+        )
+
+    def _capture_stat_snapshot(self):
+        """Freeze the fit-statistic table without evaluating custom likelihoods."""
+
+        if self._uses_custom_likelihood():
+            self._stat_snapshot = self._custom_stat_snapshot()
+            return
+
+        with self._replay_state(theta=self.par_best):
+            self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
 
     def _custom_stat_snapshot(self):
         """Build a summary stat table when a custom likelihood callback is active."""
@@ -215,63 +339,6 @@ class SampleAnalyzer(Infer):
                 ('Bins', [npt, npt]),
             ]
         )
-
-    def _uses_custom_likelihood(self):
-        """Return True when custom likelihood overrides or empty pairs apply."""
-
-        target = getattr(self, '_eval_infer', None)
-        has_sub_ll = (
-            isinstance(target, Infer)
-            and not isinstance(target, SampleAnalyzer)
-            and (
-                type(target).calc_pointwise_loglike is not Infer.calc_pointwise_loglike
-                or type(target).calc_loglike is not Infer.calc_loglike
-            )
-        )
-        return getattr(self, '_loglike_func', None) is not None or has_sub_ll or not getattr(self, 'Pair', None)
-
-    def _capture_stat_snapshot(self):
-        """Freeze the fit-statistic table without evaluating custom likelihoods."""
-
-        if self._uses_custom_likelihood():
-            self._stat_snapshot = self._custom_stat_snapshot()
-            return
-
-        if hasattr(self, 'Data') and hasattr(self, 'Model') and hasattr(self, 'Pair'):
-            with self._replay_state(theta=self.par_best):
-                self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
-
-    def _install_eval_clone(self, eval_infer, live_infer, *, copy_posts=True):
-        """Bind isolated ``eval_infer`` state onto ``self`` and keep ``live_infer`` as source."""
-
-        skip_keys = {'mcmc_chain', 'posterior_sample', 'bootstrap_sample'}
-        for key, val in eval_infer.__dict__.items():
-            if key not in skip_keys:
-                self.__dict__[key] = val
-        self._eval_infer = eval_infer
-        self._infer = live_infer
-        if copy_posts and hasattr(self, '_free_par') and len(self._free_par) == len(getattr(self, '_posts', ())):
-            cloned_posts = [pr.post for pr in self._free_par.values()]
-            if all(p is not None for p in cloned_posts):
-                self._posts = cloned_posts
-        # live Data references, only read by _sync_live_rebin for display rebinning
-        self._live_data = list(getattr(live_infer, 'Data', ()))
-        self._synced_rebn = {
-            (i, key): getattr(unit, '_rebn', None)
-            for i, data in enumerate(self._live_data)
-            for key, unit in (getattr(data, 'data', None) or {}).items()
-        }
-        if hasattr(self, 'Pair') and len(self.Pair) > 0:
-            self._npoint_list_snapshot = np.asarray(super().npoint_list, dtype=int).copy()
-        self._xspec_snapshot = capture_xspec_state()
-
-    def _capture_snapshot(self):
-        """Detach an isolated evaluation clone from ``self._infer`` and freeze summaries."""
-
-        source_infer = self._infer
-        eval_infer = _clone_infer_snapshot(source_infer)
-        self._install_eval_clone(eval_infer, source_infer)
-        self._capture_stat_snapshot()
 
     def _backfill_legacy_state(self):
         """Migrate v0.4.6 analyzer archives into isolated evaluation snapshots."""
@@ -299,7 +366,7 @@ class SampleAnalyzer(Infer):
             and hasattr(self, 'Data')
             and all(getattr(u, '__dict__', None) for d in self.Data for u in d.data.values())
         ):
-            live_infer = self._infer if isinstance(getattr(self, '_infer', None), Infer) else self
+            live_infer = self._infer
             live_vals = [pr.val for pr in self._free_par.values()]
             snap_theta = self.par_truth if hasattr(self, '_allot_truth') else self.par_best
             try:
@@ -315,55 +382,6 @@ class SampleAnalyzer(Infer):
         self.__dict__.update(state)
         if '_eval_infer' not in self.__dict__ or '_posts' not in self.__dict__:
             self._backfill_legacy_state()
-
-    def _sync_live_rebin(self):
-        """Copy post-fit display rebinning tweaks from live ``Data`` onto this snapshot."""
-
-        live_data_list = getattr(self, '_live_data', None)
-        if not live_data_list or not hasattr(self, 'Data'):
-            return
-        synced = self.__dict__.setdefault('_synced_rebn', {})
-        for i, (live_data, own_data) in enumerate(zip(live_data_list, self.Data, strict=False)):
-            live_map = getattr(live_data, 'data', None)
-            own_map = getattr(own_data, 'data', None)
-            if not isinstance(live_map, dict) or not isinstance(own_map, dict):
-                continue
-            for key, live_unit in live_map.items():
-                own_unit = own_map.get(key)
-                if own_unit is None:
-                    continue
-                cur_rebn = getattr(live_unit, '_rebn', None)
-                if synced.get((i, key)) != cur_rebn:
-                    synced[(i, key)] = cur_rebn
-                    if getattr(own_unit, '_rebn', None) != cur_rebn:
-                        own_unit.rebn = cur_rebn
-
-    def _get_lock(self):
-        """Return a per-analyzer re-entrant lock stored outside ``__dict__``."""
-
-        with _ANALYZER_LOCKS_GUARD:
-            lock = _ANALYZER_LOCKS.get(self)
-            if lock is None:
-                lock = threading.RLock()
-                _ANALYZER_LOCKS[self] = lock
-            return lock
-
-    @contextmanager
-    def _replay_state(self, theta=None):
-        """Evaluate on this analyzer's isolated snapshot and restore its parameter vector."""
-
-        with self._get_lock():
-            self._sync_live_rebin()
-            with xspec_state_context(getattr(self, '_xspec_snapshot', None)):
-                if theta is None:
-                    yield
-                else:
-                    saved = [pr.val for pr in self._free_par.values()]
-                    try:
-                        self.at_par(theta)
-                        yield
-                    finally:
-                        self.at_par(saved)
 
     @property
     def pairs(self):
@@ -397,123 +415,7 @@ class SampleAnalyzer(Infer):
 
         return
 
-    @property
-    def npoint(self):
-        """Total number of fitted data points captured when this analyzer was built."""
-
-        snapshot = getattr(self, '_npoint_snapshot', None)
-        if snapshot is not None:
-            return snapshot
-
-        return super().npoint
-
-    @property
-    def npoint_list(self):
-        """Per-unit fitted point counts captured when this analyzer was built."""
-
-        snapshot = getattr(self, '_npoint_list_snapshot', None)
-        if snapshot is not None:
-            return snapshot.copy()
-
-        return super().npoint_list
-
-    def _check_sample(self):
-        """Load parameter draws and eagerly evaluate their probability terms."""
-
-        clear_memoized(self)
-
-        if self.sample_attribute is None:
-            raise AttributeError('sample_attribute is not defined')
-
-        sample = getattr(self, self.sample_attribute, None)
-        if sample is None:
-            raise AttributeError(f'{self.sample_attribute} is not available')
-
-        sample = np.asarray(sample, dtype=float)
-        if sample.ndim != 2:
-            raise ValueError(f'{self.sample_attribute} is expected to be a 2D array')
-
-        if sample.shape[1] != self.free_nparams:
-            raise ValueError(f'{self.sample_attribute} is expected to have {self.free_nparams} columns')
-
-        self.param_sample = sample.copy()
-
-        precomputed = self.__dict__.pop('_precomputed_posterior_eval', None)
-        if hasattr(self, '_infer') and isinstance(self._infer, Infer):
-            self._infer.__dict__.pop('_precomputed_posterior_eval', None)
-
-        infer_src = getattr(self, '_infer', None)
-        has_infer_src = isinstance(infer_src, Infer) and not isinstance(infer_src, SampleAnalyzer)
-        eval_target = infer_src if has_infer_src else self
-        expected_npoint = None
-        if (hasattr(self, 'Pair') and len(self.Pair) > 0) or (
-            has_infer_src and type(infer_src).npoint is not Infer.npoint
-        ):
-            try:
-                expected_npoint = int(eval_target.npoint)
-            except Exception:
-                expected_npoint = None
-
-        use_precomputed = False
-        if isinstance(precomputed, tuple) and len(precomputed) == 3:
-            cached_sample, cached_pw_loglike, cached_logprior = precomputed
-            cached_sample = np.asarray(cached_sample, dtype=float)
-            cached_pw_loglike = np.asarray(cached_pw_loglike, dtype=float)
-            cached_logprior = np.asarray(cached_logprior, dtype=float)
-            if (
-                cached_sample.shape == self.param_sample.shape
-                and np.array_equal(cached_sample, self.param_sample, equal_nan=True)
-                and cached_pw_loglike.ndim == 2
-                and cached_pw_loglike.shape[0] == len(self.param_sample)
-                and cached_pw_loglike.shape[1] > 0
-                and (expected_npoint is None or cached_pw_loglike.shape[1] == expected_npoint)
-                and cached_logprior.shape == (len(self.param_sample),)
-            ):
-                self.pointwise_loglike_sample = cached_pw_loglike.copy()
-                self.logprior_sample = cached_logprior.copy()
-                use_precomputed = True
-
-        custom_ll = has_infer_src and type(infer_src).calc_loglike is not Infer.calc_loglike
-        custom_lp = has_infer_src and type(infer_src).calc_logprob is not Infer.calc_logprob
-        if not use_precomputed or custom_ll or custom_lp:
-            par_now = [par.val for par in eval_target.free_par.values()]
-            try:
-                if not use_precomputed:
-                    self.pointwise_loglike_sample = self._calc_pointwise_loglike_sample()
-                    self.logprior_sample = self._calc_logprior_sample()
-                if custom_ll:
-                    self.loglike_sample = np.asarray(
-                        [eval_target.calc_loglike(th) for th in self.param_sample], dtype=float
-                    )
-                else:
-                    self.loglike_sample = np.sum(self.pointwise_loglike_sample, axis=1)
-                if custom_lp:
-                    self.logprob_sample = np.asarray(
-                        [eval_target.calc_logprob(th) for th in self.param_sample], dtype=float
-                    )
-                else:
-                    self.logprob_sample = self.loglike_sample + self.logprior_sample
-            finally:
-                eval_target.at_par(par_now)
-        else:
-            self.loglike_sample = np.sum(self.pointwise_loglike_sample, axis=1)
-            self.logprob_sample = self.loglike_sample + self.logprior_sample
-
-        self._npoint_snapshot = int(self.pointwise_loglike_sample.shape[1])
-
-    def _calc_pointwise_loglike_sample(self):
-        """Evaluate fitted-channel log-likelihoods for every parameter draw."""
-
-        eval_target = self._infer if isinstance(getattr(self, '_infer', None), Infer) else self
-        return np.vstack(
-            [np.array(eval_target.calc_pointwise_loglike(theta), dtype=float, copy=True) for theta in self.param_sample]
-        )
-
-    def _calc_logprior_sample(self):
-        """Evaluate the joint log-prior for every parameter draw."""
-
-        eval_target = self._infer if isinstance(getattr(self, '_infer', None), Infer) else self
-        return np.asarray([eval_target.calc_logprior(theta) for theta in self.param_sample], dtype=float)
+    # ---- sample & point estimates ----
 
     @property
     def _ranking_sample(self):
@@ -521,23 +423,12 @@ class SampleAnalyzer(Infer):
 
         raise NotImplementedError
 
-    @property
-    def _active_posts(self):
-        """Return this analyzer's own frozen :class:`Post` objects."""
-
-        posts = getattr(self, '_posts', None)
-        if posts is not None:
-            return posts
-
-        return [par.post for par in self._free_par.values()]
-
     def _allot_post(self):
         """Attach a :class:`Post` to every free parameter and seed the best-fit CI."""
 
         # Clear any stale Post on non-free/linked-frozen parameters from earlier fits.
-        if hasattr(self, 'par'):
-            for par in self.par.values():
-                par.post = None
+        for par in self.par.values():
+            par.post = None
 
         self._posts = []
         for i in range(self.free_nparams):
@@ -561,86 +452,46 @@ class SampleAnalyzer(Infer):
 
         for sample in sort_param_sample:
             if np.array([(ci[0] <= sample[i] <= ci[1]) for i, ci in enumerate(self.par_interval(q))]).all():
-                for post, value in zip(self._active_posts, sample, strict=False):
+                for post, value in zip(self._posts, sample, strict=False):
                     post.best_ci = value
 
                 break
 
-    @staticmethod
-    def _reshape_draws(values, sampler_type, nwalkers=None):
-        """Arrange flattened samples as ``(chain, draw, ...)`` for ArviZ."""
-
-        values = np.asarray(values)
-        if sampler_type != 'mcmc':
-            return values[None, ...]
-
-        if nwalkers is None or values.shape[0] % nwalkers != 0:
-            raise ValueError('flattened emcee samples are incompatible with mcmc_chain')
-
-        ndraw = values.shape[0] // nwalkers
-        shape = (ndraw, nwalkers, *values.shape[1:])
-
-        return values.reshape(shape).swapaxes(0, 1)
-
     @property
     def par_statistic(self):
-        """Mean, median, and 1/2/3-sigma intervals of :attr:`param_sample`."""
+        """Mean, median, and 1/2/3-sigma and 90% intervals of :attr:`param_sample`."""
 
-        mean = np.mean(self.param_sample, axis=0)
-        median = np.median(self.param_sample, axis=0)
-
-        q = 68.27 / 100
-        Isigma = np.quantile(self.param_sample, [0.5 - q / 2, 0.5 + q / 2], axis=0)
-
-        q = 95.45 / 100
-        IIsigma = np.quantile(self.param_sample, [0.5 - q / 2, 0.5 + q / 2], axis=0)
-
-        q = 99.73 / 100
-        IIIsigma = np.quantile(self.param_sample, [0.5 - q / 2, 0.5 + q / 2], axis=0)
-
-        q = 90 / 100
-        ninety_percent = np.quantile(self.param_sample, [0.5 - q / 2, 0.5 + q / 2], axis=0)
-
-        return dict(
-            [
-                ('mean', mean),
-                ('median', median),
-                ('Isigma', Isigma),
-                ('IIsigma', IIsigma),
-                ('IIIsigma', IIIsigma),
-                ('90%', ninety_percent),
-            ]
-        )
+        return sample_statistic(self.param_sample)
 
     @property
     def par_mean(self):
         """Per-parameter posterior means drawn from each :class:`Post`."""
 
-        return [post.mean for post in self._active_posts]
+        return [post.mean for post in self._posts]
 
     @property
     def par_median(self):
         """Per-parameter posterior medians."""
 
-        return [post.median for post in self._active_posts]
+        return [post.median for post in self._posts]
 
     @property
     def par_best(self):
         """Per-parameter draws with the highest analyzer ranking score."""
 
-        return [post.best for post in self._active_posts]
+        return [post.best for post in self._posts]
 
     @property
     def par_best_ci(self):
         """Per-parameter draw selected via :meth:`_allot_best_ci`."""
 
-        return [post.best_ci for post in self._active_posts]
+        return [post.best_ci for post in self._posts]
 
     @property
     def par_truth(self):
         """Per-parameter truth value stored in each :class:`Post`, or ``None``."""
 
-        return [post.truth for post in self._active_posts]
+        return [post.truth for post in self._posts]
 
     def par_quantile(self, q):
         """Per-parameter ``q``-quantile of the posterior.
@@ -649,36 +500,36 @@ class SampleAnalyzer(Infer):
             q: Probability or array of probabilities in ``[0, 1]``.
         """
 
-        return [post.quantile(q) for post in self._active_posts]
+        return [post.quantile(q) for post in self._posts]
 
     def par_interval(self, q):
         """Per-parameter central ``q``-credible interval."""
 
-        return [post.interval(q) for post in self._active_posts]
+        return [post.interval(q) for post in self._posts]
 
     @property
     def par_Isigma(self):
         """Per-parameter one-sigma credible interval."""
 
-        return [post.Isigma for post in self._active_posts]
+        return [post.Isigma for post in self._posts]
 
     @property
     def par_IIsigma(self):
         """Per-parameter two-sigma credible interval."""
 
-        return [post.IIsigma for post in self._active_posts]
+        return [post.IIsigma for post in self._posts]
 
     @property
     def par_IIIsigma(self):
         """Per-parameter three-sigma credible interval."""
 
-        return [post.IIIsigma for post in self._active_posts]
+        return [post.IIIsigma for post in self._posts]
 
     @property
     def par_ninety_percent(self):
         """Per-parameter 90% credible interval."""
 
-        return [post.ninety_percent for post in self._active_posts]
+        return [post.ninety_percent for post in self._posts]
 
     def par_error(self, par, q=0.6827):
         """Per-parameter asymmetric errors of ``par`` against the ``q``-interval.
@@ -695,6 +546,18 @@ class SampleAnalyzer(Infer):
         ci = self.par_interval(q)
 
         return [np.diff([c[0], p, c[1]]).tolist() for p, c in zip(par, ci, strict=False)]
+
+    # ---- statistics & IC ----
+
+    @property
+    def npoint(self):
+        """Total number of fitted data points captured when this analyzer was built."""
+
+        snapshot = getattr(self, '_npoint_snapshot', None)
+        if snapshot is not None:
+            return snapshot
+
+        return super().npoint
 
     @property
     def max_loglike(self):
@@ -720,123 +583,6 @@ class SampleAnalyzer(Infer):
 
         return -2 * self.max_loglike + self.free_nparams * np.log(self.npoint)
 
-    def to_arviz(self):
-        """Return posterior draws and pointwise likelihood as ArviZ data."""
-
-        sampler_type = getattr(self, 'sampler_type', 'independent')
-        nwalkers = self.mcmc_chain.shape[1] if sampler_type == 'mcmc' else None
-        reshaped_param_sample = self._reshape_draws(self.param_sample, sampler_type, nwalkers)
-        reshaped_loglikel_sample = self._reshape_draws(self.pointwise_loglike_sample, sampler_type, nwalkers)
-
-        return az.from_dict(
-            posterior={'theta': reshaped_param_sample},
-            log_likelihood={'obs': reshaped_loglikel_sample},
-            coords={
-                'parameter': list(self.clean_free_indexed_plabels),
-                'observation': np.arange(reshaped_loglikel_sample.shape[-1]),
-            },
-            dims={'theta': ['parameter'], 'obs': ['observation']},
-        )
-
-    @property
-    def free_par_info(self):
-        """Tabular :class:`Info` of free parameters with posterior summaries."""
-
-        free_params = [dict(row) for row in self.free_params]
-
-        free_params = Info.list_dict_to_dict(free_params)
-
-        del free_params['Posterior']
-        del free_params['Mates']
-        del free_params['Frozen']
-        del free_params['Prior']
-        del free_params['Value']
-
-        if None not in self.par_truth:
-            free_params['Truth'] = [par for par in self.par_truth]
-
-        free_params['Mean'] = [par for par in self.par_mean]
-        free_params['Median'] = [par for par in self.par_median]
-        free_params['Best'] = [par for par in self.par_best]
-        free_params['1sigma Best'] = [par for par in self.par_best_ci]
-        free_params['1sigma CI'] = ['[{:.3f}, {:.3f}]'.format(*tuple(ci)) for ci in self.par_Isigma]
-        free_params['90% CI'] = ['[{:.3f}, {:.3f}]'.format(*tuple(ci)) for ci in self.par_ninety_percent]
-
-        return Info.from_dict(free_params)
-
-    @property
-    def stat_info(self):
-        """Tabular :class:`Info` of the fit statistic evaluated at the best fit."""
-
-        snapshot = getattr(self, '_stat_snapshot', None)
-        if snapshot is not None:
-            return Info.from_dict(OrderedDict((k, list(v)) for k, v in snapshot.items()))
-
-        with self._replay_state(theta=self.par_best):
-            all_stat = self.all_stat.copy()
-
-        return Info.from_dict(all_stat)
-
-    def _eval_target(self):
-        """Return the isolated evaluation clone when present, else ``self``."""
-
-        return getattr(self, '_eval_infer', self)
-
-    def prior_transform(self, cube):
-        """Transform unit-cube ``cube`` to parameter space under snapshot replay."""
-
-        with self._replay_state():
-            target = self._eval_target()
-            if target is self:
-                return np.array(super().prior_transform(cube), copy=True)
-            return np.array(target.prior_transform(cube), copy=True)
-
-    def calc_logprior(self, theta):
-        """Evaluate the log-prior at ``theta`` under this analyzer's snapshot."""
-
-        with self._replay_state(theta=theta):
-            target = self._eval_target()
-            return super().calc_logprior(theta) if target is self else target.calc_logprior(theta)
-
-    def calc_pointwise_loglike(self, theta):
-        """Evaluate fitted-channel log-likelihoods at ``theta`` under snapshot replay."""
-
-        with self._replay_state(theta=theta):
-            target = self._eval_target()
-            if target is self:
-                return super().calc_pointwise_loglike(theta)
-            return target.calc_pointwise_loglike(theta)
-
-    def calc_loglike(self, theta):
-        """Evaluate the total log-likelihood at ``theta`` under snapshot replay."""
-
-        with self._replay_state(theta=theta):
-            target = self._eval_target()
-            return super().calc_loglike(theta) if target is self else target.calc_loglike(theta)
-
-    def calc_logprob(self, theta):
-        """Evaluate the unnormalised log-posterior at ``theta`` under snapshot replay."""
-
-        with self._replay_state(theta=theta):
-            target = self._eval_target()
-            return super().calc_logprob(theta) if target is self else target.calc_logprob(theta)
-
-    def calc_stat(self, theta):
-        """Evaluate the summed fit statistic at ``theta`` under snapshot replay."""
-
-        with self._replay_state(theta=theta):
-            target = self._eval_target()
-            return super().calc_stat(theta) if target is self else target.calc_stat(theta)
-
-    def calc_pseudo_residual(self, theta):
-        """Evaluate the pseudo-residual vector at ``theta`` under snapshot replay."""
-
-        with self._replay_state(theta=theta):
-            target = self._eval_target()
-            if target is self:
-                return super().calc_pseudo_residual(theta)
-            return target.calc_pseudo_residual(theta)
-
     @property
     def all_IC(self):
         """Ordered dictionary of AIC/AICc/BIC values."""
@@ -847,14 +593,6 @@ class SampleAnalyzer(Infer):
         all_IC['BIC'] = self.bic
 
         return all_IC
-
-    @property
-    def IC_info(self):
-        """Tabular :class:`Info` view of :attr:`all_IC`."""
-
-        all_IC = self.all_IC.copy()
-
-        return Info.from_dict(all_IC)
 
     @staticmethod
     def _format_ic(value, error=None, *, as_text=False):
@@ -899,6 +637,216 @@ class SampleAnalyzer(Infer):
             'sampler_type': getattr(self, 'sampler_type', None),
             'criteria': criteria,
         }
+
+    @staticmethod
+    def _reshape_draws(values, sampler_type, nwalkers=None):
+        """Arrange flattened samples as ``(chain, draw, ...)`` for ArviZ."""
+
+        values = np.asarray(values)
+        if sampler_type != 'mcmc':
+            return values[None, ...]
+
+        if nwalkers is None or values.shape[0] % nwalkers != 0:
+            raise ValueError('flattened emcee samples are incompatible with mcmc_chain')
+
+        ndraw = values.shape[0] // nwalkers
+        shape = (ndraw, nwalkers, *values.shape[1:])
+
+        return values.reshape(shape).swapaxes(0, 1)
+
+    def to_arviz(self):
+        """Return posterior draws and pointwise likelihood as ArviZ data."""
+
+        sampler_type = getattr(self, 'sampler_type', 'independent')
+        nwalkers = self.mcmc_chain.shape[1] if sampler_type == 'mcmc' else None
+        reshaped_param_sample = self._reshape_draws(self.param_sample, sampler_type, nwalkers)
+        reshaped_loglikel_sample = self._reshape_draws(self.pointwise_loglike_sample, sampler_type, nwalkers)
+
+        return az.from_dict(
+            posterior={'theta': reshaped_param_sample},
+            log_likelihood={'obs': reshaped_loglikel_sample},
+            coords={
+                'parameter': list(self.clean_free_indexed_plabels),
+                'observation': np.arange(reshaped_loglikel_sample.shape[-1]),
+            },
+            dims={'theta': ['parameter'], 'obs': ['observation']},
+        )
+
+    # ---- replay views ----
+
+    def _get_lock(self):
+        """Return a per-analyzer re-entrant lock stored outside ``__dict__``."""
+
+        with _ANALYZER_LOCKS_GUARD:
+            lock = _ANALYZER_LOCKS.get(self)
+            if lock is None:
+                lock = threading.RLock()
+                _ANALYZER_LOCKS[self] = lock
+            return lock
+
+    @contextmanager
+    def _replay_state(self, theta=None):
+        """Evaluate on this analyzer's isolated snapshot and restore its parameter vector."""
+
+        with self._get_lock():
+            self._sync_live_rebin()
+            with xspec_state_context(getattr(self, '_xspec_snapshot', None)):
+                if theta is None:
+                    yield
+                else:
+                    saved = [pr.val for pr in self._free_par.values()]
+                    try:
+                        self.at_par(theta)
+                        yield
+                    finally:
+                        self.at_par(saved)
+
+    def _sync_live_rebin(self):
+        """Copy post-fit display rebinning tweaks from live ``Data`` onto this snapshot."""
+
+        if '_live_data' not in self.__dict__:
+            # Bootstrap._allot_post scores its truth through replay views before the snapshot exists
+            return
+
+        synced = self._synced_rebn
+        for i, (live_data, own_data) in enumerate(zip(self._live_data, self.Data, strict=False)):
+            for key, live_unit in live_data.data.items():
+                own_unit = own_data.data.get(key)
+                if own_unit is None:
+                    continue
+                cur_rebn = live_unit.rebn
+                if synced.get((i, key)) != cur_rebn:
+                    synced[(i, key)] = cur_rebn
+                    if own_unit.rebn != cur_rebn:
+                        own_unit.rebn = cur_rebn
+
+    def _replay_call(self, name, theta):
+        """Call the evaluation clone's ``name(theta)`` with ``theta`` applied to the snapshot."""
+
+        with self._replay_state(theta=theta):
+            return getattr(self._eval_infer, name)(theta)
+
+    def prior_transform(self, cube):
+        """Transform unit-cube ``cube`` to parameter space under snapshot replay."""
+
+        with self._replay_state():
+            return np.array(self._eval_infer.prior_transform(cube), copy=True)
+
+    def calc_logprior(self, theta):
+        """Evaluate the log-prior at ``theta`` under this analyzer's snapshot."""
+
+        return self._replay_call('calc_logprior', theta)
+
+    def calc_pointwise_loglike(self, theta):
+        """Evaluate fitted-channel log-likelihoods at ``theta`` under snapshot replay."""
+
+        return self._replay_call('calc_pointwise_loglike', theta)
+
+    def calc_loglike(self, theta):
+        """Evaluate the total log-likelihood at ``theta`` under snapshot replay."""
+
+        return self._replay_call('calc_loglike', theta)
+
+    def calc_logprob(self, theta):
+        """Evaluate the unnormalised log-posterior at ``theta`` under snapshot replay."""
+
+        return self._replay_call('calc_logprob', theta)
+
+    def calc_stat(self, theta):
+        """Evaluate the summed fit statistic at ``theta`` under snapshot replay."""
+
+        return self._replay_call('calc_stat', theta)
+
+    def calc_pseudo_residual(self, theta):
+        """Evaluate the pseudo-residual vector at ``theta`` under snapshot replay."""
+
+        return self._replay_call('calc_pseudo_residual', theta)
+
+    _REPLAY_EXTRA_VIEWS = frozenset(
+        {
+            'residual',
+            're_residual',
+            'prior_list',
+            'prior',
+            'logprior',
+            'pointwise_loglike',
+            'loglike_list',
+            'loglike',
+            'stat_list',
+            'stat',
+            'pseudo_residual_list',
+            'pseudo_residual',
+            'all_stat',
+        }
+    )
+
+    @staticmethod
+    def _wrap_replay_property(base_prop):
+        """Wrap a read-only ``Infer`` view property so accesses replay snapshot state."""
+
+        fget = base_prop.fget
+
+        @wraps(fget)
+        def getter(self):
+            with self._replay_state():
+                return fget(self)
+
+        return property(getter, doc=base_prop.__doc__)
+
+    @classmethod
+    def _bind_replay_properties(cls):
+        """Bind inherited ``Infer`` evaluation properties to run inside ``_replay_state``."""
+
+        for name, attr in Infer.__dict__.items():
+            if not isinstance(attr, property) or attr.fset is not None or name in cls.__dict__:
+                continue
+            is_spec_view = name.startswith(('data_', 'model_')) and name not in (
+                'data_names',
+                'model_exprs',
+            )
+            if is_spec_view or name in cls._REPLAY_EXTRA_VIEWS:
+                setattr(cls, name, cls._wrap_replay_property(attr))
+
+    # ---- I/O & display ----
+
+    @property
+    def free_par_info(self):
+        """Tabular :class:`Info` of free parameters with posterior summaries."""
+
+        free_params = self._par_columns(self.free_params, 'Prior', 'Value')
+
+        if None not in self.par_truth:
+            free_params['Truth'] = self.par_truth
+
+        free_params['Mean'] = self.par_mean
+        free_params['Median'] = self.par_median
+        free_params['Best'] = self.par_best
+        free_params['1sigma Best'] = self.par_best_ci
+        free_params['1sigma CI'] = ['[{:.3f}, {:.3f}]'.format(*tuple(ci)) for ci in self.par_Isigma]
+        free_params['90% CI'] = ['[{:.3f}, {:.3f}]'.format(*tuple(ci)) for ci in self.par_ninety_percent]
+
+        return Info.from_dict(free_params)
+
+    @property
+    def stat_info(self):
+        """Tabular :class:`Info` of the fit statistic evaluated at the best fit."""
+
+        snapshot = getattr(self, '_stat_snapshot', None)
+        if snapshot is not None:
+            return Info.from_dict(OrderedDict((k, list(v)) for k, v in snapshot.items()))
+
+        with self._replay_state(theta=self.par_best):
+            all_stat = self.all_stat.copy()
+
+        return Info.from_dict(all_stat)
+
+    @property
+    def IC_info(self):
+        """Tabular :class:`Info` view of :attr:`all_IC`."""
+
+        all_IC = self.all_IC.copy()
+
+        return Info.from_dict(all_IC)
 
     def save(self, savepath):
         """Dump summary tables and a machine-readable IC bundle.
@@ -951,51 +899,6 @@ class SampleAnalyzer(Infer):
             f'{self.IC_info.html_table}'
             f'</details>'
         )
-
-    _REPLAY_EXTRA_VIEWS = frozenset(
-        {
-            'residual',
-            're_residual',
-            'prior_list',
-            'prior',
-            'logprior',
-            'pointwise_loglike',
-            'loglike_list',
-            'loglike',
-            'stat_list',
-            'stat',
-            'pseudo_residual_list',
-            'pseudo_residual',
-            'all_stat',
-        }
-    )
-
-    @staticmethod
-    def _wrap_replay_property(base_prop):
-        """Wrap a read-only ``Infer`` view property so accesses replay snapshot state."""
-
-        fget = base_prop.fget
-
-        @wraps(fget)
-        def getter(self):
-            with self._replay_state():
-                return fget(self)
-
-        return property(getter, doc=base_prop.__doc__)
-
-    @classmethod
-    def _bind_replay_properties(cls):
-        """Bind inherited ``Infer`` evaluation properties to run inside ``_replay_state``."""
-
-        for name, attr in Infer.__dict__.items():
-            if not isinstance(attr, property) or attr.fset is not None or name in cls.__dict__:
-                continue
-            is_spec_view = name.startswith(('data_', 'model_')) and name not in (
-                'data_names',
-                'model_exprs',
-            )
-            if is_spec_view or name in cls._REPLAY_EXTRA_VIEWS:
-                setattr(cls, name, cls._wrap_replay_property(attr))
 
 
 SampleAnalyzer._bind_replay_properties()
@@ -1185,66 +1088,29 @@ class Posterior(SampleAnalyzer):
                 stacklevel=2,
             )
 
-        if not pointwise:
-            return az.ELPDData(
-                data=[
-                    elpd_loo,
-                    loo_se,
-                    p_loo,
-                    n_samples,
-                    n_data_points,
-                    warn_mg,
-                    scale,
-                    good_k,
-                ],
-                index=[
-                    'elpd_loo',
-                    'se',
-                    'p_loo',
-                    'n_samples',
-                    'n_data_points',
-                    'warning',
-                    'scale',
-                    'good_k',
-                ],
-            )
+        entries = [
+            ('elpd_loo', elpd_loo),
+            ('se', loo_se),
+            ('p_loo', p_loo),
+            ('n_samples', n_samples),
+            ('n_data_points', n_data_points),
+            ('warning', warn_mg),
+        ]
+        if pointwise:
+            template = idata.log_likelihood['obs'].isel(chain=0, draw=0, drop=True)
+            entries += [
+                ('loo_i', template.copy(data=loo_i_values).rename('loo_i')),
+                ('pareto_k', template.copy(data=pareto_k_values).rename('pareto_shape')),
+            ]
+        entries += [('scale', scale), ('good_k', good_k)]
+        if pointwise:
+            entries += [
+                ('nearly_constant', template.copy(data=nearly_constant).rename('nearly_constant')),
+                ('psis_failed', template.copy(data=psis_failed).rename('psis_failed')),
+            ]
+        index, data = zip(*entries, strict=True)
 
-        pointwise_template = idata.log_likelihood['obs'].isel(chain=0, draw=0, drop=True)
-        loo_i = pointwise_template.copy(data=loo_i_values).rename('loo_i')
-        pareto_k = pointwise_template.copy(data=pareto_k_values).rename('pareto_shape')
-        constant_channels = pointwise_template.copy(data=nearly_constant).rename('nearly_constant')
-        failed_channels = pointwise_template.copy(data=psis_failed).rename('psis_failed')
-
-        return az.ELPDData(
-            data=[
-                elpd_loo,
-                loo_se,
-                p_loo,
-                n_samples,
-                n_data_points,
-                warn_mg,
-                loo_i,
-                pareto_k,
-                scale,
-                good_k,
-                constant_channels,
-                failed_channels,
-            ],
-            index=[
-                'elpd_loo',
-                'se',
-                'p_loo',
-                'n_samples',
-                'n_data_points',
-                'warning',
-                'loo_i',
-                'pareto_k',
-                'scale',
-                'good_k',
-                'nearly_constant',
-                'psis_failed',
-            ],
-        )
+        return az.ELPDData(data=list(data), index=list(index))
 
     @property
     def lnZ(self):
@@ -1331,6 +1197,22 @@ class Bootstrap(SampleAnalyzer):
 
         super().__init__(infer)
 
+    def _capture_stat_snapshot(self):
+        """Freeze the fit-statistic table at the fitted point ``par_truth``."""
+
+        if self._source_overrides('calc_stat', 'calc_pseudo_residual') or not self.Pair:
+            self._stat_snapshot = self._custom_stat_snapshot()
+            return
+
+        try:
+            with self._replay_state(theta=self.par_truth):
+                self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
+        except ValueError:
+            # same built-in statistic fallback as in _allot_post
+            if self._loglike_func is None:
+                raise
+            self._stat_snapshot = self._custom_stat_snapshot()
+
     @property
     def _ranking_sample(self):
         """Log-likelihood values used to rank bootstrap draws."""
@@ -1343,53 +1225,27 @@ class Bootstrap(SampleAnalyzer):
         super()._allot_post()
         self._allot_truth()
         self.at_par(self.par_truth)
-        infer_src = getattr(self, '_infer', None)
-        has_infer_src = isinstance(infer_src, Infer) and not isinstance(infer_src, SampleAnalyzer)
-        if has_infer_src and type(infer_src).calc_stat is not Infer.calc_stat:
-            self._max_loglike_snapshot = -0.5 * float(infer_src.calc_stat(self.par_truth))
-        elif has_infer_src and type(infer_src).calc_pseudo_residual is not Infer.calc_pseudo_residual:
-            resid = np.asarray(infer_src.calc_pseudo_residual(self.par_truth), dtype=float)
+        if self._source_overrides('calc_stat'):
+            self._max_loglike_snapshot = -0.5 * float(self._infer.calc_stat(self.par_truth))
+        elif self._source_overrides('calc_pseudo_residual'):
+            resid = np.asarray(self._infer.calc_pseudo_residual(self.par_truth), dtype=float)
             self._max_loglike_snapshot = -0.5 * float(np.sum(resid * resid))
-        elif getattr(self, 'Pair', None):
+        elif self.Pair:
             try:
                 self._max_loglike_snapshot = float(super().loglike)
-            except Exception:
+            except ValueError:
+                # a loglike_func may pair data the built-in statistic rejects (e.g. a
+                # time-dependent model on units without times): fall back to its scores
+                if self._loglike_func is None:
+                    raise
                 self._max_loglike_snapshot = float(self.loglike_sample[0])
         else:
             self._max_loglike_snapshot = float(self.loglike_sample[0])
 
-    def _capture_stat_snapshot(self):
-        """Freeze the fit-statistic table at the fitted point ``par_truth``."""
-
-        target = getattr(self, '_eval_infer', None)
-        has_custom_obj = (
-            isinstance(target, Infer)
-            and not isinstance(target, SampleAnalyzer)
-            and (
-                type(target).calc_stat is not Infer.calc_stat
-                or type(target).calc_pseudo_residual is not Infer.calc_pseudo_residual
-            )
-        )
-        if has_custom_obj or not getattr(self, 'Pair', None):
-            self._stat_snapshot = self._custom_stat_snapshot()
-            return
-
-        if hasattr(self, 'Data') and hasattr(self, 'Model') and hasattr(self, 'Pair'):
-            try:
-                with self._replay_state(theta=self.par_truth):
-                    self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
-                return
-            except Exception:
-                if getattr(self, '_loglike_func', None) is None:
-                    raise
-
-        if getattr(self, '_loglike_func', None) is not None:
-            self._stat_snapshot = self._custom_stat_snapshot()
-
     def _allot_truth(self):
         """Store the first bootstrap row (the best fit) as each parameter's truth."""
 
-        for post, value in zip(self._active_posts, self.param_sample[0].tolist(), strict=False):
+        for post, value in zip(self._posts, self.param_sample[0].tolist(), strict=False):
             post.truth = value
 
     @property

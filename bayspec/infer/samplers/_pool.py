@@ -1,4 +1,4 @@
-"""Shared multiprocessing pool, batch evaluation, and resampling utilities.
+"""Shared multiprocessing pool, batch evaluation, posterior hand-off, and resampling.
 
 Provides a cross-platform worker pool (``forkserver`` on Linux to stay safe
 with Numba/OpenBLAS/CUDA while minimising startup latency; ``spawn`` on
@@ -6,8 +6,9 @@ macOS/Windows), one-time ``Infer`` serialisation via ``dill`` (with
 ``recurse=True`` to capture runtime globals by value, plus stdlib ``pickle``
 fallback), runtime BLAS/OpenMP single-thread pinning, startup
 parent-vs-worker likelihood equivalence verification, targeted Apple
-Accelerate BLAS warning suppression, and low-variance systematic equal-weight
-posterior resampling.
+Accelerate BLAS warning suppression, posterior-term evaluation on pool workers
+or MPI ranks for the final ``Posterior`` hand-off, and low-variance systematic
+equal-weight posterior resampling.
 """
 
 from contextlib import contextmanager, nullcontext, suppress
@@ -43,6 +44,9 @@ _THREAD_ENV_VARS = (
 )
 
 
+# ---- validation and in-process evaluation ----
+
+
 def validate_n_workers(n_workers):
     """Validate and return ``n_workers`` as a positive integer."""
 
@@ -61,15 +65,6 @@ def safe_loglike_value(loglike, nonfinite=-np.inf):
     val = float(loglike)
     if not np.isfinite(val):
         return float(nonfinite)
-    return val
-
-
-def safe_logprob_value(logprob):
-    """Convert ``logprob`` to float and map non-finite values to ``-inf``."""
-
-    val = float(logprob)
-    if not np.isfinite(val):
-        return -np.inf
     return val
 
 
@@ -95,19 +90,51 @@ def eval_loglike_serial_batch(infer, thetas, nonfinite=-np.inf):
     return out
 
 
+def eval_posterior_terms(infer, rows):
+    """Evaluate ``(pointwise_loglike, logprior)`` for 2D ``(N, D)`` rows in process.
+
+    Each pointwise row is copied so buffer-reusing ``loglike_func`` callbacks
+    stay isolated. ``pointwise_loglike`` is ``None`` for an empty ``rows``.
+    """
+
+    arr = np.asarray(rows, dtype=float)
+    if len(arr) == 0:
+        return None, np.empty(0, dtype=float)
+    pw_loglike = np.vstack([np.array(infer.calc_pointwise_loglike(row), dtype=float, copy=True) for row in arr])
+    logprior = np.asarray([infer.calc_logprior(row) for row in arr], dtype=float)
+    return pw_loglike, logprior
+
+
+def stack_posterior_terms(parts):
+    """Merge ordered :func:`eval_posterior_terms` chunks, skipping empty ones."""
+
+    pw_loglike = np.vstack([pw for pw, _ in parts if pw is not None])
+    logprior = np.concatenate([lp for _, lp in parts])
+    return pw_loglike, logprior
+
+
+def _ignore_blas_warnings():
+    """Filter spurious Apple Accelerate matmul warnings raised inside sklearn/scipy."""
+
+    for mod in (r'sklearn(\.|$)', r'scipy(\.|$)'):
+        warnings.filterwarnings(
+            'ignore',
+            message=r'^(divide by zero|overflow|invalid value) encountered in matmul$',
+            category=RuntimeWarning,
+            module=mod,
+        )
+
+
 @contextmanager
 def suppress_blas_warnings():
     """Suppress spurious Apple Accelerate matmul warnings from sklearn/scipy."""
 
     with warnings.catch_warnings():
-        for mod in (r'sklearn(\.|$)', r'scipy(\.|$)'):
-            warnings.filterwarnings(
-                'ignore',
-                message=r'^(divide by zero|overflow|invalid value) encountered in matmul$',
-                category=RuntimeWarning,
-                module=mod,
-            )
+        _ignore_blas_warnings()
         yield
+
+
+# ---- worker state ----
 
 
 def _serialize_infer(infer):
@@ -198,13 +225,7 @@ def _init_worker(blob_path, use_dill, nonfinite_loglike, xspec_state=None):
     _WORKER_NONFINITE = float(nonfinite_loglike)
 
     _pin_worker_threads()
-    for mod in (r'sklearn(\.|$)', r'scipy(\.|$)'):
-        warnings.filterwarnings(
-            'ignore',
-            message=r'^(divide by zero|overflow|invalid value) encountered in matmul$',
-            category=RuntimeWarning,
-            module=mod,
-        )
+    _ignore_blas_warnings()
 
     try:
         with open(blob_path, 'rb') as f:
@@ -236,6 +257,34 @@ def _ensure_worker_ready():
     return infer, nonfinite
 
 
+@contextmanager
+def bind_worker_infer(infer, nonfinite_loglike=-np.inf):
+    """Temporarily bind ``infer`` in thread-local worker state for the caller thread.
+
+    Enables top-level picklable callbacks (e.g. ``dynesty`` checkpointing) in
+    ``n_workers=1`` runs while keeping concurrent threads completely isolated.
+    """
+
+    prev_active = getattr(_THREAD_STATE, 'active', False)
+    prev_infer = getattr(_THREAD_STATE, 'infer', None)
+    prev_nonfinite = getattr(_THREAD_STATE, 'nonfinite', -np.inf)
+    prev_init_error = getattr(_THREAD_STATE, 'init_error', None)
+    _THREAD_STATE.active = True
+    _THREAD_STATE.infer = infer
+    _THREAD_STATE.nonfinite = float(nonfinite_loglike)
+    _THREAD_STATE.init_error = None
+    try:
+        yield
+    finally:
+        _THREAD_STATE.active = prev_active
+        _THREAD_STATE.infer = prev_infer
+        _THREAD_STATE.nonfinite = prev_nonfinite
+        _THREAD_STATE.init_error = prev_init_error
+
+
+# ---- worker entry points ----
+
+
 def _worker_probe(args):
     """Verify worker initialisation and evaluate probe points for consistency check."""
 
@@ -248,7 +297,7 @@ def _worker_probe(args):
 
     try:
         if probe_mode == 'logprob':
-            values = [safe_logprob_value(infer.calc_logprob(th)) for th in probe_thetas]
+            values = [safe_loglike_value(infer.calc_logprob(th)) for th in probe_thetas]
         else:
             values = [safe_loglike_value(infer.calc_loglike(th), nonfinite) for th in probe_thetas]
         points = [np.array(infer.prior_transform(u), dtype=float, copy=True) for u in probe_u]
@@ -275,79 +324,24 @@ def worker_loglike_batch(thetas):
     """Top-level worker callable evaluating a ``(M, D)`` batch of log-likelihoods."""
 
     infer, nonfinite = _ensure_worker_ready()
-    arr = np.asarray(thetas, dtype=float)
-    out = np.empty(len(arr), dtype=float)
-    for i, row in enumerate(arr):
-        out[i] = safe_loglike_value(infer.calc_loglike(row), nonfinite)
-    return out
+    return eval_loglike_serial_batch(infer, thetas, nonfinite)
 
 
 def worker_logprob(theta):
     """Top-level worker callable for scalar ``calc_logprob`` (used by emcee)."""
 
     infer, _ = _ensure_worker_ready()
-    return safe_logprob_value(infer.calc_logprob(theta))
+    return safe_loglike_value(infer.calc_logprob(theta))
 
 
 def worker_posterior_eval_batch(thetas):
     """Top-level worker callable for ``(pointwise_loglike, logprior)`` on a batch."""
 
     infer, _ = _ensure_worker_ready()
-    arr = np.asarray(thetas, dtype=float)
-    if len(arr) == 0:
-        return None, np.empty(0, dtype=float)
-    pw_loglike = np.vstack([np.array(infer.calc_pointwise_loglike(row), dtype=float, copy=True) for row in arr])
-    logprior = np.asarray([infer.calc_logprior(row) for row in arr], dtype=float)
-    return pw_loglike, logprior
+    return eval_posterior_terms(infer, thetas)
 
 
-def can_precompute_posterior(infer):
-    """Return True when ``infer`` has full state to evaluate posterior draws."""
-
-    if not hasattr(infer, '_free_par'):
-        return False
-    return getattr(infer, '_loglike_func', None) is not None or (hasattr(infer, 'Pair') and len(infer.Pair) > 0)
-
-
-@contextmanager
-def attach_precomputed_posterior_eval(infer, precomputed):
-    """Temporarily attach precomputed posterior evaluations for ``Posterior(infer)``.
-
-    Cleared unconditionally on exit so stale caches can never linger on ``infer``
-    even if ``Posterior`` is monkeypatched or raises partway through.
-    """
-
-    if precomputed is not None:
-        infer._precomputed_posterior_eval = precomputed
-    try:
-        yield
-    finally:
-        infer.__dict__.pop('_precomputed_posterior_eval', None)
-
-
-@contextmanager
-def bind_worker_infer(infer, nonfinite_loglike=-np.inf):
-    """Temporarily bind ``infer`` in thread-local worker state for the caller thread.
-
-    Enables top-level picklable callbacks (e.g. ``dynesty`` checkpointing) in
-    ``n_workers=1`` runs while keeping concurrent threads completely isolated.
-    """
-
-    prev_active = getattr(_THREAD_STATE, 'active', False)
-    prev_infer = getattr(_THREAD_STATE, 'infer', None)
-    prev_nonfinite = getattr(_THREAD_STATE, 'nonfinite', -np.inf)
-    prev_init_error = getattr(_THREAD_STATE, 'init_error', None)
-    _THREAD_STATE.active = True
-    _THREAD_STATE.infer = infer
-    _THREAD_STATE.nonfinite = float(nonfinite_loglike)
-    _THREAD_STATE.init_error = None
-    try:
-        yield
-    finally:
-        _THREAD_STATE.active = prev_active
-        _THREAD_STATE.infer = prev_infer
-        _THREAD_STATE.nonfinite = prev_nonfinite
-        _THREAD_STATE.init_error = prev_init_error
+# ---- pool lifecycle ----
 
 
 def get_mp_context(start_method=None):
@@ -384,7 +378,7 @@ def _build_probe_inputs(infer, probe_mode, nonfinite_loglike):
             probe_thetas.append(np.asarray(saved_vals, dtype=float))
 
         if probe_mode == 'logprob':
-            ref_values = [safe_logprob_value(infer.calc_logprob(th)) for th in probe_thetas]
+            ref_values = [safe_loglike_value(infer.calc_logprob(th)) for th in probe_thetas]
         else:
             ref_values = [safe_loglike_value(infer.calc_loglike(th), nonfinite_loglike) for th in probe_thetas]
     finally:
@@ -439,7 +433,7 @@ class InferPool:
         )
         payload = (probe_thetas, probe_u, self.probe_mode)
         # Pool silently respawns dead workers, so watch the first ones to fail fast.
-        workers = list(self.pool._pool)
+        workers = list(getattr(self.pool, '_pool', ()))
         async_res = self.pool.map_async(_worker_probe, [payload] * self.n_workers)
         deadline = time.monotonic() + self.startup_timeout
         while not async_res.ready():
@@ -577,10 +571,121 @@ class InferPool:
         n = len(arr)
         n_chunks = n if n < self.n_workers else min(n, self.n_workers * 4)
         chunks = [chunk for chunk in np.array_split(arr, n_chunks) if len(chunk) > 0]
-        parts = self.pool.map(worker_posterior_eval_batch, chunks)
-        pw_loglike = np.vstack([p[0] for p in parts if p[0] is not None])
-        logprior = np.concatenate([p[1] for p in parts])
-        return pw_loglike, logprior
+        return stack_posterior_terms(self.pool.map(worker_posterior_eval_batch, chunks))
+
+
+# ---- posterior hand-off ----
+
+
+def eval_posterior_sample_mpi(infer, param_sample, comm, rank, size):
+    """Shard ``param_sample`` across MPI ranks and gather ``(pw_loglike, logprior)``.
+
+    Preserves exact row ordering and bit-for-bit values relative to serial
+    evaluation while eliminating redundant per-rank post-processing. Any
+    rank-local error is propagated via ``allgather`` so no peer hangs.
+    """
+
+    arr = np.asarray(param_sample, dtype=float)
+    if arr.ndim != 2 or len(arr) == 0:
+        raise ValueError(f'param_sample must be a non-empty 2D array, got shape {arr.shape}')
+
+    chunks = np.array_split(arr, size)
+    local_chunk = chunks[rank]
+
+    par_now = None
+    local_exc = None
+    try:
+        par_now = [par.val for par in infer.free_par.values()]
+        local_payload = ('ok', eval_posterior_terms(infer, local_chunk))
+    except Exception as e:
+        local_exc = e
+        local_payload = ('err', (rank, type(e).__name__, str(e)))
+    finally:
+        if par_now is not None:
+            try:
+                infer.at_par(par_now)
+            except Exception as restore_exc:
+                if local_exc is None:
+                    local_exc = restore_exc
+                    local_payload = (
+                        'err',
+                        (rank, type(restore_exc).__name__, str(restore_exc)),
+                    )
+
+    gathered = comm.allgather(local_payload)
+    for status, detail in gathered:
+        if status == 'err':
+            if local_exc is not None:
+                raise local_exc
+            err_rank, exc_name, exc_msg = detail
+            raise RuntimeError(f'MPI rank {err_rank} failed during posterior evaluation ({exc_name}): {exc_msg}')
+
+    return stack_posterior_terms([detail for _, detail in gathered])
+
+
+def can_precompute_posterior(infer):
+    """Return True when ``infer`` has full state to evaluate posterior draws."""
+
+    if not hasattr(infer, '_free_par'):
+        return False
+    return getattr(infer, '_loglike_func', None) is not None or (hasattr(infer, 'Pair') and len(infer.Pair) > 0)
+
+
+@contextmanager
+def attach_precomputed_posterior_eval(infer, precomputed):
+    """Temporarily attach precomputed posterior evaluations for ``Posterior(infer)``.
+
+    Cleared unconditionally on exit so stale caches can never linger on ``infer``
+    even if ``Posterior`` is monkeypatched or raises partway through.
+    """
+
+    if precomputed is not None:
+        infer._precomputed_posterior_eval = precomputed
+    try:
+        yield
+    finally:
+        infer.__dict__.pop('_precomputed_posterior_eval', None)
+
+
+def precompute_posterior(infer, sample, infer_pool=None, comm=None, rank=0, size=1):
+    """Evaluate the posterior terms of ``sample`` on an open pool or MPI world.
+
+    Args:
+        infer: Sampled inference object.
+        sample: Equal-weight posterior draws of shape ``(N, D)``.
+        infer_pool: Open :class:`InferPool`, or ``None``.
+        comm: MPI communicator, or ``None``.
+        rank: MPI rank of this process.
+        size: MPI world size.
+
+    Returns:
+        ``(sample, pointwise_loglike, logprior)`` for :func:`publish_posterior`,
+        or ``None`` without a pool or multi-rank ``comm``, for an empty
+        ``sample``, or when ``infer`` cannot evaluate posterior draws.
+    """
+
+    if len(sample) == 0 or not can_precompute_posterior(infer):
+        return None
+    if infer_pool is not None:
+        pw_loglike, logprior = infer_pool.eval_posterior_sample(sample)
+    elif comm is not None and size > 1:
+        pw_loglike, logprior = eval_posterior_sample_mpi(infer, sample, comm, rank, size)
+    else:
+        return None
+
+    return sample, pw_loglike, logprior
+
+
+def publish_posterior(infer, precomputed):
+    """Return ``Posterior(infer)``, reusing ``precomputed`` terms when given."""
+
+    from ..analyzer import Posterior
+
+    with attach_precomputed_posterior_eval(infer, precomputed):
+        return Posterior(infer)
+
+
+# ---- resampling ----
 
 
 def resample_equal_weighted(samples, log_weights, rng=None, n_draws=None):

@@ -17,7 +17,6 @@ Note:
 """
 
 from contextlib import suppress
-import json
 import os
 import sys
 import traceback
@@ -25,15 +24,9 @@ import warnings
 
 import numpy as np
 
-from ...util.tools import JsonEncoder, validate_scalar
-from ._mpi import (
-    ensure_dir,
-    eval_posterior_sample_mpi,
-    get_mpi_context,
-    mpi_barrier,
-    run_on_root_and_sync,
-)
-from ._pool import attach_precomputed_posterior_eval, can_precompute_posterior, validate_seed
+from ...util.tools import json_dump, validate_scalar
+from ._mpi import ensure_dir, get_mpi_context, mpi_barrier, run_on_root_and_sync
+from ._pool import precompute_posterior, publish_posterior, validate_seed
 
 
 def get_multinest_evidence_from_plain(stats_file):
@@ -52,19 +45,23 @@ def get_multinest_evidence_from_plain(stats_file):
         return None
 
 
+def _ins_evidence(posterior_stats):
+    """Return the INS ``(logz, logz_err)`` from MultiNest statistics, or ``None`` if not finite."""
+
+    logz = posterior_stats.get('nested importance sampling global log-evidence')
+    logz_err = posterior_stats.get('nested importance sampling global log-evidence error')
+    if logz is None or logz_err is None or not (np.isfinite(logz) and np.isfinite(logz_err)):
+        return None
+
+    return logz, logz_err
+
+
 def get_multinest_evidence_from_stats(posterior_stats, ins):
     """Return matching log-evidence and error from MultiNest statistics."""
 
-    ins_logz = posterior_stats.get('nested importance sampling global log-evidence')
-    ins_logz_err = posterior_stats.get('nested importance sampling global log-evidence error')
-    if (
-        ins
-        and ins_logz is not None
-        and ins_logz_err is not None
-        and np.isfinite(ins_logz)
-        and np.isfinite(ins_logz_err)
-    ):
-        return ins_logz, ins_logz_err
+    ins_evidence = _ins_evidence(posterior_stats) if ins else None
+    if ins_evidence is not None:
+        return ins_evidence
 
     return (
         posterior_stats['nested sampling global log-evidence'],
@@ -169,18 +166,9 @@ def run_multinest(
     # MultiNest takes the seed as a C int
     random_seed = validate_seed(random_seed, upper=2**31 - 1)
     nlive = validate_scalar('nlive', nlive, int, ge=1)
-    if max_iter is None:
-        max_iter = nlive * 50
-    elif isinstance(max_iter, (bool, np.bool_)) or not isinstance(max_iter, (int, np.integer)):
-        raise ValueError(f'max_iter must be an integer >= 0 (0 means unlimited), got {max_iter!r}')
-    else:
-        max_iter = int(max_iter)
-        if max_iter < 0:
-            raise ValueError(f'max_iter must be >= 0 (0 means unlimited), got {max_iter}')
+    max_iter = nlive * 50 if max_iter is None else validate_scalar('max_iter', max_iter, int, ge=0)
 
     import pymultinest
-
-    from ..analyzer import Posterior
 
     comm, rank, size = get_mpi_context()
 
@@ -188,10 +176,7 @@ def run_multinest(
     if resume:
         run_on_root_and_sync(comm, rank, lambda: _check_resume_ndim(savepath_prefix, infer.free_nparams))
 
-    infer._clear_sampler_outputs()
-    infer.sampler_type = 'nested'
-
-    infer._you_free()
+    infer._begin_sampler_run('nested')
 
     max_iter_warning_path = savepath_prefix + 'max_iter_warning.txt'
 
@@ -308,11 +293,7 @@ def run_multinest(
             )
         else:
             logz, logz_err = get_multinest_evidence_from_stats(posterior_stats, ins)
-            ins_logz = posterior_stats.get('nested importance sampling global log-evidence')
-            ins_logz_err = posterior_stats.get('nested importance sampling global log-evidence error')
-            if ins and (
-                ins_logz is None or ins_logz_err is None or not np.isfinite(ins_logz) or not np.isfinite(ins_logz_err)
-            ):
+            if ins and _ins_evidence(posterior_stats) is None:
                 # INS entry was parseable but non-finite (e.g. NaN); avoid writing NaN JSON.
                 posterior_stats = None
 
@@ -327,8 +308,7 @@ def run_multinest(
         posterior_sample = equal_weighted_posterior[:, : infer.free_nparams]
 
         np.savetxt(savepath_prefix + 'posterior_sample.txt', posterior_sample)
-        with open(savepath_prefix + 'nlive.json', 'w') as f:
-            json.dump(nlive, f, indent=4, cls=JsonEncoder)
+        json_dump(nlive, savepath_prefix + 'nlive.json')
         stats_payload = (
             posterior_stats
             if posterior_stats is not None
@@ -338,8 +318,7 @@ def run_multinest(
                 'ins_fallback': True,
             }
         )
-        with open(savepath_prefix + 'posterior_stats.json', 'w') as f:
-            json.dump(stats_payload, f, indent=4, cls=JsonEncoder)
+        json_dump(stats_payload, savepath_prefix + 'posterior_stats.json')
 
         return float(logz), float(logz_err), posterior_sample
 
@@ -350,10 +329,6 @@ def run_multinest(
     infer.logevidence_err = logz_err
     infer.posterior_sample = posterior_sample
 
-    precomputed = None
-    if comm is not None and size > 1 and can_precompute_posterior(infer) and len(infer.posterior_sample) > 0:
-        pw_loglike, logprior = eval_posterior_sample_mpi(infer, infer.posterior_sample, comm, rank, size)
-        precomputed = (infer.posterior_sample, pw_loglike, logprior)
+    precomputed = precompute_posterior(infer, infer.posterior_sample, comm=comm, rank=rank, size=size)
 
-    with attach_precomputed_posterior_eval(infer, precomputed):
-        return Posterior(infer)
+    return publish_posterior(infer, precomputed)

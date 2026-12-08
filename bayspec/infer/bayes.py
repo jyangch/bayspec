@@ -66,6 +66,13 @@ class BayesInfer(Infer):
         ):
             self.__dict__.pop(attr, None)
 
+    def _begin_sampler_run(self, sampler_type):
+        """Clear previous sampler outputs, tag ``sampler_type`` and rebuild free caches."""
+
+        self._clear_sampler_outputs()
+        self.sampler_type = sampler_type
+        self._you_free()
+
     def _validate_free_priors(self, *, need_transform=True):
         """Ensure every free parameter has a prior when default prior hooks are used."""
 

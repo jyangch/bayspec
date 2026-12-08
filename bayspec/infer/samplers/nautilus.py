@@ -28,20 +28,19 @@ Note:
 
 from contextlib import ExitStack
 import importlib.util
-import json
 import os
 import warnings
 
 import numpy as np
 
-from ...util.tools import JsonEncoder, validate_scalar
-from ._mpi import check_mpi_worker_conflict, get_mpi_context, reject_uncoordinated_mpi
+from ...util.tools import json_dump, validate_scalar
+from ._mpi import require_single_rank
 from ._pool import (
     InferPool,
-    attach_precomputed_posterior_eval,
-    can_precompute_posterior,
     eval_loglike_serial_batch,
     eval_prior_batch,
+    precompute_posterior,
+    publish_posterior,
     resample_equal_weighted,
     suppress_blas_warnings,
     validate_n_workers,
@@ -86,13 +85,7 @@ def run_nautilus(
             'Install it with `pip install nautilus-sampler`.'
         ) from e
 
-    from ..analyzer import Posterior
-
-    _, rank, size = get_mpi_context()
-    check_mpi_worker_conflict(n_workers, size, 'nautilus')
-    reject_uncoordinated_mpi(rank, size, 'nautilus')
-
-    infer._you_free()
+    require_single_rank(n_workers, 'nautilus')
 
     ndim = infer.free_nparams
     if ndim < 2:
@@ -101,8 +94,7 @@ def run_nautilus(
             'use ultranest, dynesty, or multinest for 1D fits.'
         )
 
-    infer._clear_sampler_outputs()
-    infer.sampler_type = 'nested'
+    infer._begin_sampler_run('nested')
 
     batch_size = max(100, 16 * n_workers) if nbatch is None else nbatch
 
@@ -120,13 +112,12 @@ def run_nautilus(
                 stacklevel=3,
             )
 
-    extra_sampler_kwargs = dict(sampler_kwargs) if sampler_kwargs is not None else {}
-    extra_run_kwargs = dict(run_kwargs) if run_kwargs is not None else {}
+    sampler_opts = dict(sampler_kwargs or {})
+    run_opts = dict(run_kwargs or {})
 
     def prior_transform_batch(u):
         return eval_prior_batch(infer, u)
 
-    precomputed = None
     with suppress_blas_warnings(), ExitStack() as stack:
         infer_pool = None
         if n_workers > 1:
@@ -144,7 +135,7 @@ def run_nautilus(
             prior_transform_batch,
             loglike_batch,
             n_dim=ndim,
-            n_live=int(nlive),
+            n_live=nlive,
             n_batch=batch_size,
             vectorized=True,
             pass_dict=False,
@@ -152,14 +143,14 @@ def run_nautilus(
             seed=random_seed,
             filepath=checkpoint_file,
             resume=resume,
-            **extra_sampler_kwargs,
+            **sampler_opts,
         )
         converged = sampler.run(
             f_live=f_live,
             n_eff=neff,
             discard_exploration=discard_exploration,
             verbose=verbose,
-            **extra_run_kwargs,
+            **run_opts,
         )
 
         if converged is not None and not bool(converged):
@@ -176,10 +167,7 @@ def run_nautilus(
         points, log_weights, _ = sampler.posterior()
         rng = np.random.default_rng(random_seed)
         posterior_sample, ess = resample_equal_weighted(points, log_weights, rng=rng)
-
-        if infer_pool is not None and can_precompute_posterior(infer) and len(posterior_sample) > 0:
-            pw_loglike, logprior = infer_pool.eval_posterior_sample(posterior_sample)
-            precomputed = (posterior_sample, pw_loglike, logprior)
+        precomputed = precompute_posterior(infer, posterior_sample, infer_pool)
 
     n_eff_reported = float(getattr(sampler, 'n_eff', ess))
     logz = float(sampler.log_z)
@@ -194,7 +182,7 @@ def run_nautilus(
         stats = {
             'sampler': 'nautilus',
             'converged': True,
-            'nlive': int(nlive),
+            'nlive': nlive,
             'target_neff': float(neff),
             'n_eff': n_eff_reported,
             'ess': ess,
@@ -203,8 +191,6 @@ def run_nautilus(
             'logevidence': logz,
             'logevidence_err': logz_err,
         }
-        with open(savepath_prefix + 'nautilus_stats.json', 'w') as f:
-            json.dump(stats, f, indent=4, cls=JsonEncoder)
+        json_dump(stats, savepath_prefix + 'nautilus_stats.json')
 
-    with attach_precomputed_posterior_eval(infer, precomputed):
-        return Posterior(infer)
+    return publish_posterior(infer, precomputed)

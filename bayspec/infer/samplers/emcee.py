@@ -15,19 +15,18 @@ Note:
       :func:`run_ultranest`).
 """
 
-from contextlib import ExitStack
-import json
+from contextlib import ExitStack, suppress
 import os
 
 import numpy as np
 
-from ...util.tools import JsonEncoder, validate_scalar
-from ._mpi import check_mpi_worker_conflict, get_mpi_context, reject_uncoordinated_mpi
+from ...util.tools import json_dump, validate_scalar
+from ._mpi import require_single_rank
 from ._pool import (
     InferPool,
-    attach_precomputed_posterior_eval,
-    can_precompute_posterior,
-    safe_logprob_value,
+    precompute_posterior,
+    publish_posterior,
+    safe_loglike_value,
     validate_n_workers,
     validate_seed,
     worker_logprob,
@@ -37,13 +36,9 @@ from ._pool import (
 def _save_autocorr_time(emcee_sampler, savepath_prefix):
     """Write ``1-autocorr_time.json`` when ``tau`` can be estimated."""
 
-    try:
-        autocorr_time = emcee_sampler.get_autocorr_time()
-        with open(savepath_prefix + 'autocorr_time.json', 'w') as f:
-            json.dump(autocorr_time, f, indent=4, cls=JsonEncoder)
-    except Exception:
-        # Short chains routinely raise AutocorrError before reaching ~50 * tau.
-        pass
+    # Short chains routinely raise AutocorrError before reaching ~50 * tau.
+    with suppress(Exception):
+        json_dump(emcee_sampler.get_autocorr_time(), savepath_prefix + 'autocorr_time.json')
 
 
 def run_emcee(
@@ -57,24 +52,19 @@ def run_emcee(
 ):
     """Run ``emcee.EnsembleSampler`` on ``infer`` and return a :class:`Posterior`."""
 
-    seed = validate_seed(random_seed)
+    random_seed = validate_seed(random_seed)
     n_workers = validate_n_workers(n_workers)
     nstep = validate_scalar('nstep', nstep, int, ge=1)
     discard = validate_scalar('discard', discard, int, ge=0)
 
     import emcee
 
-    from ..analyzer import Posterior
-
-    _, rank, size = get_mpi_context()
-    check_mpi_worker_conflict(n_workers, size, 'emcee')
-    reject_uncoordinated_mpi(rank, size, 'emcee')
+    require_single_rank(n_workers, 'emcee')
 
     savepath_prefix = os.path.join(savepath, '1-')
     chain_path = savepath_prefix + '.npz'
     will_run = (not resume) or (not os.path.exists(chain_path))
-    expected_ndim = infer.free_nparams
-    resumed_chain = None
+    ndim = infer.free_nparams
     if will_run:
         if discard >= nstep:
             raise ValueError(
@@ -82,71 +72,54 @@ def run_emcee(
                 'one post-burn-in step remains'
             )
     else:
-        resumed_chain = np.load(chain_path)['chain']
-        if resumed_chain.ndim != 3 or resumed_chain.shape[2] != expected_ndim:
+        mcmc_chain = np.load(chain_path)['chain']
+        if mcmc_chain.ndim != 3 or mcmc_chain.shape[2] != ndim:
             raise ValueError(
-                f'Resumed chain parameter dimension ({resumed_chain.shape[-1]}) does not match '
-                f'current free_nparams ({expected_ndim}); set resume=False or use a new savepath'
+                f'Resumed chain parameter dimension ({mcmc_chain.shape[-1]}) does not match '
+                f'current free_nparams ({ndim}); set resume=False or use a new savepath'
             )
-        if discard >= resumed_chain.shape[0]:
+        if discard >= mcmc_chain.shape[0]:
             raise ValueError(
-                f'discard ({discard}) must be strictly less than the resumed chain length ({resumed_chain.shape[0]})'
+                f'discard ({discard}) must be strictly less than the resumed chain length ({mcmc_chain.shape[0]})'
             )
 
-    infer._clear_sampler_outputs()
-    infer.sampler_type = 'mcmc'
-
-    infer._you_free()
+    infer._begin_sampler_run('mcmc')
 
     os.makedirs(savepath, exist_ok=True)
 
-    rng = np.random.default_rng(seed)
-    ndim = infer.free_nparams
+    rng = np.random.default_rng(random_seed)
     nwalkers = 32 if 2 * ndim < 32 else 2 * ndim
     pos = infer.free_pvalues + 1e-4 * rng.standard_normal((nwalkers, ndim))
 
-    precomputed = None
-    if will_run:
-        with ExitStack() as stack:
-            infer_pool = None
-            if n_workers > 1:
-                infer_pool = stack.enter_context(InferPool(infer, n_workers, probe_mode='logprob'))
+    with ExitStack() as stack:
+        infer_pool = None
+        if n_workers > 1:
+            infer_pool = stack.enter_context(InferPool(infer, n_workers, probe_mode='logprob'))
+
+        if will_run:
+            if infer_pool is not None:
                 emcee_sampler = emcee.EnsembleSampler(nwalkers, ndim, worker_logprob, pool=infer_pool.pool)
             else:
 
                 def safe_logprob(theta):
-                    return safe_logprob_value(infer.calc_logprob(theta))
+                    return safe_loglike_value(infer.calc_logprob(theta))
 
                 emcee_sampler = emcee.EnsembleSampler(nwalkers, ndim, safe_logprob)
 
-            if seed is not None:
-                emcee_sampler.random_state = np.random.RandomState(seed).get_state()
+            if random_seed is not None:
+                emcee_sampler.random_state = np.random.RandomState(random_seed).get_state()
 
             emcee_sampler.run_mcmc(pos, nstep, progress=True)
             mcmc_chain = emcee_sampler.get_chain()
             np.savez(chain_path, chain=mcmc_chain)
             _save_autocorr_time(emcee_sampler, savepath_prefix)
 
-            infer.mcmc_chain = mcmc_chain
-            infer.posterior_sample = mcmc_chain[discard:, :, :].reshape(-1, ndim)
-            if infer_pool is not None and can_precompute_posterior(infer) and len(infer.posterior_sample) > 0:
-                pw_loglike, logprior = infer_pool.eval_posterior_sample(infer.posterior_sample)
-                precomputed = (infer.posterior_sample, pw_loglike, logprior)
-    else:
-        mcmc_chain = resumed_chain
-        posterior_sample = mcmc_chain[discard:, :, :].reshape(-1, ndim)
-        if n_workers > 1 and can_precompute_posterior(infer) and len(posterior_sample) >= n_workers:
-            with InferPool(infer, n_workers, probe_mode='logprob') as infer_pool:
-                pw_loglike, logprior = infer_pool.eval_posterior_sample(posterior_sample)
-                precomputed = (posterior_sample, pw_loglike, logprior)
         infer.mcmc_chain = mcmc_chain
-        infer.posterior_sample = posterior_sample
+        infer.posterior_sample = mcmc_chain[discard:, :, :].reshape(-1, ndim)
+        precomputed = precompute_posterior(infer, infer.posterior_sample, infer_pool)
 
     np.savetxt(savepath_prefix + 'posterior_sample.txt', infer.posterior_sample)
-    with open(savepath_prefix + 'nstep.json', 'w') as f:
-        json.dump(nstep, f, indent=4, cls=JsonEncoder)
-    with open(savepath_prefix + 'discard.json', 'w') as f:
-        json.dump(discard, f, indent=4, cls=JsonEncoder)
+    json_dump(nstep, savepath_prefix + 'nstep.json')
+    json_dump(discard, savepath_prefix + 'discard.json')
 
-    with attach_precomputed_posterior_eval(infer, precomputed):
-        return Posterior(infer)
+    return publish_posterior(infer, precomputed)

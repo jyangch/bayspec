@@ -121,6 +121,21 @@ def poisson_relative_loglike(count, mean):
     return -count * (delta - np.log1p(delta))
 
 
+@nb.njit(inline='always')
+def _sign(delta):
+    """Return the residual sign of ``delta``: 1.0, -1.0, or 0.0 for zero and NaN.
+
+    ``np.sign`` is not equivalent here because it returns NaN for a NaN ``delta``.
+    """
+
+    if delta > 0.0:
+        return 1.0
+    if delta < 0.0:
+        return -1.0
+
+    return 0.0
+
+
 @nb.njit(cache=True, fastmath=True)
 def _gstat_core(S, B, m, ts, tb, sigma_S, sigma_B):
     """Numba kernel for pointwise ``Gstat`` likelihood and residual sign."""
@@ -151,14 +166,8 @@ def _gstat_core(S, B, m, ts, tb, sigma_S, sigma_B):
         else:
             logli = 0.0 if delta == 0.0 else -np.inf
 
-        sign = 0.0
-        if delta > 0.0:
-            sign = 1.0
-        elif delta < 0.0:
-            sign = -1.0
-
         pointwise_loglike[i] = logli
-        pointwise_sign[i] = sign
+        pointwise_sign[i] = _sign(delta)
 
     return pointwise_loglike, pointwise_sign
 
@@ -177,14 +186,9 @@ def _pstat_core(S, m, ts):
 
         logli = poisson_relative_loglike(si, mu)
         delta = si - mu
-        sign = 0.0
-        if delta > 0.0:
-            sign = 1.0
-        elif delta < 0.0:
-            sign = -1.0
 
         pointwise_loglike[i] = logli
-        pointwise_sign[i] = sign
+        pointwise_sign[i] = _sign(delta)
 
     return pointwise_loglike, pointwise_sign
 
@@ -212,24 +216,21 @@ def _ppstat_core(S, B, m, ts, tb):
         cc = -bi * mi
         dd = np.sqrt(bb * bb - 4.0 * aa * cc)
 
-        if bb >= 0.0:
-            b = 0.0 if (bb + dd) == 0.0 else -2.0 * cc / (bb + dd)
-        else:
+        if bb < 0.0:
             b = -(bb - dd) / (2.0 * aa)
+        elif bb + dd == 0.0:
+            b = 0.0
+        else:
+            b = -2.0 * cc / (bb + dd)
 
         mu_s = ts * (b + mi)
         mu_b = tb * b
 
         logli = poisson_relative_loglike(si, mu_s) + poisson_relative_loglike(bi, mu_b)
         delta = si / ts - bi / tb - mi
-        sign = 0.0
-        if delta > 0.0:
-            sign = 1.0
-        elif delta < 0.0:
-            sign = -1.0
 
         pointwise_loglike[i] = logli
-        pointwise_sign[i] = sign
+        pointwise_sign[i] = _sign(delta)
 
     return pointwise_loglike, pointwise_sign
 
@@ -310,14 +311,9 @@ def _pgstat_core(S, B, m, ts, tb, sigma_B):
             logli = pois_logli + gauss_logli
 
         delta = si / ts - bi / tb - mi
-        sign = 0.0
-        if delta > 0.0:
-            sign = 1.0
-        elif delta < 0.0:
-            sign = -1.0
 
         pointwise_loglike[i] = logli
-        pointwise_sign[i] = sign
+        pointwise_sign[i] = _sign(delta)
 
     return pointwise_loglike, pointwise_sign
 

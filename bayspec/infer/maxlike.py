@@ -1,11 +1,11 @@
 """Maximum-likelihood and MAP inference drivers with bootstrap sampling."""
 
-import json
+import os
 import warnings
 
 import numpy as np
 
-from ..util.tools import JsonEncoder
+from ..util.tools import json_dump
 from .infer import Infer
 
 
@@ -53,15 +53,16 @@ class MaxLikeFit(Infer):
             self.inference_type = 'Maximum Likelihood Estimation'
 
     def calc_prior_penalty(self, theta):
-        """Apply ``theta`` and return ``-2 ln prior`` summed over the free parameters.
+        """Apply ``theta`` and return ``-2`` times :attr:`logprior`.
 
-        The log densities are summed directly (no product of densities), so
-        many parameters do not underflow; ``inf`` outside a prior's support.
+        :attr:`logprior` sums the per-parameter log densities (no product of
+        densities), so many parameters do not underflow; the penalty is ``inf``
+        outside a prior's support.
         """
 
         self.at_par(theta)
 
-        return -2 * np.sum([par.prior.logpdf(par.val) for par in self.free_par.values()])
+        return -2 * self.logprior
 
     def _get_fit_ranges(self):
         """Per-parameter ``(low, high)`` bounds for the minimisers and the bootstrap.
@@ -170,6 +171,57 @@ class MaxLikeFit(Infer):
 
         self.at_par(values)
 
+    def _finish_fit(self, maxlike_res, savepath):
+        """Bootstrap the best fit in ``maxlike_res``, save it and wrap it.
+
+        Args:
+            maxlike_res: Fit summary with ``values``, ``errors`` and ``covar``
+                entries, written to ``1-maxlike_res.json``.
+            savepath: Directory (created if missing) for the bootstrap sample
+                and summary JSON, or ``None`` to skip disk IO.
+
+        Returns:
+            A :class:`~bayspec.infer.analyzer.Bootstrap`.
+        """
+
+        from .analyzer import Bootstrap
+
+        self._make_bootstrap_sample(maxlike_res['values'], covar=maxlike_res['covar'], errors=maxlike_res['errors'])
+
+        if savepath is not None:
+            os.makedirs(savepath, exist_ok=True)
+            savepath_prefix = savepath + '/1-'
+            np.savetxt(savepath_prefix + 'bootstrap_sample.txt', self.bootstrap_sample)
+            json_dump(maxlike_res, savepath_prefix + 'maxlike_res.json')
+
+        return Bootstrap(self)
+
+    def _make_minuit(self, starts, ranges, fixed_name=None):
+        """Build a quiet Minuit on :meth:`iminuit_cost` bounded by ``ranges``.
+
+        Args:
+            starts: Free-parameter start values.
+            ranges: Per-parameter ``(low, high)`` limits.
+            fixed_name: Optional parameter name held fixed and left unbounded.
+
+        Returns:
+            An ``iminuit.Minuit`` with ``errordef`` set for a ``-2 ln L`` cost.
+        """
+
+        import iminuit
+
+        names = self.clean_free_indexed_plabels
+        minuit = iminuit.Minuit(self.iminuit_cost, *starts, name=names)
+        minuit.errordef = 2 * iminuit.Minuit.LIKELIHOOD
+        minuit.print_level = 0
+        for name, pr in zip(names, ranges, strict=False):
+            if name != fixed_name:
+                minuit.limits[name] = pr
+        if fixed_name is not None:
+            minuit.fixed[fixed_name] = True
+
+        return minuit
+
     @staticmethod
     def _display_results(*objects):
         """Render each object with IPython when available, otherwise ``print`` it."""
@@ -212,8 +264,8 @@ class MaxLikeFit(Infer):
         """Run ``lmfit.minimize`` on the pseudo-residuals and bootstrap the result.
 
         Args:
-            savepath: Optional directory for persisted bootstrap samples
-                and summary JSON; pass ``None`` to skip disk IO.
+            savepath: Optional directory (created if missing) for persisted
+                bootstrap samples and summary JSON; pass ``None`` to skip disk IO.
 
         Returns:
             A :class:`~bayspec.infer.analyzer.Bootstrap`.
@@ -226,8 +278,6 @@ class MaxLikeFit(Infer):
         import re
 
         import lmfit
-
-        from .analyzer import Bootstrap
 
         self._you_free()
 
@@ -265,23 +315,7 @@ class MaxLikeFit(Infer):
         )
         covar = getattr(lmfit_result, 'covar', None)
 
-        self._make_bootstrap_sample(values, covar=covar, errors=errors)
-
-        maxlike_res = {'values': values, 'errors': errors, 'covar': covar}
-
-        if savepath is not None:
-            savepath_prefix = savepath + '/1-'
-
-            np.savetxt(savepath_prefix + 'bootstrap_sample.txt', self.bootstrap_sample)
-            with open(savepath_prefix + 'maxlike_res.json', 'w') as f:
-                json.dump(
-                    maxlike_res,
-                    f,
-                    indent=4,
-                    cls=JsonEncoder,
-                )
-
-        return Bootstrap(self)
+        return self._finish_fit({'values': values, 'errors': errors, 'covar': covar}, savepath)
 
     def iminuit_cost(self, *theta):
         """iminuit-facing cost function; returns ``1e100`` when the stat is non-finite.
@@ -303,8 +337,8 @@ class MaxLikeFit(Infer):
         """Run iminuit's ``migrad`` + ``hesse`` + ``minos`` and bootstrap the result.
 
         Args:
-            savepath: Optional directory for persisted bootstrap samples
-                and summary JSON.
+            savepath: Optional directory (created if missing) for persisted
+                bootstrap samples and summary JSON.
             ncall: Approximate function-call budget for Migrad. Pass ``None``
                 to use iminuit's automatic budget.
 
@@ -312,21 +346,10 @@ class MaxLikeFit(Infer):
             A :class:`~bayspec.infer.analyzer.Bootstrap`.
         """
 
-        import iminuit
-
-        from .analyzer import Bootstrap
-
         self._you_free()
 
         ranges = self._get_fit_ranges()
-        starts = self._clip_start_values(ranges)
-
-        minuit = iminuit.Minuit(self.iminuit_cost, *starts, name=self.clean_free_indexed_plabels)
-        minuit.errordef = 2 * iminuit.Minuit.LIKELIHOOD
-        minuit.print_level = 0
-
-        for pl, pr in zip(self.clean_free_indexed_plabels, ranges, strict=False):
-            minuit.limits[pl] = pr
+        minuit = self._make_minuit(self._clip_start_values(ranges), ranges)
 
         minuit.migrad(ncall=ncall)
         if not minuit.valid:
@@ -346,29 +369,9 @@ class MaxLikeFit(Infer):
         errors = np.array([par.error for par in minuit.params])
         minos_errors = np.array([par.merror for par in minuit.params])
         covar = None if minuit.covariance is None else np.asarray(minuit.covariance)
+        maxlike_res = {'values': values, 'errors': errors, 'minos_errors': minos_errors, 'covar': covar}
 
-        self._make_bootstrap_sample(values, covar=covar, errors=errors)
-
-        maxlike_res = {
-            'values': values,
-            'errors': errors,
-            'minos_errors': minos_errors,
-            'covar': covar,
-        }
-
-        if savepath is not None:
-            savepath_prefix = savepath + '/1-'
-
-            np.savetxt(savepath_prefix + 'bootstrap_sample.txt', self.bootstrap_sample)
-            with open(savepath_prefix + 'maxlike_res.json', 'w') as f:
-                json.dump(
-                    maxlike_res,
-                    f,
-                    indent=4,
-                    cls=JsonEncoder,
-                )
-
-        return Bootstrap(self)
+        return self._finish_fit(maxlike_res, savepath)
 
     def profile(self, label, values, ncall=10000):
         """Profile the fit cost along one free parameter.
@@ -396,8 +399,6 @@ class MaxLikeFit(Infer):
             ValueError: If ``label`` is not a free parameter.
         """
 
-        import iminuit
-
         self._you_free()
 
         if label not in self.free_plabels:
@@ -405,20 +406,11 @@ class MaxLikeFit(Infer):
 
         theta_before = list(self.free_pvalues)
         profile_idx = self.free_plabels.index(label)
-        names = self.clean_free_indexed_plabels
-        profile_name = names[profile_idx]
+        profile_name = self.clean_free_indexed_plabels[profile_idx]
 
         ranges = self._get_fit_ranges()
         ranges[profile_idx] = (-np.inf, np.inf)
-        starts = self._clip_start_values(ranges)
-
-        minuit = iminuit.Minuit(self.iminuit_cost, *starts, name=names)
-        minuit.errordef = 2 * iminuit.Minuit.LIKELIHOOD
-        minuit.print_level = 0
-        for name, pr in zip(names, ranges, strict=False):
-            if name != profile_name:
-                minuit.limits[name] = pr
-        minuit.fixed[profile_name] = True
+        minuit = self._make_minuit(self._clip_start_values(ranges), ranges, fixed_name=profile_name)
 
         cost = []
         invalid = []

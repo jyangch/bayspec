@@ -97,26 +97,13 @@ class Pair:
 
         self.data.fit_with = self.model
 
-    def _convolve(self):
-
-        return [
-            np.dot(pf, drm)
-            for (pf, drm) in zip(self.model._integ_data(self.data), self.data.corr_rsp_drm, strict=False)
-        ]
-
     def _convolve_f64(self):
+        """Fold the model through the paired responses; the statistics hot path.
 
-        return [
-            np.dot(pf, drm).astype(np.float64)
-            for (pf, drm) in zip(self.model._integ_data(self.data), self.data.corr_rsp_drm, strict=False)
-        ]
+        :meth:`Model._convolve` already returns ``float64`` arrays.
+        """
 
-    def _re_convolve(self):
-
-        return [
-            np.dot(pf, drm)
-            for (pf, drm) in zip(self.model._integ_data(self.data), self.data.corr_rsp_re_drm, strict=False)
-        ]
+        return self.model._convolve(self.data)
 
     @property
     def conv_ctsrate(self):
@@ -128,7 +115,7 @@ class Pair:
         current ``Pair``.
         """
 
-        return self._convolve()
+        return self.model._convolve(self.data)
 
     @property
     def conv_ctsrate_f64(self):
@@ -140,19 +127,19 @@ class Pair:
     def conv_re_ctsrate(self):
         """Convolved count rate on the re-binned detector response."""
 
-        return self._re_convolve()
+        return self.model._convolve(self.data, rebin=True)
 
     @property
     def conv_ctsspec(self):
         """Convolved count density: :attr:`conv_ctsrate` divided by bin width."""
 
-        return [cr / chw for (cr, chw) in zip(self.conv_ctsrate, self.data.rsp_chbin_width, strict=False)]
+        return Model._conv_spec(self.conv_ctsrate, self.data.rsp_chbin_width)
 
     @property
     def conv_re_ctsspec(self):
         """Convolved count density on the re-binned response."""
 
-        return [cr / chw for (cr, chw) in zip(self.conv_re_ctsrate, self.data.rsp_re_chbin_width, strict=False)]
+        return Model._conv_spec(self.conv_re_ctsrate, self.data.rsp_re_chbin_width)
 
     @property
     def phtspec_at_rsp(self):
@@ -220,24 +207,16 @@ class Pair:
         """Per-unit ratio of integrated energy flux to observed net count rate."""
 
         ctsrate = [np.sum(cr) for cr in self.data.net_ctsrate]
-        ergflux = [
-            np.sum([self.model.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in bands])
-            for bands, time, ntgrid in zip(self.data.flux_bands, self.data.times, self.data.ntgrid, strict=False)
-        ]
 
-        return [flux / rate for (flux, rate) in zip(ergflux, ctsrate, strict=False)]
+        return [flux / rate for (flux, rate) in zip(self.model._band_ergflux(self.data), ctsrate, strict=False)]
 
     @property
     def conv_rate_to_flux(self):
         """Like :attr:`rate_to_flux` but using the convolved-model count rate."""
 
         ctsrate = [np.sum(cr) for cr in self.conv_ctsrate]
-        ergflux = [
-            np.sum([self.model.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in bands])
-            for bands, time, ntgrid in zip(self.data.flux_bands, self.data.times, self.data.ntgrid, strict=False)
-        ]
 
-        return [flux / rate for (flux, rate) in zip(ergflux, ctsrate, strict=False)]
+        return [flux / rate for (flux, rate) in zip(self.model._band_ergflux(self.data), ctsrate, strict=False)]
 
     def rate_to_fluxdensity(self, E=1, T=None, unit='Fv'):
         """Per-unit conversion from net count rate to flux density at ``(E, T)``.

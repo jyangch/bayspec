@@ -9,6 +9,7 @@ prior, log-likelihood, and fit-statistic entry points consumed by
 
 from collections import OrderedDict
 from collections.abc import Callable
+from itertools import combinations
 import os
 
 import numpy as np
@@ -131,12 +132,7 @@ class Infer:
 
     def _extract(self):
 
-        if self.pairs is None:
-            raise ValueError('pairs is None')
-
         self._EXTRACT = object()
-
-        self.nparis = len(self.pairs)
 
         self.Data = [pair[0] for pair in self.pairs]
         self.Model = [pair[1] for pair in self.pairs]
@@ -215,10 +211,7 @@ class Infer:
             for params in md.pdicts.values():
                 for pr in params.values():
                     pid += 1
-                    if str(id(pr)) not in idpid:
-                        idpid[str(id(pr))] = {str(pid)}
-                    else:
-                        idpid[str(id(pr))].add(str(pid))
+                    idpid.setdefault(str(id(pr)), set()).add(str(pid))
 
         return idpid
 
@@ -230,7 +223,7 @@ class Infer:
         all_config = list()
 
         for i, md in enumerate(self.Model + self.Data):
-            cls = 'model' if i < self.nparis else 'data'
+            cls = 'model' if i < len(self._pairs) else 'data'
 
             for expr, config in md.cdicts.items():
                 for cl, cg in config.items():
@@ -258,7 +251,7 @@ class Infer:
         idpid = self.idpid
 
         for i, md in enumerate(self.Model + self.Data):
-            cls = 'model' if i < self.nparis else 'data'
+            cls = 'model' if i < len(self._pairs) else 'data'
 
             for expr, params in md.pdicts.items():
                 for pl, pr in params.items():
@@ -370,12 +363,7 @@ class Infer:
             pids: Iterable of ``par#`` indices (as strings or ints).
         """
 
-        for i, ip in enumerate(pids):
-            for j, jp in enumerate(pids):
-                if j > i and id(self.par[ip]) != id(self.par[jp]):
-                    self.par[ip].link(self.par[jp])
-
-        self._you_free()
+        self._pairwise_par_call(pids, 'link')
 
     def unlink(self, pids):
         """Undo any linking between every pair drawn from ``pids``.
@@ -384,10 +372,15 @@ class Infer:
             pids: Iterable of ``par#`` indices.
         """
 
-        for i, ip in enumerate(pids):
-            for j, jp in enumerate(pids):
-                if j > i and id(self.par[ip]) != id(self.par[jp]):
-                    self.par[ip].unlink(self.par[jp])
+        self._pairwise_par_call(pids, 'unlink')
+
+    def _pairwise_par_call(self, pids, method):
+        """Call ``Par.<method>`` on every distinct pair of slots in ``pids``, then rebind."""
+
+        par = self.par
+        for ip, jp in combinations(pids, 2):
+            if par[ip] is not par[jp]:
+                getattr(par[ip], method)(par[jp])
 
         self._you_free()
 
@@ -465,59 +458,48 @@ class Infer:
 
         return Info.from_list_dict(all_config)
 
+    _HIDDEN_PAR_COLUMNS = ('Posterior', 'Mates', 'Frozen')
+
+    @classmethod
+    def _par_columns(cls, rows, *extra_hidden):
+        """Turn parameter rows into display columns, dropping internal bookkeeping."""
+
+        columns = Info.list_dict_to_dict(rows)
+        for key in (*cls._HIDDEN_PAR_COLUMNS, *extra_hidden):
+            del columns[key]
+
+        return columns
+
+    def _display_par_rows(self, hide_frozen_data=False):
+        """Return ``all_params`` rows with free slots starred and other priors resolved."""
+
+        self._you_free()
+
+        rows = []
+        for par in self.all_params:
+            if par['par#'] in self.free_par:
+                par['par#'] = par['par#'] + '*'
+            elif par['Frozen']:
+                if hide_frozen_data and par['Class'] == 'data':
+                    continue
+                par['Prior'] = 'frozen'
+            else:
+                par['Prior'] = '=par#{{{}}}'.format(','.join(par['Mates']))
+            rows.append(par)
+
+        return rows
+
     @property
     def par_info(self):
         """Tabular parameter view tagging free slots with ``*`` and resolving linked aliases."""
 
-        self._you_free()
-
-        all_params = self.all_params.copy()
-
-        for par in all_params:
-            if par['par#'] in self.free_par:
-                par['par#'] = par['par#'] + '*'
-            else:
-                if par['Frozen']:
-                    par['Prior'] = 'frozen'
-                else:
-                    par['Prior'] = '=par#{{{}}}'.format(','.join(par['Mates']))
-
-        all_params = Info.list_dict_to_dict(all_params)
-
-        del all_params['Posterior']
-        del all_params['Mates']
-        del all_params['Frozen']
-
-        return Info.from_dict(all_params)
+        return Info.from_dict(self._par_columns(self._display_par_rows()))
 
     @property
     def notable_par_info(self):
         """Parameter view like :attr:`par_info` but hides frozen data-level rows."""
 
-        self._you_free()
-
-        all_params = self.all_params.copy()
-        notable_params = list()
-
-        for par in all_params:
-            if par['par#'] in self.free_par:
-                par['par#'] = par['par#'] + '*'
-            else:
-                if par['Frozen']:
-                    par['Prior'] = 'frozen'
-                    if par['Class'] == 'data':
-                        continue
-                else:
-                    par['Prior'] = '=par#{{{}}}'.format(','.join(par['Mates']))
-            notable_params.append(par)
-
-        notable_params = Info.list_dict_to_dict(notable_params)
-
-        del notable_params['Posterior']
-        del notable_params['Mates']
-        del notable_params['Frozen']
-
-        return Info.from_dict(notable_params)
+        return Info.from_dict(self._par_columns(self._display_par_rows(hide_frozen_data=True)))
 
     @property
     def free_par_info(self):
@@ -525,15 +507,7 @@ class Infer:
 
         self._you_free()
 
-        free_params = self.free_params.copy()
-
-        free_params = Info.list_dict_to_dict(free_params)
-
-        del free_params['Posterior']
-        del free_params['Mates']
-        del free_params['Frozen']
-
-        return Info.from_dict(free_params)
+        return Info.from_dict(self._par_columns(self.free_params))
 
     def save(self, savepath):
         """Dump config and parameter tables under ``savepath``.
@@ -751,13 +725,12 @@ class Infer:
 
     @property
     def logprior(self):
-        """Joint log-prior; ``-inf`` when the prior vanishes."""
+        """Joint log-prior summed over per-parameter ``logpdf``; ``-inf`` off support.
 
-        prior = self.prior
-        if prior == 0:
-            return -np.inf
-        else:
-            return np.log(prior)
+        Summing logs avoids the underflow of :attr:`prior` with many parameters.
+        """
+
+        return np.sum([par.prior.logpdf(par.val) for par in self.free_par.values()])
 
     @property
     def weight_list(self):

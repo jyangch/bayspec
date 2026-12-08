@@ -20,25 +20,18 @@ Note:
 
 from contextlib import ExitStack
 import inspect
-import json
 import os
 
 import numpy as np
 
-from ...util.tools import JsonEncoder, validate_scalar
-from ._mpi import (
-    check_mpi_worker_conflict,
-    ensure_dir,
-    eval_posterior_sample_mpi,
-    get_mpi_context,
-    run_on_root_and_sync,
-)
+from ...util.tools import json_dump, validate_scalar
+from ._mpi import check_mpi_worker_conflict, ensure_dir, get_mpi_context, run_on_root_and_sync
 from ._pool import (
     InferPool,
-    attach_precomputed_posterior_eval,
-    can_precompute_posterior,
     eval_loglike_serial_batch,
     eval_prior_batch,
+    precompute_posterior,
+    publish_posterior,
     suppress_blas_warnings,
     validate_n_workers,
     validate_seed,
@@ -100,7 +93,7 @@ def run_ultranest(
 ):
     """Run ``ultranest.ReactiveNestedSampler`` and return a :class:`Posterior`."""
 
-    base_seed = validate_seed(random_seed)
+    random_seed = validate_seed(random_seed)
     n_workers = validate_n_workers(n_workers)
     nlive = validate_scalar('nlive', nlive, int, ge=1)
     min_ess = validate_scalar('min_ess', min_ess, int, ge=1)
@@ -113,11 +106,9 @@ def run_ultranest(
             "BayesInfer.ultranest requires optional dependency 'ultranest'. Install it with `pip install ultranest`."
         ) from e
 
-    from ..analyzer import Posterior
-
-    extra_sampler_kwargs = dict(sampler_kwargs) if sampler_kwargs is not None else {}
-    extra_run_kwargs = dict(run_kwargs) if run_kwargs is not None else {}
-    user_comm = extra_sampler_kwargs.get('comm')
+    sampler_opts = dict(sampler_kwargs or {})
+    run_opts = dict(run_kwargs or {})
+    user_comm = sampler_opts.get('comm')
     if user_comm is not None:
         rank = int(user_comm.Get_rank()) if hasattr(user_comm, 'Get_rank') else 0
         size = int(user_comm.Get_size()) if hasattr(user_comm, 'Get_size') else 1
@@ -125,19 +116,16 @@ def run_ultranest(
         if size <= 1:
             rank, size = 0, 1
     else:
-        extra_sampler_kwargs.pop('comm', None)
+        sampler_opts.pop('comm', None)
         comm, rank, size = get_mpi_context()
         # UltraNest <= 4.5 discovers MPI.COMM_WORLD automatically and rejects comm=;
         # only forward comm when running multi-rank MPI and supported by the installed version.
         if comm is not None and size > 1 and _sampler_accepts_comm(ultranest.ReactiveNestedSampler):
-            extra_sampler_kwargs['comm'] = comm
+            sampler_opts['comm'] = comm
 
     check_mpi_worker_conflict(n_workers, size, 'ultranest')
 
-    infer._clear_sampler_outputs()
-    infer.sampler_type = 'nested'
-
-    infer._you_free()
+    infer._begin_sampler_run('nested')
 
     ndim = infer.free_nparams
     param_names = list(getattr(infer, 'clean_free_indexed_plabels', None) or [f'p{i}' for i in range(ndim)])
@@ -153,13 +141,12 @@ def run_ultranest(
     resume_mode = ('resume' if resume else 'overwrite') if isinstance(resume, bool) else str(resume)
 
     # NOTE: UltraNest draws directly from global np.random and exposes no local RNG.
-    if base_seed is not None:
-        np.random.seed((base_seed + rank) % (2**32))
+    if random_seed is not None:
+        np.random.seed((random_seed + rank) % (2**32))
 
     def prior_transform_batch(u):
         return eval_prior_batch(infer, u)
 
-    precomputed = None
     with suppress_blas_warnings(), ExitStack() as stack:
         infer_pool = None
         if n_workers > 1:
@@ -177,25 +164,23 @@ def run_ultranest(
             log_dir=log_dir,
             resume=resume_mode,
             vectorized=True,
-            **extra_sampler_kwargs,
+            **sampler_opts,
         )
         _attach_step_sampler(sampler, step_sampler, ndim)
         results = sampler.run(
-            min_num_live_points=int(nlive),
+            min_num_live_points=nlive,
             dlogz=dlogz,
             frac_remain=frac_remain,
-            min_ess=int(min_ess),
+            min_ess=min_ess,
             show_status=verbose,
             viz_callback=False,
-            **extra_run_kwargs,
+            **run_opts,
         )
 
         logz = float(results['logz'])
         logz_err = float(results['logzerr'])
         posterior_sample = np.asarray(results['samples'], dtype=float)
-        if infer_pool is not None and can_precompute_posterior(infer) and len(posterior_sample) > 0:
-            pw_loglike, logprior = infer_pool.eval_posterior_sample(posterior_sample)
-            precomputed = (posterior_sample, pw_loglike, logprior)
+        precomputed = precompute_posterior(infer, posterior_sample, infer_pool)
 
     if comm is not None and size > 1:
         logz, logz_err, posterior_sample = comm.bcast((logz, logz_err, posterior_sample), root=0)
@@ -210,7 +195,7 @@ def run_ultranest(
             np.savetxt(savepath_prefix + 'posterior_sample.txt', infer.posterior_sample)
             stats = {
                 'sampler': 'ultranest',
-                'nlive': int(nlive),
+                'nlive': nlive,
                 'dlogz': float(dlogz),
                 'frac_remain': float(frac_remain),
                 'ncall': int(results.get('ncall', 0)),
@@ -218,20 +203,12 @@ def run_ultranest(
                 'logevidence': logz,
                 'logevidence_err': logz_err,
             }
-            with open(savepath_prefix + 'ultranest_stats.json', 'w') as f:
-                json.dump(stats, f, indent=4, cls=JsonEncoder)
+            json_dump(stats, savepath_prefix + 'ultranest_stats.json')
 
         run_on_root_and_sync(comm, rank, _write_summary_outputs)
 
-    if (
-        precomputed is None
-        and comm is not None
-        and size > 1
-        and can_precompute_posterior(infer)
-        and len(infer.posterior_sample) > 0
-    ):
-        pw_loglike, logprior = eval_posterior_sample_mpi(infer, infer.posterior_sample, comm, rank, size)
-        precomputed = (infer.posterior_sample, pw_loglike, logprior)
+    # pools and multi-rank MPI exclude each other, so at most one of the two precomputes runs
+    if precomputed is None:
+        precomputed = precompute_posterior(infer, infer.posterior_sample, comm=comm, rank=rank, size=size)
 
-    with attach_precomputed_posterior_eval(infer, precomputed):
-        return Posterior(infer)
+    return publish_posterior(infer, precomputed)
