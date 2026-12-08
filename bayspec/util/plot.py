@@ -32,7 +32,150 @@ from ..infer.infer import Infer
 from ..infer.pair import Pair
 from ..model.model import Model
 from .corner import corner_plotly
-from .tools import apply_plt_legend, apply_plt_rcparams, json_dump
+from .tools import json_dump
+
+
+def apply_plt_rcparams():
+    """Apply the shared BaySpec matplotlib style (STIX serif fonts, PDF/PS-safe fonttype)."""
+
+    mpl.rcParams['font.family'] = 'serif'
+    mpl.rcParams['font.serif'] = ['STIX Two Text']
+    mpl.rcParams['mathtext.fontset'] = 'stix'
+    mpl.rcParams['font.size'] = 12
+    mpl.rcParams['pdf.fonttype'] = 42
+    mpl.rcParams['ps.fonttype'] = 42
+
+
+def apply_plt_legend(ax, inline_max=8, max_rows=40):
+    """Keep the default in-axes legend when entries fit; once they exceed
+    ``inline_max``, move the legend outside the right edge and wrap into
+    extra columns (at most ``max_rows`` entries per column) so it never
+    overflows onto the plot itself.
+    """
+
+    handles, labels = ax.get_legend_handles_labels()
+    if not labels:
+        return
+
+    if len(labels) <= inline_max:
+        ax.legend()
+        return
+
+    ncol = -(-len(labels) // max_rows)
+    ax.legend(
+        handles,
+        labels,
+        loc='upper left',
+        bbox_to_anchor=(1.01, 1.0),
+        ncol=ncol,
+        fontsize='x-small',
+        columnspacing=0.8,
+        handletextpad=0.4,
+        labelspacing=0.3,
+        borderaxespad=0.0,
+        frameon=False,
+    )
+
+
+_COLORS = (
+    px.colors.qualitative.Plotly
+    + px.colors.qualitative.D3
+    + px.colors.qualitative.G10
+    + px.colors.qualitative.T10
+    + px.colors.qualitative.Alphabet
+)
+
+# display style -> (spectrum quantity used in attribute names, y-axis label)
+_STYLE = {
+    'CC': ('ctsrate', 'Counts/s/channel'),
+    'CE': ('ctsspec', 'Counts/s/keV'),
+    'NE': ('phtspec', 'Photons/cm2/s/keV'),
+    'Fv': ('flxspec', 'erg/cm2/s/keV'),
+    'ENE': ('flxspec', 'erg/cm2/s/keV'),
+    'vFv': ('ergspec', 'erg/cm2/s'),
+    'EENE': ('ergspec', 'erg/cm2/s'),
+    'NoU': ('nouspec', 'Dimensionless'),
+}
+_CTS_STYLES = ('CC', 'CE')
+_ADD_STYLES = ('NE', 'Fv', 'ENE', 'vFv', 'EENE')
+_FIT_STYLES = (*_CTS_STYLES, *_ADD_STYLES)
+_MODEL_STYLES = (*_ADD_STYLES, 'NoU')
+
+# at_par -> analyzer attribute holding that parameter point
+_AT_PAR = {
+    'best': 'par_best',
+    'best-ci': 'par_best_ci',
+    'median': 'par_median',
+    'mean': 'par_mean',
+    'truth': 'par_truth',
+}
+
+
+def _rgba(color, opacity=1.0):
+    """Convert a matplotlib color plus opacity into a Plotly ``rgba`` string."""
+
+    rgba = mpl.colors.to_rgba(color)
+    r, g, b = (int(x * 255) for x in rgba[:3])
+
+    return f'rgba({r}, {g}, {b}, {opacity:f})'
+
+
+def _check_ploter(ploter, supported=('plotly', 'matplotlib')):
+    """Raise ``ValueError`` unless ``ploter`` is one of ``supported``."""
+
+    if ploter not in supported:
+        raise ValueError(f'unsupported ploter: {ploter}, expected one of {supported}')
+
+
+def _style_entry(style, supported):
+    """Return ``(quantity, ylabel)`` for ``style``, which must be in ``supported``."""
+
+    if style not in supported:
+        raise ValueError(f'unsupported style argument: {style}')
+
+    return _STYLE[style]
+
+
+def _range_index(mean, value_range):
+    """Return indices of ``mean`` inside the closed ``value_range`` (all if ``None``)."""
+
+    if value_range is None:
+        return np.arange(len(mean))
+
+    return np.where((mean >= value_range[0]) & (mean <= value_range[1]))[0]
+
+
+def _mpl_axes():
+    """Create a single-axis matplotlib figure in the shared style; return ``(fig, ax)``."""
+
+    apply_plt_rcparams()
+    fig = plt.figure(figsize=(7, 6))
+    gs = fig.add_gridspec(1, 1, wspace=0, hspace=0)
+
+    return fig, fig.add_subplot(gs[0, 0])
+
+
+def _style_axes(ax, labelbottom=True):
+    """Apply the shared inward, mirrored minor-tick style to ``ax``."""
+
+    ax.minorticks_on()
+    ax.xaxis.set_ticks_position('both')
+    ax.yaxis.set_ticks_position('both')
+    ax.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
+    ax.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
+    ax.tick_params(axis='x', which='both', labeltop=False, labelbottom=labelbottom)
+    ax.tick_params(axis='y', which='both', labelleft=True, labelright=False)
+
+
+def _plotly_layout(fig, height=600):
+    """Apply the shared white template, size and legend anchor to ``fig``."""
+
+    fig.update_layout(
+        template='plotly_white',
+        height=height,
+        width=600,
+        legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'),
+    )
 
 
 class Plot:
@@ -44,22 +187,13 @@ class Plot:
     the default backend; ``matplotlib`` is available for static output.
     """
 
-    colors = (
-        px.colors.qualitative.Plotly
-        + px.colors.qualitative.D3
-        + px.colors.qualitative.G10
-        + px.colors.qualitative.T10
-        + px.colors.qualitative.Alphabet
-    )
+    colors = _COLORS
 
     @staticmethod
     def get_rgb(color, opacity=1.0):
         """Convert a matplotlib color plus opacity into a Plotly ``rgba`` string."""
 
-        rgba = mpl.colors.to_rgba(color)
-        r, g, b = (int(x * 255) for x in rgba[:3])
-
-        return f'rgba({r}, {g}, {b}, {opacity:f})'
+        return _rgba(color, opacity)
 
     @staticmethod
     def spectrum(cls, ploter='plotly'):
@@ -74,10 +208,12 @@ class Plot:
 
         Raises:
             TypeError: If ``cls`` is not a ``Spectrum``.
+            ValueError: If ``ploter`` is not supported.
         """
 
         if not isinstance(cls, Spectrum):
             raise TypeError('cls is not Spectrum type, cannot call spectrum method')
+        _check_ploter(ploter)
 
         x = np.arange(len(cls.counts))
         y = cls.counts.astype(float)
@@ -96,26 +232,15 @@ class Plot:
 
             fig.update_xaxes(title_text='Channel')
             fig.update_yaxes(title_text='Counts', type='log')
-            fig.update_layout(template='plotly_white', height=600, width=600)
-            fig.update_layout(legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'))
+            _plotly_layout(fig)
 
         elif ploter == 'matplotlib':
-            apply_plt_rcparams()
-            fig = plt.figure(figsize=(7, 6))
-            gs = fig.add_gridspec(1, 1, wspace=0, hspace=0)
-            ax = fig.add_subplot(gs[0, 0])
-
+            fig, ax = _mpl_axes()
             ax.errorbar(x, y, yerr=y_e, fmt='-', lw=1.0, color=Plot.colors[0], elinewidth=1.0, capsize=0)
             ax.set_yscale('log')
             ax.set_xlabel('Channel')
             ax.set_ylabel('Counts')
-            ax.minorticks_on()
-            ax.xaxis.set_ticks_position('both')
-            ax.yaxis.set_ticks_position('both')
-            ax.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='x', which='both', labeltop=False, labelbottom=True)
-            ax.tick_params(axis='y', which='both', labelleft=True, labelright=False)
+            _style_axes(ax)
 
         fig_data = {'spec': {'x': x, 'y': y, 'y_e': y_e}}
 
@@ -136,6 +261,7 @@ class Plot:
 
         Raises:
             TypeError: If ``cls`` is not a ``Response`` or is ``Auxiliary``.
+            ValueError: If ``ploter`` is not supported.
         """
 
         if not isinstance(cls, Response):
@@ -143,24 +269,16 @@ class Plot:
 
         if isinstance(cls, Auxiliary):
             raise TypeError('cls is Auxiliary type, cannot call response method')
+        _check_ploter(ploter)
 
         ch_mean = np.mean(cls.chbin, axis=1)
         ph_mean = np.mean(cls.phbin, axis=1)
-
-        if ch_range is None:
-            ch_idx = np.arange(len(ch_mean))
-        else:
-            ch_idx = np.where((ch_mean >= ch_range[0]) & (ch_mean <= ch_range[1]))[0]
-
-        if ph_range is None:
-            ph_idx = np.arange(len(ph_mean))
-        else:
-            ph_idx = np.where((ph_mean >= ph_range[0]) & (ph_mean <= ph_range[1]))[0]
+        ch_idx = _range_index(ch_mean, ch_range)
+        ph_idx = _range_index(ph_mean, ph_range)
 
         x = ch_mean[ch_idx].astype(float)
         y = ph_mean[ph_idx].astype(float)
         z = cls.drm[ph_idx, :][:, ch_idx].astype(float)
-        X, Y = np.meshgrid(x, y)
 
         if ploter == 'plotly':
             fig = go.Figure()
@@ -169,28 +287,17 @@ class Plot:
 
             fig.update_xaxes(title_text='Channel energy (keV)', type='log')
             fig.update_yaxes(title_text='Photon energy (keV)', type='log')
-            fig.update_layout(template='plotly_white', height=600, width=600)
-            fig.update_layout(legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'))
+            _plotly_layout(fig)
 
         elif ploter == 'matplotlib':
-            apply_plt_rcparams()
-            fig = plt.figure(figsize=(7, 6))
-            gs = fig.add_gridspec(1, 1, wspace=0, hspace=0)
-            ax = fig.add_subplot(gs[0, 0])
-
-            c = ax.contourf(X, Y, z, cmap='jet')
+            fig, ax = _mpl_axes()
+            contour = ax.contourf(*np.meshgrid(x, y), z, cmap='jet')
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Channel energy (keV)')
             ax.set_ylabel('Photon energy (keV)')
-            fig.colorbar(c, orientation='vertical')
-            ax.minorticks_on()
-            ax.xaxis.set_ticks_position('both')
-            ax.yaxis.set_ticks_position('both')
-            ax.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='x', which='both', labeltop=False, labelbottom=True)
-            ax.tick_params(axis='y', which='both', labelleft=True, labelright=False)
+            fig.colorbar(contour, orientation='vertical')
+            _style_axes(ax)
 
         fig_data = {'resp': {'x': x, 'y': y, 'z': z}}
 
@@ -210,17 +317,15 @@ class Plot:
 
         Raises:
             TypeError: If ``cls`` is not a ``Response``.
+            ValueError: If ``ploter`` is not supported.
         """
 
         if not isinstance(cls, Response):
             raise TypeError('cls is not Response type, cannot call response_photon method')
+        _check_ploter(ploter)
 
         ph_mean = np.mean(cls.phbin, axis=1)
-
-        if ph_range is None:
-            ph_idx = np.arange(len(ph_mean))
-        else:
-            ph_idx = np.where((ph_mean >= ph_range[0]) & (ph_mean <= ph_range[1]))[0]
+        ph_idx = _range_index(ph_mean, ph_range)
 
         x = ph_mean[ph_idx].astype(float)
 
@@ -236,26 +341,15 @@ class Plot:
 
             fig.update_xaxes(title_text='Photon energy (keV)', type='log')
             fig.update_yaxes(type='log')
-            fig.update_layout(template='plotly_white', height=600, width=600)
-            fig.update_layout(legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'))
+            _plotly_layout(fig)
 
         elif ploter == 'matplotlib':
-            apply_plt_rcparams()
-            fig = plt.figure(figsize=(7, 6))
-            gs = fig.add_gridspec(1, 1, wspace=0, hspace=0)
-            ax = fig.add_subplot(gs[0, 0])
-
+            fig, ax = _mpl_axes()
             ax.plot(x, y, lw=1.0, color=Plot.colors[0])
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Photon energy (keV)')
-            ax.minorticks_on()
-            ax.xaxis.set_ticks_position('both')
-            ax.yaxis.set_ticks_position('both')
-            ax.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='x', which='both', labeltop=False, labelbottom=True)
-            ax.tick_params(axis='y', which='both', labelleft=True, labelright=False)
+            _style_axes(ax)
 
         fig_data = {'resp': {'x': x, 'y': y}}
 
@@ -275,6 +369,7 @@ class Plot:
 
         Raises:
             TypeError: If ``cls`` is not a ``Response`` or is ``Auxiliary``.
+            ValueError: If ``ploter`` is not supported.
         """
 
         if not isinstance(cls, Response):
@@ -282,13 +377,10 @@ class Plot:
 
         if isinstance(cls, Auxiliary):
             raise TypeError('cls is Auxiliary type, cannot call response_channel method')
+        _check_ploter(ploter)
 
         ch_mean = np.mean(cls.chbin, axis=1)
-
-        if ch_range is None:
-            ch_idx = np.arange(len(ch_mean))
-        else:
-            ch_idx = np.where((ch_mean >= ch_range[0]) & (ch_mean <= ch_range[1]))[0]
+        ch_idx = _range_index(ch_mean, ch_range)
 
         x = ch_mean[ch_idx].astype(float)
         y = np.sum(cls.drm[:, ch_idx], axis=0).astype(float)
@@ -300,26 +392,15 @@ class Plot:
 
             fig.update_xaxes(title_text='Channel energy (keV)', type='log')
             fig.update_yaxes(type='log')
-            fig.update_layout(template='plotly_white', height=600, width=600)
-            fig.update_layout(legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'))
+            _plotly_layout(fig)
 
         elif ploter == 'matplotlib':
-            apply_plt_rcparams()
-            fig = plt.figure(figsize=(7, 6))
-            gs = fig.add_gridspec(1, 1, wspace=0, hspace=0)
-            ax = fig.add_subplot(gs[0, 0])
-
+            fig, ax = _mpl_axes()
             ax.plot(x, y, lw=1.0, color=Plot.colors[0])
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Channel energy (keV)')
-            ax.minorticks_on()
-            ax.xaxis.set_ticks_position('both')
-            ax.yaxis.set_ticks_position('both')
-            ax.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='x', which='both', labeltop=False, labelbottom=True)
-            ax.tick_params(axis='y', which='both', labelleft=True, labelright=False)
+            _style_axes(ax)
 
         fig_data = {'resp': {'x': x, 'y': y}}
 
@@ -332,19 +413,22 @@ class Plot:
         Args:
             cls: ``DataUnit`` to plot; must be complete.
             ploter: Backend -- ``'plotly'`` or ``'matplotlib'``.
-            style: Display style -- e.g. ``'CC'`` counts/channel,
-                ``'CE'`` counts/keV, ``'NE'`` photon flux density.
+            style: Display style -- ``'CC'`` counts/s/channel or ``'CE'``
+                counts/s/keV.
 
         Returns:
             A :class:`Figure` wrapping the plot.
 
         Raises:
             TypeError: If ``cls`` is not a ``DataUnit``.
+            ValueError: If ``ploter`` or ``style`` is not supported.
             AttributeError: If the ``DataUnit`` fails its completeness check.
         """
 
         if not isinstance(cls, DataUnit):
             raise TypeError('cls is not DataUnit type, cannot call dataunit method')
+        _check_ploter(ploter)
+        quantity, ylabel = _style_entry(style, _CTS_STYLES)
 
         if not cls.completeness:
             raise AttributeError('failed for completeness check')
@@ -353,155 +437,64 @@ class Plot:
         x_le = cls.rsp_chbin_width.astype(float) / 2
         x_he = cls.rsp_chbin_width.astype(float) / 2
 
-        if style == 'CC':
-            src_y = cls.src_ctsrate.astype(float)
-            src_y_e = cls.src_ctsrate_error.astype(float)
-
-            bkg_y = cls.bkg_ctsrate.astype(float)
-            bkg_y_e = cls.bkg_ctsrate_error.astype(float)
-
-            net_y = cls.net_ctsrate.astype(float)
-            net_y_e = cls.net_ctsrate_error.astype(float)
-
-            ylabel = 'Counts/s/channel'
-
-        elif style == 'CE':
-            src_y = cls.src_ctsspec.astype(float)
-            src_y_e = cls.src_ctsspec_error.astype(float)
-
-            bkg_y = cls.bkg_ctsspec.astype(float)
-            bkg_y_e = cls.bkg_ctsspec_error.astype(float)
-
-            net_y = cls.net_ctsspec.astype(float)
-            net_y_e = cls.net_ctsspec_error.astype(float)
-
-            ylabel = 'Counts/s/keV'
-
-        else:
-            raise ValueError(f'unsupported style argument: {style}')
+        parts = (('Source', 'src'), ('Background', 'bkg'), ('Net', 'net'))
+        fig_data = {
+            part: {
+                'x': x,
+                'y': getattr(cls, f'{part}_{quantity}').astype(float),
+                'x_le': x_le,
+                'x_he': x_he,
+                'y_e': getattr(cls, f'{part}_{quantity}_error').astype(float),
+            }
+            for _, part in parts
+        }
 
         if ploter == 'plotly':
             fig = go.Figure()
-            src = go.Scatter(
-                x=x,
-                y=src_y,
-                mode='markers',
-                name='Source',
-                showlegend=True,
-                error_x=dict(
-                    type='data',
-                    symmetric=False,
-                    array=x_he,
-                    arrayminus=x_le,
-                    thickness=1.5,
-                    width=0,
-                ),
-                error_y=dict(type='data', array=src_y_e, thickness=1.5, width=0),
-                marker=dict(symbol='circle', size=3),
-            )
-
-            bkg = go.Scatter(
-                x=x,
-                y=bkg_y,
-                mode='markers',
-                name='Background',
-                showlegend=True,
-                error_x=dict(
-                    type='data',
-                    symmetric=False,
-                    array=x_he,
-                    arrayminus=x_le,
-                    thickness=1.5,
-                    width=0,
-                ),
-                error_y=dict(type='data', array=bkg_y_e, thickness=1.5, width=0),
-                marker=dict(symbol='circle', size=3),
-            )
-
-            net = go.Scatter(
-                x=x,
-                y=net_y,
-                mode='markers',
-                name='Net',
-                showlegend=True,
-                error_x=dict(
-                    type='data',
-                    symmetric=False,
-                    array=x_he,
-                    arrayminus=x_le,
-                    thickness=1.5,
-                    width=0,
-                ),
-                error_y=dict(type='data', array=net_y_e, thickness=1.5, width=0),
-                marker=dict(symbol='circle', size=3),
-            )
-
-            fig.add_trace(src)
-            fig.add_trace(bkg)
-            fig.add_trace(net)
+            for label, part in parts:
+                trace = go.Scatter(
+                    x=x,
+                    y=fig_data[part]['y'],
+                    mode='markers',
+                    name=label,
+                    showlegend=True,
+                    error_x=dict(
+                        type='data',
+                        symmetric=False,
+                        array=x_he,
+                        arrayminus=x_le,
+                        thickness=1.5,
+                        width=0,
+                    ),
+                    error_y=dict(type='data', array=fig_data[part]['y_e'], thickness=1.5, width=0),
+                    marker=dict(symbol='circle', size=3),
+                )
+                fig.add_trace(trace)
 
             fig.update_xaxes(title_text='Energy (keV)', type='log')
             fig.update_yaxes(title_text=ylabel, type='log')
-            fig.update_layout(template='plotly_white', height=600, width=600)
-            fig.update_layout(legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'))
+            _plotly_layout(fig)
 
         elif ploter == 'matplotlib':
-            apply_plt_rcparams()
-            fig = plt.figure(figsize=(7, 6))
-            gs = fig.add_gridspec(1, 1, wspace=0, hspace=0)
-            ax = fig.add_subplot(gs[0, 0])
-
-            ax.errorbar(
-                x,
-                src_y,
-                xerr=[x_le, x_he],
-                yerr=src_y_e,
-                fmt='none',
-                ecolor=Plot.colors[0],
-                elinewidth=1.0,
-                capsize=0,
-                label='Source',
-            )
-            ax.errorbar(
-                x,
-                bkg_y,
-                xerr=[x_le, x_he],
-                yerr=bkg_y_e,
-                fmt='none',
-                ecolor=Plot.colors[1],
-                elinewidth=1.0,
-                capsize=0,
-                label='Background',
-            )
-            ax.errorbar(
-                x,
-                net_y,
-                xerr=[x_le, x_he],
-                yerr=net_y_e,
-                fmt='none',
-                ecolor=Plot.colors[2],
-                elinewidth=1.0,
-                capsize=0,
-                label='Net',
-            )
+            fig, ax = _mpl_axes()
+            for i, (label, part) in enumerate(parts):
+                ax.errorbar(
+                    x,
+                    fig_data[part]['y'],
+                    xerr=[x_le, x_he],
+                    yerr=fig_data[part]['y_e'],
+                    fmt='none',
+                    ecolor=Plot.colors[i],
+                    elinewidth=1.0,
+                    capsize=0,
+                    label=label,
+                )
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Energy (keV)')
             ax.set_ylabel(ylabel)
-            ax.minorticks_on()
-            ax.xaxis.set_ticks_position('both')
-            ax.yaxis.set_ticks_position('both')
-            ax.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='x', which='both', labeltop=False, labelbottom=True)
-            ax.tick_params(axis='y', which='both', labelleft=True, labelright=False)
+            _style_axes(ax)
             apply_plt_legend(ax)
-
-        fig_data = {
-            'src': {'x': x, 'y': src_y, 'x_le': x_le, 'x_he': x_he, 'y_e': src_y_e},
-            'bkg': {'x': x, 'y': bkg_y, 'x_le': x_le, 'x_he': x_he, 'y_e': bkg_y_e},
-            'net': {'x': x, 'y': net_y, 'x_le': x_le, 'x_he': x_he, 'y_e': net_y_e},
-        }
 
         return Figure(fig, fig_data, ploter)
 
@@ -519,38 +512,25 @@ class Plot:
 
         Raises:
             TypeError: If ``cls`` is not a ``Data``.
+            ValueError: If ``ploter`` or ``style`` is not supported.
         """
 
         if not isinstance(cls, Data):
             raise TypeError('cls is not Data type, cannot call data method')
+        _check_ploter(ploter)
+        quantity, ylabel = _style_entry(style, _CTS_STYLES)
+
+        x = cls.rsp_chbin_mean
+        x_le = [chw / 2 for chw in cls.rsp_chbin_width]
+        x_he = [chw / 2 for chw in cls.rsp_chbin_width]
+        y = getattr(cls, f'net_{quantity}')
+        y_e = getattr(cls, f'net_{quantity}_error')
 
         if ploter == 'plotly':
             fig = go.Figure()
 
         elif ploter == 'matplotlib':
-            apply_plt_rcparams()
-            fig = plt.figure(figsize=(7, 6))
-            gs = fig.add_gridspec(1, 1, wspace=0, hspace=0)
-            ax = fig.add_subplot(gs[0, 0])
-
-        x = cls.rsp_chbin_mean
-        x_le = [chw / 2 for chw in cls.rsp_chbin_width]
-        x_he = [chw / 2 for chw in cls.rsp_chbin_width]
-
-        if style == 'CC':
-            y = cls.net_ctsrate
-            y_e = cls.net_ctsrate_error
-
-            ylabel = 'Counts/s/channel'
-
-        elif style == 'CE':
-            y = cls.net_ctsspec
-            y_e = cls.net_ctsspec_error
-
-            ylabel = 'Counts/s/keV'
-
-        else:
-            raise ValueError(f'unsupported style argument: {style}')
+            fig, ax = _mpl_axes()
 
         fig_data = {}
 
@@ -601,21 +581,14 @@ class Plot:
         if ploter == 'plotly':
             fig.update_xaxes(title_text='Energy (keV)', type='log')
             fig.update_yaxes(title_text=ylabel, type='log')
-            fig.update_layout(template='plotly_white', height=600, width=600)
-            fig.update_layout(legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'))
+            _plotly_layout(fig)
 
         elif ploter == 'matplotlib':
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Energy (keV)')
             ax.set_ylabel(ylabel)
-            ax.minorticks_on()
-            ax.xaxis.set_ticks_position('both')
-            ax.yaxis.set_ticks_position('both')
-            ax.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='x', which='both', labeltop=False, labelbottom=True)
-            ax.tick_params(axis='y', which='both', labelleft=True, labelright=False)
+            _style_axes(ax)
             apply_plt_legend(ax)
 
         return Figure(fig, fig_data, ploter)
@@ -637,6 +610,9 @@ class Plot:
 
         Returns:
             A fresh :class:`ModelPlot` ready for ``add_model`` calls.
+
+        Raises:
+            ValueError: If ``ploter`` or ``style`` is not supported.
         """
 
         modelplot = ModelPlot(ploter=ploter, style=style, post=post, yrange=yrange)
@@ -661,11 +637,54 @@ class Plot:
 
         Raises:
             TypeError: If ``cls`` is not a ``Pair``.
-            ValueError: If ``style`` is not recognized.
+            ValueError: If ``ploter`` or ``style`` is not supported.
         """
 
         if not isinstance(cls, Pair):
             raise TypeError('cls is not Pair type, cannot call pair method')
+        _check_ploter(ploter)
+        quantity, ylabel = _style_entry(style, _FIT_STYLES)
+
+        x = cls.data.rsp_chbin_mean
+        x_le = [chw / 2 for chw in cls.data.rsp_chbin_width]
+        x_he = [chw / 2 for chw in cls.data.rsp_chbin_width]
+
+        # counts styles compare net data with the folded model; others the unfolded data with the model
+        if style in _CTS_STYLES:
+            y = getattr(cls.data, f'net_{quantity}')
+            y_e = getattr(cls.data, f'net_{quantity}_error')
+            mo_y = getattr(cls, f'conv_{quantity}')
+        else:
+            y = getattr(cls, f'deconv_{quantity}')
+            y_e = getattr(cls, f'deconv_{quantity}_error')
+            mo_y = getattr(cls, f'{quantity}_at_rsp')
+        res_y = [(oi - mi) / si for oi, mi, si in zip(y, mo_y, y_e, strict=True)]
+
+        return Plot._fit_figure(cls.data.names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter)
+
+    @staticmethod
+    def _fit_figure(names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter):
+        """Draw data, model and sigma residuals per data unit on a two-panel figure.
+
+        Args:
+            names: Data-unit names, used as legend labels and ``fig_data`` keys.
+            x: Per-unit channel-energy centres (keV).
+            x_le: Per-unit lower half-widths of the channels (keV).
+            x_he: Per-unit upper half-widths of the channels (keV).
+            y: Per-unit observed spectra.
+            y_e: Per-unit observed spectrum errors.
+            mo_y: Per-unit model spectra on the same channels.
+            res_y: Per-unit residuals in units of sigma.
+            ylabel: Label of the top-panel y-axis.
+            ploter: Backend -- ``'plotly'`` or ``'matplotlib'`` (already validated).
+
+        Returns:
+            A :class:`Figure` wrapping the plot.
+        """
+
+        yall = np.array(list(chain.from_iterable(y)))
+        ymin = 0.5 * np.min(yall[yall > 0]).astype(float)
+        ymax = 2 * np.max(yall[yall > 0]).astype(float)
 
         if ploter == 'plotly':
             fig = make_subplots(
@@ -684,105 +703,45 @@ class Plot:
             ax1 = fig.add_subplot(gs[0:3, 0])
             ax2 = fig.add_subplot(gs[3, 0], sharex=ax1)
 
-        obs_x = cls.data.rsp_chbin_mean
-        obs_x_le = [chw / 2 for chw in cls.data.rsp_chbin_width]
-        obs_x_he = [chw / 2 for chw in cls.data.rsp_chbin_width]
-
-        if style == 'CC':
-            ylabel = 'Counts/s/channel'
-
-            obs_y = cls.data.net_ctsrate
-            obs_y_e = cls.data.net_ctsrate_error
-            mo_y = cls.conv_ctsrate
-            res_y = list(map(lambda oi, mi, si: (oi - mi) / si, obs_y, mo_y, obs_y_e))
-
-        elif style == 'CE':
-            ylabel = 'Counts/s/keV'
-
-            obs_y = cls.data.net_ctsspec
-            obs_y_e = cls.data.net_ctsspec_error
-            mo_y = cls.conv_ctsspec
-            res_y = list(map(lambda oi, mi, si: (oi - mi) / si, obs_y, mo_y, obs_y_e))
-
-        elif style == 'NE':
-            ylabel = 'Photons/cm2/s/keV'
-
-            obs_y = cls.deconv_phtspec
-            obs_y_e = cls.deconv_phtspec_error
-            mo_y = cls.phtspec_at_rsp
-            res_y = list(map(lambda oi, mi, si: (oi - mi) / si, obs_y, mo_y, obs_y_e))
-
-        elif style == 'Fv' or style == 'ENE':
-            ylabel = 'erg/cm2/s/keV'
-
-            obs_y = cls.deconv_flxspec
-            obs_y_e = cls.deconv_flxspec_error
-            mo_y = cls.flxspec_at_rsp
-            res_y = list(map(lambda oi, mi, si: (oi - mi) / si, obs_y, mo_y, obs_y_e))
-
-        elif style == 'vFv' or style == 'EENE':
-            ylabel = 'erg/cm2/s'
-
-            obs_y = cls.deconv_ergspec
-            obs_y_e = cls.deconv_ergspec_error
-            mo_y = cls.ergspec_at_rsp
-            res_y = list(map(lambda oi, mi, si: (oi - mi) / si, obs_y, mo_y, obs_y_e))
-
-        else:
-            raise ValueError(f'unsupported style argument: {style}')
-
-        yall = np.array(list(chain.from_iterable(obs_y)))
-        ymin = 0.5 * np.min(yall[yall > 0]).astype(float)
-        ymax = 2 * np.max(yall[yall > 0]).astype(float)
-
         fig_data = {}
 
-        for i, name in enumerate(cls.data.names):
+        for i, name in enumerate(names):
+            color = Plot.colors[i]
+
             if ploter == 'plotly':
                 obs = go.Scatter(
-                    x=obs_x[i].astype(float),
-                    y=obs_y[i].astype(float),
+                    x=x[i].astype(float),
+                    y=y[i].astype(float),
                     mode='markers',
                     name=name,
                     showlegend=False,
                     error_x=dict(
                         type='data',
                         symmetric=False,
-                        array=obs_x_he[i].astype(float),
-                        arrayminus=obs_x_le[i].astype(float),
-                        color=Plot.colors[i],
+                        array=x_he[i].astype(float),
+                        arrayminus=x_le[i].astype(float),
+                        color=color,
                         thickness=1.5,
                         width=0,
                     ),
-                    error_y=dict(
-                        type='data',
-                        array=obs_y_e[i].astype(float),
-                        color=Plot.colors[i],
-                        thickness=1.5,
-                        width=0,
-                    ),
-                    marker=dict(symbol='cross-thin', size=0, color=Plot.colors[i]),
+                    error_y=dict(type='data', array=y_e[i].astype(float), color=color, thickness=1.5, width=0),
+                    marker=dict(symbol='cross-thin', size=0, color=color),
                 )
                 mo = go.Scatter(
-                    x=obs_x[i].astype(float),
+                    x=x[i].astype(float),
                     y=mo_y[i].astype(float),
                     name=name,
                     showlegend=True,
                     mode='lines',
-                    line=dict(width=2, color=Plot.colors[i]),
+                    line=dict(width=2, color=color),
                 )
                 res = go.Scatter(
-                    x=obs_x[i].astype(float),
+                    x=x[i].astype(float),
                     y=res_y[i].astype(float),
                     name=name,
                     showlegend=False,
                     mode='markers',
-                    marker=dict(
-                        symbol='cross-thin',
-                        size=10,
-                        color=Plot.colors[i],
-                        line=dict(width=1.5, color=Plot.colors[i]),
-                    ),
+                    marker=dict(symbol='cross-thin', size=10, color=color, line=dict(width=1.5, color=color)),
                 )
 
                 fig.add_trace(obs, row=1, col=1)
@@ -791,65 +750,45 @@ class Plot:
 
             elif ploter == 'matplotlib':
                 ax1.errorbar(
-                    obs_x[i],
-                    obs_y[i],
-                    xerr=[obs_x_le[i], obs_x_he[i]],
-                    yerr=obs_y_e[i],
+                    x[i],
+                    y[i],
+                    xerr=[x_le[i], x_he[i]],
+                    yerr=y_e[i],
                     fmt='none',
-                    ecolor=Plot.colors[i],
+                    ecolor=color,
                     elinewidth=0.8,
                     capsize=0,
                     capthick=0,
                     label=name,
                 )
-                ax1.plot(obs_x[i], mo_y[i], color=Plot.colors[i], lw=1.0)
-                ax2.scatter(obs_x[i], res_y[i], marker='+', color=Plot.colors[i], s=40, linewidths=0.8)
+                ax1.plot(x[i], mo_y[i], color=color, lw=1.0)
+                ax2.scatter(x[i], res_y[i], marker='+', color=color, s=40, linewidths=0.8)
 
             fig_data[name] = {
-                'obs': {
-                    'x': obs_x[i],
-                    'y': obs_y[i],
-                    'x_le': obs_x_le[i],
-                    'x_he': obs_x_he[i],
-                    'y_e': obs_y_e[i],
-                },
-                'mo': {'x': obs_x[i], 'y': mo_y[i]},
-                'res': {'x': obs_x[i], 'y': res_y[i]},
+                'obs': {'x': x[i], 'y': y[i], 'x_le': x_le[i], 'x_he': x_he[i], 'y_e': y_e[i]},
+                'mo': {'x': x[i], 'y': mo_y[i]},
+                'res': {'x': x[i], 'y': res_y[i]},
             }
 
         if ploter == 'plotly':
             fig.update_xaxes(title_text='', row=1, col=1, type='log')
             fig.update_xaxes(title_text='Energy (keV)', row=2, col=1, type='log')
-            fig.update_yaxes(title_text=ylabel, row=1, col=1, type='log')
             fig.update_yaxes(title_text=ylabel, row=1, col=1, type='log', range=[np.log10(ymin), np.log10(ymax)])
             fig.update_yaxes(title_text='Sigma', showgrid=False, range=[-3.5, 3.5], row=2, col=1)
-            fig.update_layout(template='plotly_white', height=700, width=600)
-            fig.update_layout(legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'))
+            _plotly_layout(fig, height=700)
 
         elif ploter == 'matplotlib':
             ax1.set_xscale('log')
             ax1.set_yscale('log')
             ax1.set_ylabel(ylabel)
             ax1.set_ylim([ymin, ymax])
-            ax1.minorticks_on()
-            ax1.xaxis.set_ticks_position('both')
-            ax1.yaxis.set_ticks_position('both')
-            ax1.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-            ax1.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-            ax1.tick_params(axis='x', which='both', labeltop=False, labelbottom=False)
-            ax1.tick_params(axis='y', which='both', labelleft=True, labelright=False)
+            _style_axes(ax1, labelbottom=False)
             apply_plt_legend(ax1)
             ax2.axhline(0, c='grey', lw=1, ls='--')
             ax2.set_xlabel('Energy (keV)')
             ax2.set_ylabel('Sigma')
             ax2.set_ylim([-3.49, 3.49])
-            ax2.minorticks_on()
-            ax2.xaxis.set_ticks_position('both')
-            ax2.yaxis.set_ticks_position('both')
-            ax2.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-            ax2.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-            ax2.tick_params(axis='x', which='both', labeltop=False, labelbottom=True)
-            ax2.tick_params(axis='y', which='both', labelleft=True, labelright=False)
+            _style_axes(ax2)
 
         return Figure(fig, fig_data, ploter)
 
@@ -871,7 +810,7 @@ class Plot:
         """
 
         if not isinstance(cls, (BayesInfer, Posterior)):
-            raise TypeError('cls is not BayesInfer or Posterior type, cannot call walker method')
+            raise TypeError('cls is not BayesInfer or Posterior type, cannot call emcee_walker method')
 
         params_sample = getattr(cls, 'mcmc_chain', None)
         if params_sample is None:
@@ -893,13 +832,7 @@ class Plot:
             ax.set_xlim(0, params_sample.shape[0])
             ax.set_ylabel(cls.free_plabels[i])
             ax.yaxis.set_label_coords(-0.1, 0.5)
-            ax.minorticks_on()
-            ax.xaxis.set_ticks_position('both')
-            ax.yaxis.set_ticks_position('both')
-            ax.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-            ax.tick_params(axis='x', which='both', labeltop=False, labelbottom=True)
-            ax.tick_params(axis='y', which='both', labelleft=True, labelright=False)
+            _style_axes(ax)
         axes[-1].set_xlabel('step number')
 
         fig_data = None
@@ -926,253 +859,61 @@ class Plot:
 
         Raises:
             TypeError: If ``cls`` is not an ``Infer``.
-            ValueError: If ``at_par`` or ``style`` is not recognized, or if
-                ``at_par='truth'`` but some parameters lack a truth value.
+            ValueError: If ``ploter``, ``style`` or ``at_par`` is not
+                supported, or if ``at_par='truth'`` but some parameters lack
+                a truth value.
         """
 
         if not isinstance(cls, Infer):
             raise TypeError('cls is not Infer type, cannot call infer method')
-
-        if at_par is None:
-            if isinstance(cls, Posterior):
-                at_par = 'best'
-            if isinstance(cls, Bootstrap):
-                at_par = 'truth'
+        _check_ploter(ploter)
+        quantity, ylabel = _style_entry(style, _FIT_STYLES)
 
         replay_ctx = nullcontext()
         if isinstance(cls, (Posterior, Bootstrap)):
-            if at_par == 'best':
-                theta_target = cls.par_best
-            elif at_par == 'best-ci':
-                theta_target = cls.par_best_ci
-            elif at_par == 'median':
-                theta_target = cls.par_median
-            elif at_par == 'mean':
-                theta_target = cls.par_mean
-            elif at_par == 'truth':
-                if None in cls.par_truth:
-                    raise ValueError('no truth value for some parameters')
-                theta_target = cls.par_truth
-            else:
-                raise ValueError(f'unsupported at_par argument: {at_par}')
+            replay_ctx = cls._replay_state(Plot._at_par_theta(cls, at_par))
 
-            replay_ctx = cls._replay_state(theta_target)
-
-        if ploter == 'plotly':
-            fig = make_subplots(
-                rows=2,
-                cols=1,
-                row_heights=[0.75, 0.25],
-                shared_xaxes=True,
-                horizontal_spacing=0,
-                vertical_spacing=0.02,
-            )
-
-        elif ploter == 'matplotlib':
-            apply_plt_rcparams()
-            fig = plt.figure(figsize=(6, 7))
-            gs = fig.add_gridspec(4, 1, wspace=0, hspace=0)
-            ax1 = fig.add_subplot(gs[0:3, 0])
-            ax2 = fig.add_subplot(gs[3, 0], sharex=ax1)
-
+        re_prefix = 're_' if rebin else ''
         with replay_ctx:
-            if not rebin:
-                obs_x = cls.data_chbin_mean
-                obs_x_le = [chw / 2 for chw in cls.data_chbin_width]
-                obs_x_he = [chw / 2 for chw in cls.data_chbin_width]
-                res_y = cls.residual
-            else:
-                obs_x = cls.data_re_chbin_mean
-                obs_x_le = [chw / 2 for chw in cls.data_re_chbin_width]
-                obs_x_he = [chw / 2 for chw in cls.data_re_chbin_width]
-                res_y = cls.re_residual
+            x = getattr(cls, f'data_{re_prefix}chbin_mean')
+            x_le = [chw / 2 for chw in getattr(cls, f'data_{re_prefix}chbin_width')]
+            x_he = [chw / 2 for chw in getattr(cls, f'data_{re_prefix}chbin_width')]
+            y = getattr(cls, f'data_{re_prefix}{quantity}')
+            y_e = getattr(cls, f'data_{re_prefix}{quantity}_error')
+            mo_y = getattr(cls, f'model_{re_prefix}{quantity}')
+            res_y = getattr(cls, f'{re_prefix}residual')
 
-            if style == 'CC':
-                ylabel = 'Counts/s/channel'
+        return Plot._fit_figure(cls.data_names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter)
 
-                if not rebin:
-                    obs_y = cls.data_ctsrate
-                    obs_y_e = cls.data_ctsrate_error
-                    mo_y = cls.model_ctsrate
-                else:
-                    obs_y = cls.data_re_ctsrate
-                    obs_y_e = cls.data_re_ctsrate_error
-                    mo_y = cls.model_re_ctsrate
+    @staticmethod
+    def _at_par_theta(cls, at_par):
+        """Return the parameter point named by ``at_par`` from an analyzer.
 
-            elif style == 'CE':
-                ylabel = 'Counts/s/keV'
+        Args:
+            cls: ``Posterior`` or ``Bootstrap``.
+            at_par: ``'best'``, ``'best-ci'``, ``'median'``, ``'mean'``,
+                ``'truth'``, or ``None`` for ``'truth'`` on ``Bootstrap``
+                and ``'best'`` otherwise.
 
-                if not rebin:
-                    obs_y = cls.data_ctsspec
-                    obs_y_e = cls.data_ctsspec_error
-                    mo_y = cls.model_ctsspec
-                else:
-                    obs_y = cls.data_re_ctsspec
-                    obs_y_e = cls.data_re_ctsspec_error
-                    mo_y = cls.model_re_ctsspec
+        Returns:
+            The parameter values at that point.
 
-            elif style == 'NE':
-                ylabel = 'Photons/cm2/s/keV'
+        Raises:
+            ValueError: If ``at_par`` is not supported, or if
+                ``at_par='truth'`` but some parameters lack a truth value.
+        """
 
-                if not rebin:
-                    obs_y = cls.data_phtspec
-                    obs_y_e = cls.data_phtspec_error
-                    mo_y = cls.model_phtspec
-                else:
-                    obs_y = cls.data_re_phtspec
-                    obs_y_e = cls.data_re_phtspec_error
-                    mo_y = cls.model_re_phtspec
+        if at_par is None:
+            at_par = 'truth' if isinstance(cls, Bootstrap) else 'best'
 
-            elif style == 'Fv' or style == 'ENE':
-                ylabel = 'erg/cm2/s/keV'
+        if at_par not in _AT_PAR:
+            raise ValueError(f'unsupported at_par argument: {at_par}')
 
-                if not rebin:
-                    obs_y = cls.data_flxspec
-                    obs_y_e = cls.data_flxspec_error
-                    mo_y = cls.model_flxspec
-                else:
-                    obs_y = cls.data_re_flxspec
-                    obs_y_e = cls.data_re_flxspec_error
-                    mo_y = cls.model_re_flxspec
+        theta = getattr(cls, _AT_PAR[at_par])
+        if at_par == 'truth' and None in theta:
+            raise ValueError('no truth value for some parameters')
 
-            elif style == 'vFv' or style == 'EENE':
-                ylabel = 'erg/cm2/s'
-
-                if not rebin:
-                    obs_y = cls.data_ergspec
-                    obs_y_e = cls.data_ergspec_error
-                    mo_y = cls.model_ergspec
-                else:
-                    obs_y = cls.data_re_ergspec
-                    obs_y_e = cls.data_re_ergspec_error
-                    mo_y = cls.model_re_ergspec
-
-            else:
-                raise ValueError(f'unsupported style argument: {style}')
-
-        yall = np.array(list(chain.from_iterable(obs_y)))
-        ymin = 0.5 * np.min(yall[yall > 0]).astype(float)
-        ymax = 2 * np.max(yall[yall > 0]).astype(float)
-
-        fig_data = {}
-
-        for i, name in enumerate(cls.data_names):
-            if ploter == 'plotly':
-                obs = go.Scatter(
-                    x=obs_x[i].astype(float),
-                    y=obs_y[i].astype(float),
-                    mode='markers',
-                    name=name,
-                    showlegend=False,
-                    error_x=dict(
-                        type='data',
-                        symmetric=False,
-                        array=obs_x_he[i].astype(float),
-                        arrayminus=obs_x_le[i].astype(float),
-                        color=Plot.colors[i],
-                        thickness=1.5,
-                        width=0,
-                    ),
-                    error_y=dict(
-                        type='data',
-                        array=obs_y_e[i].astype(float),
-                        color=Plot.colors[i],
-                        thickness=1.5,
-                        width=0,
-                    ),
-                    marker=dict(symbol='cross-thin', size=0, color=Plot.colors[i]),
-                )
-                mo = go.Scatter(
-                    x=obs_x[i].astype(float),
-                    y=mo_y[i].astype(float),
-                    name=name,
-                    showlegend=True,
-                    mode='lines',
-                    line=dict(width=2, color=Plot.colors[i]),
-                )
-                res = go.Scatter(
-                    x=obs_x[i].astype(float),
-                    y=res_y[i].astype(float),
-                    name=name,
-                    showlegend=False,
-                    mode='markers',
-                    marker=dict(
-                        symbol='cross-thin',
-                        size=10,
-                        color=Plot.colors[i],
-                        line=dict(width=1.5, color=Plot.colors[i]),
-                    ),
-                )
-
-                fig.add_trace(obs, row=1, col=1)
-                fig.add_trace(mo, row=1, col=1)
-                fig.add_trace(res, row=2, col=1)
-
-            elif ploter == 'matplotlib':
-                ax1.errorbar(
-                    obs_x[i],
-                    obs_y[i],
-                    xerr=[obs_x_le[i], obs_x_he[i]],
-                    yerr=obs_y_e[i],
-                    fmt='none',
-                    ecolor=Plot.colors[i],
-                    elinewidth=0.8,
-                    capsize=0,
-                    capthick=0,
-                    label=name,
-                )
-                ax1.plot(obs_x[i], mo_y[i], color=Plot.colors[i], lw=1.0)
-                ax2.scatter(obs_x[i], res_y[i], marker='+', color=Plot.colors[i], s=40, linewidths=0.8)
-
-            fig_data[name] = {
-                'obs': {
-                    'x': obs_x[i],
-                    'y': obs_y[i],
-                    'x_le': obs_x_le[i],
-                    'x_he': obs_x_he[i],
-                    'y_e': obs_y_e[i],
-                },
-                'mo': {'x': obs_x[i], 'y': mo_y[i]},
-                'res': {'x': obs_x[i], 'y': res_y[i]},
-            }
-
-        if ploter == 'plotly':
-            fig.update_xaxes(title_text='', row=1, col=1, type='log')
-            fig.update_xaxes(title_text='Energy (keV)', row=2, col=1, type='log')
-            fig.update_yaxes(title_text=ylabel, row=1, col=1, type='log')
-            fig.update_yaxes(title_text=ylabel, row=1, col=1, type='log', range=[np.log10(ymin), np.log10(ymax)])
-            fig.update_yaxes(title_text='Sigma', showgrid=False, range=[-3.5, 3.5], row=2, col=1)
-            fig.update_layout(template='plotly_white', height=700, width=600)
-            fig.update_layout(legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'))
-
-        elif ploter == 'matplotlib':
-            ax1.set_xscale('log')
-            ax1.set_yscale('log')
-            ax1.set_ylabel(f'$\\rm {ylabel}$')
-            ax1.set_ylim([ymin, ymax])
-            ax1.minorticks_on()
-            ax1.minorticks_on()
-            ax1.xaxis.set_ticks_position('both')
-            ax1.yaxis.set_ticks_position('both')
-            ax1.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-            ax1.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-            ax1.tick_params(axis='x', which='both', labeltop=False, labelbottom=False)
-            ax1.tick_params(axis='y', which='both', labelleft=True, labelright=False)
-            apply_plt_legend(ax1)
-            ax2.axhline(0, c='grey', lw=1, ls='--')
-            ax2.set_xlabel('Energy (keV)')
-            ax2.set_ylabel('Sigma')
-            ax2.set_ylim([-3.49, 3.49])
-            ax2.minorticks_on()
-            ax2.minorticks_on()
-            ax2.xaxis.set_ticks_position('both')
-            ax2.yaxis.set_ticks_position('both')
-            ax2.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-            ax2.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-            ax2.tick_params(axis='x', which='both', labeltop=False, labelbottom=True)
-            ax2.tick_params(axis='y', which='both', labelleft=True, labelright=False)
-
-        return Figure(fig, fig_data, ploter)
+        return theta
 
     @staticmethod
     def post_corner(cls, ploter='plotly', at_par=None):
@@ -1198,7 +939,8 @@ class Plot:
         """
 
         if not isinstance(cls, (Posterior, Bootstrap)):
-            raise TypeError('cls is not Posterior or Bootstrap type, cannot call corner method')
+            raise TypeError('cls is not Posterior or Bootstrap type, cannot call post_corner method')
+        _check_ploter(ploter, ('plotly', 'getdist', 'cornerpy'))
 
         data = cls.param_sample
         weights = np.ones(data.shape[0], dtype=float) / data.shape[0]
@@ -1222,30 +964,8 @@ class Plot:
             # plotly/getdist export method.
             return Figure(fig, None, 'matplotlib')
 
-        title_fmt = '$%.2f_{-%.2f}^{+%.2f}~(%.2f)$'
         plabels = cls.free_indexed_plabels
-
-        if at_par is None:
-            if isinstance(cls, Posterior):
-                at_par = 'best'
-            if isinstance(cls, Bootstrap):
-                at_par = 'truth'
-
-        if at_par == 'best':
-            truth = cls.par_best
-        elif at_par == 'best-ci':
-            truth = cls.par_best_ci
-        elif at_par == 'median':
-            truth = cls.par_median
-        elif at_par == 'mean':
-            truth = cls.par_mean
-        elif at_par == 'truth':
-            if None in cls.par_truth:
-                raise ValueError('no truth value for some parameters')
-            else:
-                truth = cls.par_truth
-        else:
-            raise ValueError(f'unsupported at_par argument: {at_par}')
+        truth = Plot._at_par_theta(cls, at_par)
 
         median = cls.par_median
         error = cls.par_error(median)
@@ -1306,31 +1026,7 @@ class Plot:
             mcsample.updateSettings({'contours': [0.6827, 0.9545, 0.9973]})
 
             fig.triangle_plot(mcsample, plabels, shaded=True)
-
-            for i in range(cls.free_nparams):
-                ax = fig.subplots[i, i]
-                ax.set_title(
-                    title_fmt % (median[i], error[i][0], error[i][1], truth[i]),
-                    math_fontfamily='stix',
-                )
-                ax.errorbar(
-                    median[i],
-                    0.05,
-                    xerr=[[error[i][0]], [error[i][1]]],
-                    fmt='or',
-                    ms=2,
-                    ecolor='r',
-                    elinewidth=0.7,
-                )
-                ax.tick_params(axis='both', which='both', zorder=10)
-
-            for yi in range(cls.free_nparams):
-                for xi in range(yi):
-                    ax = fig.subplots[yi, xi]
-                    ax.axvline(truth[xi], color='r', lw=0.7, ls='-')
-                    ax.axhline(truth[yi], color='r', lw=0.7, ls='-')
-                    ax.scatter(truth[xi], truth[yi], marker='s', color='r', s=10, linewidths=0, zorder=10)
-                    ax.tick_params(axis='both', which='both', zorder=10)
+            Plot._overlay_mpl(fig.subplots, median, error, truth, y_mark=0.05, lw=0.7, size=10, zorder=10)
 
         elif ploter == 'cornerpy':
             apply_plt_rcparams()
@@ -1353,36 +1049,51 @@ class Plot:
             )
 
             axes = np.array(fig.axes).reshape((cls.free_nparams, cls.free_nparams))
-
-            for i in range(cls.free_nparams):
-                ax = axes[i, i]
-                ax.set_title(
-                    title_fmt % (median[i], error[i][0], error[i][1], truth[i]),
-                    math_fontfamily='stix',
-                )
-                ax.errorbar(
-                    median[i],
-                    0.005,
-                    xerr=[[error[i][0]], [error[i][1]]],
-                    fmt='or',
-                    ms=2,
-                    ecolor='r',
-                    elinewidth=1,
-                )
-
-            for yi in range(cls.free_nparams):
-                for xi in range(yi):
-                    ax = axes[yi, xi]
-                    ax.axvline(truth[xi], color='r', lw=1, ls='-')
-                    ax.axhline(truth[yi], color='r', lw=1, ls='-')
-                    ax.scatter(truth[xi], truth[yi], marker='s', color='r', s=20, linewidths=0)
-
-        else:
-            raise ValueError(f'unsupported ploter: {ploter}')
+            Plot._overlay_mpl(axes, median, error, truth, y_mark=0.005, lw=1, size=20)
 
         fig_data = None
 
         return Figure(fig, fig_data, ploter)
+
+    @staticmethod
+    def _overlay_mpl(axes, median, error, truth, y_mark, lw, size, zorder=None):
+        """Overlay median +/- error and the reference point on matplotlib corner axes.
+
+        Args:
+            axes: Square ``(ndim, ndim)`` array of axes; only the diagonal and
+                lower triangle are used.
+            median: Posterior medians, one per parameter.
+            error: ``(low, high)`` errors about ``median``, one per parameter.
+            truth: Reference point drawn as lines and a marker.
+            y_mark: Height of the median marker on the diagonal panels.
+            lw: Width of the error bars and reference lines.
+            size: Area of the reference-point marker (points^2).
+            zorder: If given, z-order of the reference marker and the ticks,
+                to keep both above the filled contours.
+        """
+
+        ndim = len(median)
+        title_fmt = '$%.2f_{-%.2f}^{+%.2f}~(%.2f)$'
+        # pass zorder only when given: zorder=None would demote the marker below the default
+        lift = {} if zorder is None else {'zorder': zorder}
+
+        for i in range(ndim):
+            ax = axes[i, i]
+            ax.set_title(title_fmt % (median[i], error[i][0], error[i][1], truth[i]), math_fontfamily='stix')
+            ax.errorbar(
+                median[i], y_mark, xerr=[[error[i][0]], [error[i][1]]], fmt='or', ms=2, ecolor='r', elinewidth=lw
+            )
+
+        for yi in range(ndim):
+            for xi in range(yi):
+                ax = axes[yi, xi]
+                ax.axvline(truth[xi], color='r', lw=lw, ls='-')
+                ax.axhline(truth[yi], color='r', lw=lw, ls='-')
+                ax.scatter(truth[xi], truth[yi], marker='s', color='r', s=size, linewidths=0, **lift)
+
+        if lift:
+            for ax in axes[np.tril_indices(ndim)]:
+                ax.tick_params(axis='both', which='both', **lift)
 
 
 class ModelPlot:
@@ -1402,13 +1113,7 @@ class ModelPlot:
         model_index: Running count of models added; used for color cycling.
     """
 
-    colors = (
-        px.colors.qualitative.Plotly
-        + px.colors.qualitative.D3
-        + px.colors.qualitative.G10
-        + px.colors.qualitative.T10
-        + px.colors.qualitative.Alphabet
-    )
+    colors = _COLORS
 
     def __init__(self, ploter='plotly', style='NE', post=False, yrange=None):
         """Initialize the figure for the requested backend and style.
@@ -1425,8 +1130,11 @@ class ModelPlot:
                 the peak, with a factor-two headroom.
 
         Raises:
-            ValueError: If ``style`` is not recognized.
+            ValueError: If ``ploter`` or ``style`` is not supported.
         """
+
+        _check_ploter(ploter)
+        _, ylabel = _style_entry(style, _MODEL_STYLES)
 
         self.ploter = ploter
         self.style = style
@@ -1435,17 +1143,6 @@ class ModelPlot:
         self.ymax = None
         self.ymin = None
 
-        if self.style == 'NE':
-            ylabel = 'Photons/cm2/s/keV'
-        elif self.style == 'Fv' or self.style == 'ENE':
-            ylabel = 'erg/cm2/s/keV'
-        elif self.style == 'vFv' or self.style == 'EENE':
-            ylabel = 'erg/cm2/s'
-        elif self.style == 'NoU':
-            ylabel = 'Dimensionless'
-        else:
-            raise ValueError(f'unsupported style argument: {self.style}')
-
         if self.ploter == 'plotly':
             self.fig = go.Figure()
 
@@ -1453,28 +1150,17 @@ class ModelPlot:
             self.fig.update_yaxes(title_text=ylabel, type='log')
             if yrange is not None:
                 self.fig.update_yaxes(range=[np.log10(yrange[0]), np.log10(yrange[1])])
-            self.fig.update_layout(template='plotly_white', height=600, width=600)
-            self.fig.update_layout(legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'))
+            _plotly_layout(self.fig)
 
         elif self.ploter == 'matplotlib':
-            apply_plt_rcparams()
-            self.fig = plt.figure(figsize=(7, 6))
-            gs = self.fig.add_gridspec(1, 1, wspace=0, hspace=0)
-            self.ax = self.fig.add_subplot(gs[0, 0])
-
+            self.fig, self.ax = _mpl_axes()
             self.ax.set_xscale('log')
             self.ax.set_yscale('log')
             self.ax.set_xlabel('Energy (keV)')
             self.ax.set_ylabel(ylabel)
             if yrange is not None:
                 self.ax.set_ylim(yrange)
-            self.ax.minorticks_on()
-            self.ax.xaxis.set_ticks_position('both')
-            self.ax.yaxis.set_ticks_position('both')
-            self.ax.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-            self.ax.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-            self.ax.tick_params(axis='x', which='both', labeltop=False, labelbottom=True)
-            self.ax.tick_params(axis='y', which='both', labelleft=True, labelright=False)
+            _style_axes(self.ax)
 
         self.fig_data = {}
 
@@ -1484,10 +1170,7 @@ class ModelPlot:
     def get_rgb(color, opacity=1.0):
         """Convert a matplotlib color plus opacity into a Plotly ``rgba`` string."""
 
-        rgba = mpl.colors.to_rgba(color)
-        r, g, b = (int(x * 255) for x in rgba[:3])
-
-        return f'rgba({r}, {g}, {b}, {opacity:f})'
+        return _rgba(color, opacity)
 
     def add_model(self, model, E, T=None, post=None, at_par=None):
         """Draw ``model`` at energies ``E`` onto the accumulating figure.
@@ -1501,15 +1184,15 @@ class ModelPlot:
             E: Energy grid (keV) at which to evaluate the model.
             T: Optional time argument forwarded to time-dependent models.
             post: Overrides the instance-level ``post`` flag for this call.
-            at_par: Which parameter point to evaluate at -- ``'best'``,
-                ``'best-ci'``, ``'median'``, ``'mean'``, or ``'truth'``.
-                Defaults to ``'best'`` when any truth value is missing,
-                otherwise ``'truth'``.
+            at_par: Which parameter point to evaluate at when ``post`` is
+                ``True`` -- ``'best'``, ``'best-ci'``, ``'median'``,
+                ``'mean'``, or ``'truth'``. Defaults to ``'median'``; ignored
+                when ``post`` is ``False``.
 
         Raises:
             TypeError: If ``model`` is not a ``Model``.
             AttributeError: If the model type is incompatible with ``style``.
-            ValueError: If ``at_par`` or ``style`` is not recognized, or if
+            ValueError: If ``at_par`` is not supported, or if
                 ``at_par='truth'`` but some parameters lack a truth value.
         """
 
@@ -1522,112 +1205,27 @@ class ModelPlot:
         if post and at_par is None:
             at_par = 'median'
 
-        self.model_index += 1
+        model_types = ('mul', 'math') if self.style == 'NoU' else ('add',)
+        if model.type not in model_types:
+            raise AttributeError(f'{self.style} is invalid for {model.type} type model')
+
+        if post and at_par not in _AT_PAR:
+            raise ValueError(f'unsupported at_par argument: {at_par}')
+
+        # NoU (multiplicative/mathematical) spectra take no time argument
+        quantity = _STYLE[self.style][0]
+        args = (E,) if self.style == 'NoU' else (E, T)
 
         x = np.array(E).astype(float)
-
-        if self.style == 'NE':
-            if model.type not in ['add']:
-                raise AttributeError(f'{self.style} is invalid for {model.type} type model')
-
-            if post:
-                if at_par == 'best':
-                    y = model.best_phtspec(E, T).astype(float)
-                elif at_par == 'best-ci':
-                    y = model.best_ci_phtspec(E, T).astype(float)
-                elif at_par == 'median':
-                    y = model.median_phtspec(E, T).astype(float)
-                elif at_par == 'mean':
-                    y = model.mean_phtspec(E, T).astype(float)
-                elif at_par == 'truth':
-                    if None in model.par_truth:
-                        raise ValueError('no truth value for some parameters')
-                    else:
-                        y = model.truth_phtspec(E, T).astype(float)
-                else:
-                    raise ValueError(f'unsupported at_par argument: {at_par}')
-                y_sample = model.phtspec_sample(E, T)
-                y_ci = y_sample['Isigma'].astype(float)
-            else:
-                y = model.phtspec(E, T).astype(float)
-
-        elif self.style == 'Fv' or self.style == 'ENE':
-            if model.type not in ['add']:
-                raise AttributeError(f'{self.style} is invalid for {model.type} type model')
-
-            if post:
-                if at_par == 'best':
-                    y = model.best_flxspec(E, T).astype(float)
-                elif at_par == 'best-ci':
-                    y = model.best_ci_flxspec(E, T).astype(float)
-                elif at_par == 'median':
-                    y = model.median_flxspec(E, T).astype(float)
-                elif at_par == 'mean':
-                    y = model.mean_flxspec(E, T).astype(float)
-                elif at_par == 'truth':
-                    if None in model.par_truth:
-                        raise ValueError('no truth value for some parameters')
-                    else:
-                        y = model.truth_flxspec(E, T).astype(float)
-                else:
-                    raise ValueError(f'unsupported at_par argument: {at_par}')
-                y_sample = model.flxspec_sample(E, T)
-                y_ci = y_sample['Isigma'].astype(float)
-            else:
-                y = model.flxspec(E, T).astype(float)
-
-        elif self.style == 'vFv' or self.style == 'EENE':
-            if model.type not in ['add']:
-                raise AttributeError(f'{self.style} is invalid for {model.type} type model')
-
-            if post:
-                if at_par == 'best':
-                    y = model.best_ergspec(E, T).astype(float)
-                elif at_par == 'best-ci':
-                    y = model.best_ci_ergspec(E, T).astype(float)
-                elif at_par == 'median':
-                    y = model.median_ergspec(E, T).astype(float)
-                elif at_par == 'mean':
-                    y = model.mean_ergspec(E, T).astype(float)
-                elif at_par == 'truth':
-                    if None in model.par_truth:
-                        raise ValueError('no truth value for some parameters')
-                    else:
-                        y = model.truth_ergspec(E, T).astype(float)
-                else:
-                    raise ValueError(f'unsupported at_par argument: {at_par}')
-                y_sample = model.ergspec_sample(E, T)
-                y_ci = y_sample['Isigma'].astype(float)
-            else:
-                y = model.ergspec(E, T).astype(float)
-
-        elif self.style == 'NoU':
-            if model.type not in ['mul', 'math']:
-                raise AttributeError(f'{self.style} is invalid for {model.type} type model')
-
-            if post:
-                if at_par == 'best':
-                    y = model.best_nouspec(E).astype(float)
-                elif at_par == 'best-ci':
-                    y = model.best_ci_nouspec(E).astype(float)
-                elif at_par == 'median':
-                    y = model.median_nouspec(E).astype(float)
-                elif at_par == 'mean':
-                    y = model.mean_nouspec(E).astype(float)
-                elif at_par == 'truth':
-                    if None in model.par_truth:
-                        raise ValueError('no truth value for some parameters')
-                    else:
-                        y = model.truth_nouspec(E).astype(float)
-                else:
-                    raise ValueError(f'unsupported at_par argument: {at_par}')
-                y_sample = model.nouspec_sample(E)
-                y_ci = y_sample['Isigma'].astype(float)
-            else:
-                y = model.nouspec(E).astype(float)
-
+        if post:
+            point = at_par.replace('-', '_')
+            y = getattr(model, f'{point}_{quantity}')(*args).astype(float)
+            y_ci = getattr(model, f'{quantity}_sample')(*args)['Isigma'].astype(float)
         else:
-            raise ValueError(f'unsupported style argument: {self.style}')
+            y = getattr(model, quantity)(*args).astype(float)
+
+        self.model_index += 1
+        color = ModelPlot.colors[self.model_index]
 
         if self.ploter == 'plotly':
             mo = go.Scatter(
@@ -1636,7 +1234,7 @@ class ModelPlot:
                 mode='lines',
                 name=model.expr,
                 showlegend=True,
-                line=dict(width=2, color=ModelPlot.colors[self.model_index]),
+                line=dict(width=2, color=color),
             )
             self.fig.add_trace(mo)
 
@@ -1659,19 +1257,19 @@ class ModelPlot:
                     name=f'{model.expr} CI',
                     fill='tonexty',
                     line_color='rgba(0,0,0,0)',
-                    fillcolor=ModelPlot.get_rgb(ModelPlot.colors[self.model_index], 0.5),
+                    fillcolor=_rgba(color, 0.5),
                     showlegend=True,
                 )
                 self.fig.add_trace(upp)
 
         elif self.ploter == 'matplotlib':
-            self.ax.plot(x, y, lw=1.0, color=ModelPlot.colors[self.model_index], label=model.expr)
+            self.ax.plot(x, y, lw=1.0, color=color, label=model.expr)
             if post:
                 self.ax.fill_between(
                     x,
                     y_ci[0],
                     y_ci[1],
-                    fc=ModelPlot.colors[self.model_index],
+                    fc=color,
                     alpha=0.5,
                     label=f'{model.expr} CI',
                 )

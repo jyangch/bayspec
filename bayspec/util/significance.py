@@ -11,7 +11,6 @@ based on the systematic-uncertainty inputs.
 from math import log
 
 import numpy as np
-from numpy import sqrt, squeeze
 import scipy.optimize
 
 
@@ -110,22 +109,24 @@ def pgsig(n, b, sigma):
 
     sign = np.where(n_ >= b_, 1, -1)
 
-    B0_mle = 0.5 * (b_ - sigma_**2 + sqrt(b_**2 - 2 * b_ * sigma_**2 + 4 * n_ * sigma_**2 + sigma_**4))
+    B0_mle = 0.5 * (b_ - sigma_**2 + np.sqrt(b_**2 - 2 * b_ * sigma_**2 + 4 * n_ * sigma_**2 + sigma_**4))
 
     # Clip tiny negative values produced by finite-precision arithmetic to zero.
     assert np.all(B0_mle > -0.01), 'This is a bug. B0_mle cannot be negative.'
 
     B0_mle = np.clip(B0_mle, 0, None)
 
-    return squeeze(sqrt(2) * sqrt(xlogyv(n_, n_ / B0_mle) + (b_ - B0_mle) ** 2 / (2 * sigma_**2) + B0_mle - n_) * sign)
+    return np.squeeze(
+        np.sqrt(2) * np.sqrt(xlogyv(n_, n_ / B0_mle) + (b_ - B0_mle) ** 2 / (2 * sigma_**2) + B0_mle - n_) * sign
+    )
 
 
 def _li_and_ma(n_, b_, alpha):
     """Return the Li & Ma (1983) significance for array inputs."""
 
     # Nudge by 1e-25 to sidestep the 0 * log(0) singularity; negligible downstream.
-    n_ += 1e-25  # type: np.ndarray
-    b_ += 1e-25  # type: np.ndarray
+    n_ += 1e-25
+    b_ += 1e-25
 
     n_plus_b = n_ + b_
     ap1 = alpha + 1
@@ -187,10 +188,11 @@ def ppsig(n, b, alpha, sigma=0, k=0):
     Dispatches per-element among three formulations:
 
     - Both ``sigma == 0`` and ``k == 0``: classic Li & Ma (1983).
-    - ``k > 0``: Vianello 2018 eq. 7, treating ``k`` as an upper bound
-      on the fractional systematic uncertainty (``sigma`` is ignored).
     - ``sigma > 0``: Vianello 2018 eq. 9, assuming a Gaussian systematic
-      with standard deviation ``sigma`` (``k`` is ignored).
+      with standard deviation ``sigma``; takes precedence, so ``k`` is
+      ignored.
+    - ``k > 0`` with ``sigma == 0``: Vianello 2018 eq. 7, treating ``k`` as
+      an upper bound on the fractional systematic uncertainty.
 
     Args:
         n: Observed counts; scalar or array.

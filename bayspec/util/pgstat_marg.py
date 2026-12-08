@@ -46,13 +46,14 @@ Example::
     loglike = loglike_i.sum()
 """
 
-from functools import lru_cache
 import math
 
 import numba as nb
 import numpy as np
 from scipy.integrate import quad
 from scipy.special import erfcx, gammaln, log_ndtr
+
+from .tools import _leggauss_cached
 
 __all__ = [
     'pgstat_marg_loglike',
@@ -318,7 +319,7 @@ def pgstat_marg_loglike_fast(S, B, m, ts, tb, sigma_B, *, npts=32):
         raise ValueError('npts must be an integer >= 8')
     counts, source_counts, background_counts, background_errors = _scaled_inputs(S, B, m, ts, tb, sigma_B)
 
-    nodes, weights = _gauss_legendre(int(npts))
+    nodes, weights = _leggauss_cached(int(npts))
 
     output = _pgstat_marg_core(
         counts.ravel(),
@@ -349,7 +350,7 @@ def pgstat_marg_saturation(S, B, ts, tb, sigma_B, *, npts=32):
     background_errors = np.ascontiguousarray(
         np.broadcast_to(ratio * np.asarray(sigma_B, dtype=np.float64), counts.shape)
     )
-    nodes, weights = _gauss_legendre(npts)
+    nodes, weights = _leggauss_cached(npts)
 
     log_saturated, source_saturated = _pgstat_marg_saturated_core(
         counts, background_counts, background_errors, nodes, weights
@@ -387,7 +388,7 @@ def pgstat_marg_relative(S, m, ts, tb, saturation, *, npts=32):
     source_counts = np.ascontiguousarray(
         np.broadcast_to(np.where(invalid, 0.0, np.asarray(ts) * rates), log_saturated.shape)
     )
-    nodes, weights = _gauss_legendre(npts)
+    nodes, weights = _leggauss_cached(npts)
 
     loglike = _pgstat_marg_core(
         np.ascontiguousarray(S, dtype=np.float64),
@@ -407,12 +408,6 @@ def pgstat_marg_relative(S, m, ts, tb, saturation, *, npts=32):
     relative = np.where(invalid, -np.inf, np.minimum(relative, 0.0))
     sign = np.where(invalid, 1.0, np.sign(source_saturated - source_counts))
     return relative, sign
-
-
-@lru_cache(maxsize=8)
-def _gauss_legendre(npts):
-    nodes, weights = np.polynomial.legendre.leggauss(npts)
-    return nodes, weights
 
 
 # ---- numba kernel; NaN marks a channel the kernel cannot evaluate ----

@@ -46,6 +46,12 @@ def _energy_bin_index(energy, low, high):
     return ihi
 
 
+def _valid_runs(valid):
+    """Return ``(start, end)`` index pairs of contiguous valid runs, ``end`` exclusive."""
+
+    return np.flatnonzero(np.diff(np.r_[False, valid, False])).reshape(-1, 2)
+
+
 def estimate_channel_fwhm(chbin, phbin, drm):
     """Estimate the HEASP-compatible response FWHM for each detector channel."""
 
@@ -117,8 +123,7 @@ def calculate_optimal_bin_widths(rsp_fwhm, src_cts, valid=None):
     rounded_counts[valid] = [_round_half_away_from_zero(value) for value in src_cts[valid]]
 
     src_cts_per_res = np.zeros(len(rsp_fwhm), dtype=float)
-    edges = np.flatnonzero(np.diff(np.r_[False, valid, False]))
-    for seg_start, seg_end in edges.reshape(-1, 2):
+    for seg_start, seg_end in _valid_runs(valid):
         for i in range(seg_start, seg_end):
             width = rsp_fwhm[i]
             start = max(seg_start, _round_half_away_from_zero(i - width / 2.0))
@@ -138,38 +143,15 @@ def calculate_optimal_bin_widths(rsp_fwhm, src_cts, valid=None):
 
 
 def build_optimal_grouping(rsp_fwhm, src_cts, valid=None):
-    """Return OGIP optimal grouping flags within valid channel runs."""
+    """Return OGIP optimal grouping flags within valid channel runs.
 
-    opt_widths = calculate_optimal_bin_widths(rsp_fwhm, src_cts, valid=valid)
+    Equivalent to :func:`build_optimal_threshold_grouping` without thresholds,
+    where the background inputs are unused.
+    """
 
-    if valid is None:
-        valid = np.ones(len(opt_widths), dtype=bool)
-    else:
-        valid = np.asarray(valid, dtype=bool)
-        if len(valid) != len(opt_widths):
-            raise ValueError('valid and FWHM must have the same length')
+    zeros = np.zeros(len(src_cts))
 
-    grouping = np.zeros(len(opt_widths), dtype=int)
-
-    start = 0
-    last = len(opt_widths) - 1
-    while start <= last:
-        if not valid[start]:
-            start += 1
-            continue
-
-        seg_stop = start
-        while seg_stop < last and valid[seg_stop + 1]:
-            seg_stop += 1
-
-        grouping[start] = 1
-        stop = min(seg_stop, start + opt_widths[start] - 1)
-        for i in range(start + 1, stop + 1):
-            stop = min(stop, i + opt_widths[i] - 1)
-        grouping[start + 1 : stop + 1] = -1
-        start = stop + 1
-
-    return grouping
+    return build_optimal_threshold_grouping(rsp_fwhm, src_cts, zeros, zeros, 1.0, 1.0, 1.0, 1.0, valid=valid)
 
 
 def _grouping_significance(src, bkg, bkg_err, alpha, stat):
@@ -296,9 +278,6 @@ def build_optimal_threshold_grouping(
 ):
     """Apply BaySpec thresholds on top of selected-channel optimal widths."""
 
-    if min_sigma is None and min_evt is None and min_nevt is None and max_bin is None:
-        return build_optimal_grouping(rsp_fwhm, src_cts, valid=valid)
-
     src_cts = np.asarray(src_cts)
     bkg_cts = np.asarray(bkg_cts)
     bkg_err = np.asarray(bkg_err)
@@ -335,17 +314,8 @@ def build_optimal_threshold_grouping(
         return True
 
     bins = []
-    start = 0
-    last = len(src_cts) - 1
-    while start <= last:
-        if not valid[start]:
-            start += 1
-            continue
-
-        seg_stop = start
-        while seg_stop < last and valid[seg_stop + 1]:
-            seg_stop += 1
-
+    for start, seg_end in _valid_runs(valid):
+        seg_stop = seg_end - 1
         seg_bins = []
         while start <= seg_stop:
             cand_stop = min(seg_stop, start + opt_widths[start] - 1)

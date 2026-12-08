@@ -1,8 +1,17 @@
-"""Small utilities shared across the package.
+"""General-purpose helpers shared across the package.
 
-Hosts the numpy-aware JSON encoder, the index-plus-key dictionary, the
-dependency-aware memoization decorators, and the numba-accelerated 1D/2D
-trapezoidal integrators used in model evaluation.
+Sections, top to bottom:
+    - Naming and FITS inputs: variable-name lookup and path/``BytesIO``
+      normalization for (indexed) FITS readers.
+    - JSON: numpy-aware encoder and ``json_dump``.
+    - Containers: 1-based ``SuperDict`` and picklable ``WeakRefSet``.
+    - Caching: argument-keyed ``memoized`` methods and dependency-aware
+      ``cached_property``.
+    - Numerics: ``log_cosh``, energy/time grids, numba trapezoidal
+      integrators, and cached Gauss-Legendre nodes.
+    - Validation and time: ``validate_scalar``, ``parse_time``, ``time_quad``.
+    - Posterior summary and model selection: ``sample_statistic`` and
+      ``select_model``.
 """
 
 import collections
@@ -17,106 +26,15 @@ from io import BytesIO
 from itertools import islice
 import json
 from numbers import Integral
+import operator
 from pathlib import Path
 import warnings
 import weakref
 
-from matplotlib import rcParams
 import numba as nb
 import numpy as np
 
-
-def apply_plt_rcparams():
-    """Apply the shared BaySpec matplotlib style (STIX serif fonts, PDF/PS-safe fonttype)."""
-
-    rcParams['font.family'] = 'serif'
-    rcParams['font.serif'] = ['STIX Two Text']
-    rcParams['mathtext.fontset'] = 'stix'
-    rcParams['font.size'] = 12
-    rcParams['pdf.fonttype'] = 42
-    rcParams['ps.fonttype'] = 42
-
-
-def apply_plt_legend(ax, inline_max=8, max_rows=40):
-    """Keep the default in-axes legend when entries fit; once they exceed
-    ``inline_max``, move the legend outside the right edge and wrap into
-    extra columns (at most ``max_rows`` entries per column) so it never
-    overflows onto the plot itself.
-    """
-
-    handles, labels = ax.get_legend_handles_labels()
-    if not labels:
-        return
-
-    if len(labels) <= inline_max:
-        ax.legend()
-        return
-
-    ncol = -(-len(labels) // max_rows)
-    ax.legend(
-        handles,
-        labels,
-        loc='upper left',
-        bbox_to_anchor=(1.01, 1.0),
-        ncol=ncol,
-        fontsize='x-small',
-        columnspacing=0.8,
-        handletextpad=0.4,
-        labelspacing=0.3,
-        borderaxespad=0.0,
-        frameon=False,
-    )
-
-
-class JsonEncoder(json.JSONEncoder):
-    """JSON encoder that understands numpy, set, datetime, and ``todict``-ables.
-
-    Falls back to the default encoder for anything else, so ``TypeError``
-    is still raised on unsupported objects.
-    """
-
-    def default(self, obj):
-        """Serialize numpy scalars/arrays, sets, dates, ``todict``-ables, and ``BytesIO``."""
-
-        if isinstance(obj, np.generic):
-            return obj.item()
-
-        if isinstance(obj, np.ndarray):
-            return obj.tolist()
-
-        if isinstance(obj, set):
-            return list(obj)
-
-        if isinstance(obj, (datetime, date)):
-            return obj.isoformat()
-
-        if hasattr(obj, 'todict') and callable(obj.todict):
-            return obj.todict()
-
-        if isinstance(obj, BytesIO):
-            return obj.name
-
-        return super().default(obj)
-
-
-def json_dump(data, filepath, indent=4, ensure_ascii=False):
-    """Write ``data`` to ``filepath`` as JSON using :class:`JsonEncoder`.
-
-    Creates missing parent directories. Uses UTF-8 and leaves non-ASCII
-    characters intact by default.
-
-    Args:
-        data: Serializable payload; may contain numpy and datetime values.
-        filepath: Target path; parents are created if absent.
-        indent: Indentation width for pretty-printing.
-        ensure_ascii: When ``True``, escape non-ASCII characters.
-    """
-
-    path = Path(filepath)
-    path.parent.mkdir(parents=True, exist_ok=True)
-
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(data, f, indent=indent, ensure_ascii=ensure_ascii, cls=JsonEncoder)
+# ---- naming and FITS inputs ----
 
 
 def get_obj_name(obj):
@@ -201,6 +119,63 @@ def dispatch_fits_loader(file_obj, ii, load_single, load_indexed):
     return load_single(file_obj)
 
 
+# ---- JSON ----
+
+
+class JsonEncoder(json.JSONEncoder):
+    """JSON encoder that understands numpy, set, datetime, and ``todict``-ables.
+
+    Falls back to the default encoder for anything else, so ``TypeError``
+    is still raised on unsupported objects.
+    """
+
+    def default(self, obj):
+        """Serialize numpy scalars/arrays, sets, dates, ``todict``-ables, and ``BytesIO``."""
+
+        if isinstance(obj, np.generic):
+            return obj.item()
+
+        if isinstance(obj, np.ndarray):
+            return obj.tolist()
+
+        if isinstance(obj, set):
+            return list(obj)
+
+        if isinstance(obj, (datetime, date)):
+            return obj.isoformat()
+
+        if hasattr(obj, 'todict') and callable(obj.todict):
+            return obj.todict()
+
+        if isinstance(obj, BytesIO):
+            return obj.name
+
+        return super().default(obj)
+
+
+def json_dump(data, filepath, indent=4, ensure_ascii=False):
+    """Write ``data`` to ``filepath`` as JSON using :class:`JsonEncoder`.
+
+    Creates missing parent directories. Uses UTF-8 and leaves non-ASCII
+    characters intact by default.
+
+    Args:
+        data: Serializable payload; may contain numpy and datetime values.
+        filepath: Target path; parents are created if absent.
+        indent: Indentation width for pretty-printing.
+        ensure_ascii: When ``True``, escape non-ASCII characters.
+    """
+
+    path = Path(filepath)
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=indent, ensure_ascii=ensure_ascii, cls=JsonEncoder)
+
+
+# ---- containers ----
+
+
 class SuperDict(OrderedDict):
     """``OrderedDict`` that also supports 1-based positional indexing.
 
@@ -265,7 +240,9 @@ class WeakRefSet:
         return (type(self), ())
 
 
-_WITH_MEMOIZATION = True
+# ---- caching ----
+
+
 _DEFAULT_CACHE_SIZE = 10
 _CACHE_ATTR_PREFIX = '_memoized_'
 
@@ -318,33 +295,20 @@ def get_fingerprint(x):
     return x
 
 
-def memoized(dep_getter=None, *, cache_size=None, verbose=False):
-    """Method-memoization decorator keyed on arguments and a dependency value.
+def memoized():
+    """Method-memoization decorator keyed on the call arguments.
 
-    Each decorated method gets a per-instance bounded LRU cache keyed on
-    a fingerprint of ``dep_getter(self)`` and the arguments normalized by
-    the method signature. Equivalent positional, keyword, and omitted-default
-    calls therefore share one entry. Numpy arrays are fingerprinted by content
-    hash (BLAKE2b) along with shape and dtype, so identical contents hit the
-    cache and in-place modifications correctly invalidate it.
-
-    Args:
-        dep_getter: Callable mapping ``self`` to the dependency value.
-            When ``None``, dependencies are ignored.
-        cache_size: Max entries per instance. ``None`` uses the global
-            default (``_DEFAULT_CACHE_SIZE``).
-        verbose: When ``True``, print one line on every hit or miss.
+    Each decorated method gets a per-instance LRU cache of at most
+    ``_DEFAULT_CACHE_SIZE`` entries, keyed on a fingerprint of the arguments
+    normalized by the method signature. Equivalent positional, keyword, and
+    omitted-default calls therefore share one entry. Numpy arrays are
+    fingerprinted by content hash (BLAKE2b) along with shape and dtype, so
+    identical contents hit the cache and in-place modifications correctly
+    invalidate it. Apply it as ``@memoized()``.
 
     Returns:
         A decorator that wraps a method with memoization.
     """
-
-    if dep_getter is None:
-
-        def dep_getter(self):
-            return None
-
-    max_cache_size = cache_size if cache_size is not None else _DEFAULT_CACHE_SIZE
 
     def decorator(func):
 
@@ -354,15 +318,9 @@ def memoized(dep_getter=None, *, cache_size=None, verbose=False):
         @functools.wraps(func)
         def wrapper(self, *args, **kwargs):
 
-            if not _WITH_MEMOIZATION:
-                return func(self, *args, **kwargs)
-
             bound = signature.bind(self, *args, **kwargs)
             bound.apply_defaults()
-            call_fingerprint = tuple(
-                (name, get_fingerprint(value)) for name, value in tuple(bound.arguments.items())[1:]
-            )
-            fingerprint = (get_fingerprint(dep_getter(self)), call_fingerprint)
+            fingerprint = tuple((name, get_fingerprint(value)) for name, value in tuple(bound.arguments.items())[1:])
 
             cache = getattr(self, cache_attr, None)
             if cache is None:
@@ -370,17 +328,13 @@ def memoized(dep_getter=None, *, cache_size=None, verbose=False):
                 setattr(self, cache_attr, cache)
 
             if fingerprint in cache:
-                if verbose:
-                    print(f'[{func.__name__}] hit')
                 cache.move_to_end(fingerprint)
                 return cache[fingerprint]
 
-            if verbose:
-                print(f'[{func.__name__}] recompute')
             result = func(self, *args, **kwargs)
 
             cache[fingerprint] = result
-            if len(cache) > max_cache_size:
+            if len(cache) > _DEFAULT_CACHE_SIZE:
                 cache.popitem(last=False)
 
             return result
@@ -390,27 +344,19 @@ def memoized(dep_getter=None, *, cache_size=None, verbose=False):
     return decorator
 
 
-def clear_memoized(obj, *names):
-    """Drop :func:`memoized` caches from ``obj``.
+def clear_memoized(obj):
+    """Drop every :func:`memoized` cache from ``obj``.
 
     Args:
         obj: Instance whose caches should be cleared.
-        *names: Method names to clear; clears every memoized method when
-            empty.
     """
 
-    if names:
-        for name in names:
-            attr = f'{_CACHE_ATTR_PREFIX}{name}'
-            if hasattr(obj, attr):
-                delattr(obj, attr)
-    else:
-        for attr in list(vars(obj).keys()):
-            if attr.startswith(_CACHE_ATTR_PREFIX):
-                delattr(obj, attr)
+    for attr in list(vars(obj).keys()):
+        if attr.startswith(_CACHE_ATTR_PREFIX):
+            delattr(obj, attr)
 
 
-def cached_property(dep_getter=None, *, verbose=False):
+def cached_property(dep_getter=None):
     """Per-instance cached-property decorator with optional dependency tracking.
 
     On each access, ``dep_getter(self)`` is reduced to a fingerprint via
@@ -425,7 +371,6 @@ def cached_property(dep_getter=None, *, verbose=False):
         dep_getter: Callable mapping ``self`` to the dependency value.
             When ``None``, the property caches forever after the first
             access.
-        verbose: When ``True``, print one line on every hit or miss.
 
     Returns:
         A ``property`` whose getter memoizes the underlying method.
@@ -450,13 +395,9 @@ def cached_property(dep_getter=None, *, verbose=False):
             last_dep = getattr(self, dep_attr, _MISSING)
 
             if last_dep is _MISSING or last_dep != current_dep:
-                if verbose:
-                    print(f'[{func.__name__}] recompute')
                 value = func(self)
                 setattr(self, cache_attr, value)
                 setattr(self, dep_attr, current_dep)
-            elif verbose:
-                print(f'[{func.__name__}] cache hit')
 
             return getattr(self, cache_attr)
 
@@ -483,6 +424,9 @@ def clear_cached_property(obj, *names):
         for attr in list(vars(obj).keys()):
             if attr.startswith('_cached_'):
                 delattr(obj, attr)
+
+
+# ---- numerics ----
 
 
 def log_cosh(x):
@@ -594,6 +538,9 @@ def _leggauss_cached(n):
     return np.polynomial.legendre.leggauss(n)
 
 
+# ---- validation and time ----
+
+
 def _is_real_scalar(val):
     """Return ``True`` for finite real numeric scalars (excluding booleans)."""
 
@@ -639,7 +586,13 @@ def validate_scalar(
         raise ValueError(f'unsupported scalar dtype {dtype!r}; expected bool, int, or float')
     if not isinstance(allow_none, (bool, np.bool_)):
         raise ValueError(f"flag 'allow_none' must be bool, got {allow_none!r}")
-    if dtype is bool and (gt is not None or ge is not None or lt is not None or le is not None):
+    bounds = (
+        ('gt', gt, operator.gt, '>'),
+        ('ge', ge, operator.ge, '>='),
+        ('lt', lt, operator.lt, '<'),
+        ('le', le, operator.le, '<='),
+    )
+    if dtype is bool and any(bound is not None for _, bound, _, _ in bounds):
         raise ValueError('numeric bounds are not supported when dtype is bool')
 
     if allow_none and value is None:
@@ -659,26 +612,13 @@ def validate_scalar(
             raise ValueError(f"'{name}' must be a finite real number, got {value!r}")
         out = float(value)
 
-    if gt is not None:
-        if not _is_real_scalar(gt):
-            raise ValueError(f"bound 'gt' must be a finite real number, got {gt!r}")
-        if not (out > gt):
-            raise ValueError(f"'{name}' must be > {gt}, got {value!r}")
-    if ge is not None:
-        if not _is_real_scalar(ge):
-            raise ValueError(f"bound 'ge' must be a finite real number, got {ge!r}")
-        if not (out >= ge):
-            raise ValueError(f"'{name}' must be >= {ge}, got {value!r}")
-    if lt is not None:
-        if not _is_real_scalar(lt):
-            raise ValueError(f"bound 'lt' must be a finite real number, got {lt!r}")
-        if not (out < lt):
-            raise ValueError(f"'{name}' must be < {lt}, got {value!r}")
-    if le is not None:
-        if not _is_real_scalar(le):
-            raise ValueError(f"bound 'le' must be a finite real number, got {le!r}")
-        if not (out <= le):
-            raise ValueError(f"'{name}' must be <= {le}, got {value!r}")
+    for bound_name, bound, holds, symbol in bounds:
+        if bound is None:
+            continue
+        if not _is_real_scalar(bound):
+            raise ValueError(f"bound '{bound_name}' must be a finite real number, got {bound!r}")
+        if not holds(out, bound):
+            raise ValueError(f"'{name}' must be {symbol} {bound}, got {value!r}")
 
     return out
 
@@ -750,6 +690,9 @@ def time_quad(time, ntgrid=5):
         return tnodes, tweights
 
     return np.array([float(parsed)], dtype=float), np.array([1.0], dtype=float)
+
+
+# ---- posterior summary and model selection ----
 
 
 def sample_statistic(sample):
@@ -840,8 +783,21 @@ def _ic_diagnostics(result, criterion, npoint):
     return diagnostic
 
 
-def _ic_float(value, message):
-    """Convert an IC input to a finite float, rejecting booleans."""
+def _ic_float(value, message, *, gt=None, ge=None):
+    """Convert an IC input to a finite float, rejecting booleans.
+
+    Args:
+        value: Candidate numeric value.
+        message: Error message raised for any rejected input.
+        gt: Optional strict lower bound (``value > gt``).
+        ge: Optional inclusive lower bound (``value >= ge``).
+
+    Returns:
+        The value as a finite Python ``float``.
+
+    Raises:
+        ValueError: If ``value`` is boolean, non-numeric, nonfinite, or out of bounds.
+    """
 
     try:
         if isinstance(value, (bool, np.bool_)):
@@ -849,8 +805,9 @@ def _ic_float(value, message):
         value = float(value)
     except (TypeError, ValueError) as exc:
         raise ValueError(message) from exc
-    if not np.isfinite(value):
+    if not np.isfinite(value) or (gt is not None and value <= gt) or (ge is not None and value < ge):
         raise ValueError(message)
+
     return value
 
 
@@ -914,13 +871,8 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
             raise ValueError(f'{criterion}: threshold must be provided explicitly')
         threshold = defaults[criterion]
 
-    threshold = _ic_float(threshold, 'threshold must be positive and finite')
-    if threshold <= 0:
-        raise ValueError('threshold must be positive and finite')
-
-    sigma = _ic_float(sigma, 'sigma must be positive and finite')
-    if sigma <= 0:
-        raise ValueError('sigma must be positive and finite')
+    threshold = _ic_float(threshold, 'threshold must be positive and finite', gt=0)
+    sigma = _ic_float(sigma, 'sigma must be positive and finite', gt=0)
 
     models = {}
     common_metadata = None
@@ -939,10 +891,9 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
 
         if not isinstance(higher_is_better, (bool, np.bool_)):
             raise ValueError(f'{model}: {criterion} higher_is_better must be boolean')
-        if isinstance(n_params, bool) or not isinstance(n_params, Integral) or n_params < 0:
-            raise ValueError(f'{model}: n_params must be a nonnegative integer')
-        if isinstance(n_data_points, bool) or not isinstance(n_data_points, Integral) or n_data_points < 0:
-            raise ValueError(f'{model}: n_data_points must be a nonnegative integer')
+        for key, count in (('n_params', n_params), ('n_data_points', n_data_points)):
+            if isinstance(count, bool) or not isinstance(count, Integral) or count < 0:
+                raise ValueError(f'{model}: {key} must be a nonnegative integer')
 
         value = _ic_float(value, f'{model}: {criterion} value must be finite')
 
@@ -985,10 +936,9 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
     elif criterion == 'lnZ':
         for model in models:
             result = ic_by_model[model]['criteria'][criterion]
-            error = _ic_float(result.get('error'), f'{model}: lnZ error must be finite and nonnegative')
-            if error < 0:
-                raise ValueError(f'{model}: lnZ error must be finite and nonnegative')
-            evidence_errors[model] = error
+            evidence_errors[model] = _ic_float(
+                result.get('error'), f'{model}: lnZ error must be finite and nonnegative', ge=0
+            )
 
     selection_status = 'selected'
     for model, record in models.items():
@@ -1068,3 +1018,21 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
             'highest_score': highest_comparisons,
         },
     }
+
+
+# ---- moved matplotlib helpers ----
+
+
+def __getattr__(name):
+    """Resolve the matplotlib helpers that moved to :mod:`bayspec.util.plot`.
+
+    Keeps ``from bayspec.util.tools import apply_plt_rcparams`` working without
+    importing matplotlib (and the plotting stack) when tools is imported.
+    """
+
+    if name in ('apply_plt_rcparams', 'apply_plt_legend'):
+        from . import plot
+
+        return getattr(plot, name)
+
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

@@ -81,26 +81,10 @@ class Info:
         become the literal string ``'None'``.
         """
 
-        sanitized_data_dict = {}
-
-        for key, values in self.data_dict.items():
-            new_col = []
-            for v in values:
-                if isinstance(v, bool):
-                    new_col.append(str(v))
-
-                elif isinstance(v, float):
-                    new_col.append(f'{v:.3f}')
-
-                elif v is None:
-                    new_col.append('None')
-
-                else:
-                    new_col.append(str(v))
-
-            sanitized_data_dict[key] = new_col
-
-        return sanitized_data_dict
+        return {
+            key: [f'{v:.3f}' if isinstance(v, float) else str(v) for v in values]
+            for key, values in self.data_dict.items()
+        }
 
     @classmethod
     def from_dict(cls, data_dict):
@@ -214,19 +198,24 @@ class Info:
 
         return [keys, *values]
 
-    @property
-    def text_table(self):
-        """Fancy-grid text rendering of the table suitable for the CLI."""
+    def _tabulate(self, tablefmt):
+        """Render the sanitized table with the shared centered layout in ``tablefmt``."""
 
         return tabulate(
             self.sanitized_data_dict,
             headers='keys',
-            tablefmt='fancy_grid',
+            tablefmt=tablefmt,
             missingval='None',
             numalign='center',
             stralign='center',
             disable_numparse=True,
         )
+
+    @property
+    def text_table(self):
+        """Fancy-grid text rendering of the table suitable for the CLI."""
+
+        return self._tabulate('fancy_grid')
 
     @property
     def html_style(self):
@@ -255,15 +244,7 @@ class Info:
     def html_table(self):
         """HTML rendering of the table tagged with the ``my-table`` class."""
 
-        return tabulate(
-            self.sanitized_data_dict,
-            headers='keys',
-            tablefmt='html',
-            missingval='None',
-            numalign='center',
-            stralign='center',
-            disable_numparse=True,
-        ).replace('<table>', '<table class="my-table">')
+        return self._tabulate('html').replace('<table>', '<table class="my-table">')
 
     def __str__(self):
 

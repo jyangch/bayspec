@@ -1,9 +1,6 @@
 """Plotly-based corner-plot renderer for posterior samples."""
 
-from __future__ import annotations
-
-from collections.abc import Sequence
-import logging
+import warnings
 
 import numpy as np
 import plotly.graph_objects as go
@@ -12,34 +9,37 @@ from scipy.ndimage import gaussian_filter
 
 
 def corner_plotly(
-    xs: np.ndarray | Sequence,
-    bins: int = 30,
-    ranges: list[tuple[float, float]] | None = None,
-    weights: np.ndarray | None = None,
-    color: str | None = None,
-    smooth1d: float | None = 1.0,
-    smooth: float | None = 1.0,
-    labels: list[str] | None = None,
-    quantiles: list[float] | None = None,
-    levels: list[float] | None = None,
-) -> go.Figure:
+    xs,
+    bins=30,
+    ranges=None,
+    weights=None,
+    color=None,
+    smooth1d=1.0,
+    smooth=1.0,
+    labels=None,
+    quantiles=None,
+    levels=None,
+):
     """Render a Plotly corner plot of 1D marginals and 2D contours.
 
     Draws smoothed 1D histograms on the diagonal and 2D contour plots on
     the lower triangle, with optional quantile markers.
 
     Args:
-        xs: 1D or 2D array of samples; a 2D array is treated as rows of
-            observations.
-        bins: Number of bins used for both 1D and 2D histograms.
-        ranges: Per-parameter plotting range. Defaults to full data range.
-        weights: Sample weights.
-        color: Line color for 1D histograms; defaults to a dark blue.
-        smooth1d: Gaussian smoothing sigma for 1D histograms.
-        smooth: Gaussian smoothing sigma for 2D histograms.
-        labels: Axis labels, one per parameter.
-        quantiles: Quantiles to mark on the 1D histograms.
-        levels: Contour levels as enclosed probability mass. Defaults to
+        xs: 1D or 2D array-like of samples; a 2D array is treated as rows of
+            observations, shape ``(nsample, nparam)``.
+        bins: Number of bins (int) used for both 1D and 2D histograms.
+        ranges: Per-parameter ``(min, max)`` plotting ranges, or ``None`` for
+            the full data range.
+        weights: Optional 1D array of sample weights.
+        color: Line color string for 1D histograms; defaults to a dark blue.
+        smooth1d: Gaussian smoothing sigma (float) for 1D histograms, or
+            ``None`` for no smoothing.
+        smooth: Gaussian smoothing sigma (float) for 2D histograms, or
+            ``None`` for no smoothing.
+        labels: Axis label strings, one per parameter.
+        quantiles: List of quantiles in ``[0, 1]`` to mark on the 1D histograms.
+        levels: Contour levels as enclosed probability masses. Defaults to
             the one- and two-sigma enclosed masses.
 
     Returns:
@@ -48,8 +48,7 @@ def corner_plotly(
 
     xs = _parse_input(xs)
     K = xs.shape[0]
-
-    bins_list = [int(bins)] * K
+    bins = int(bins)
 
     if ranges is None:
         ranges = [(np.min(x), np.max(x)) for x in xs]
@@ -76,8 +75,7 @@ def corner_plotly(
     )
 
     for i, x in enumerate(xs):
-        n_bins_1d = bins_list[i]
-        bins_1d = np.linspace(ranges[i][0], ranges[i][1], n_bins_1d + 1)
+        bins_1d = np.linspace(ranges[i][0], ranges[i][1], bins + 1)
 
         n, _ = np.histogram(x, bins=bins_1d, weights=weights, density=True)
 
@@ -127,7 +125,7 @@ def corner_plotly(
             fig = plot_hist2d(
                 y,
                 x,
-                bins=[bins_list[j], bins_list[i]],
+                bins=[bins, bins],
                 ranges=[ranges[j], ranges[i]],
                 weights=weights,
                 smooth=smooth,
@@ -154,37 +152,27 @@ def corner_plotly(
     return fig
 
 
-def plot_hist2d(
-    x: np.ndarray,
-    y: np.ndarray,
-    bins: list[int],
-    ranges: list[tuple[float, float]],
-    weights: np.ndarray | None,
-    smooth: float | None,
-    labels: list[str],
-    levels: np.ndarray,
-    fig: go.Figure,
-    subfig_idx: tuple[int, int],
-) -> go.Figure:
+def plot_hist2d(x, y, bins, ranges, weights, smooth, labels, levels, fig, subfig_idx):
     """Add a smoothed 2D histogram with contour levels to ``fig``.
 
     Contour levels are chosen so that each encloses a requested cumulative
     probability mass of the 2D histogram.
 
     Args:
-        x: Horizontal samples.
-        y: Vertical samples.
-        bins: Bin counts ``[nx, ny]``.
+        x: Horizontal samples, array.
+        y: Vertical samples, array of the same length.
+        bins: Integer bin counts ``[nx, ny]``.
         ranges: Axis ranges ``[(xmin, xmax), (ymin, ymax)]``.
-        weights: Sample weights.
-        smooth: Gaussian smoothing sigma for the 2D histogram.
-        labels: ``[xlabel, ylabel]`` used to tag the trace.
-        levels: Enclosed probability masses for contour generation.
-        fig: Figure to add the contour trace to.
+        weights: Optional 1D array of sample weights, or ``None``.
+        smooth: Gaussian smoothing sigma (float) for the 2D histogram, or
+            ``None`` for no smoothing.
+        labels: ``[xlabel, ylabel]`` strings used to tag the trace.
+        levels: Array of enclosed probability masses for contour generation.
+        fig: ``plotly.graph_objects.Figure`` to add the contour trace to.
         subfig_idx: ``(row, col)`` zero-based index of the target subplot.
 
     Returns:
-        The modified figure.
+        The modified ``plotly.graph_objects.Figure``.
     """
 
     i2, j2 = subfig_idx
@@ -211,35 +199,16 @@ def plot_hist2d(
     # Handle edge case where contours might be identical
     m = np.diff(V) == 0
     if np.any(m):
-        logging.warning('Too few points to create valid contours.')
+        warnings.warn('Too few points to create valid contours.', UserWarning, stacklevel=2)
         while np.any(m):
             V[np.where(m)[0][0]] *= 1.0 - 1e-4
             m = np.diff(V) == 0
     V.sort()
 
-    X1 = 0.5 * (X[1:] + X[:-1])
-    Y1 = 0.5 * (Y[1:] + Y[:-1])
-
-    # Pad H using numpy's native padding
+    # pad H by one edge row/column and one row/column at its minimum, so contours close
     H_edge = np.pad(H, pad_width=1, mode='edge')
     H2 = np.pad(H_edge, pad_width=1, mode='constant', constant_values=H.min())
-
-    # Extrapolate coordinates for the padded array
-    X2 = np.concatenate(
-        [
-            X1[0] + np.array([-2, -1]) * np.diff(X1[:2]),
-            X1,
-            X1[-1] + np.array([1, 2]) * np.diff(X1[-2:]),
-        ]
-    )
-
-    Y2 = np.concatenate(
-        [
-            Y1[0] + np.array([-2, -1]) * np.diff(Y1[:2]),
-            Y1,
-            Y1[-1] + np.array([1, 2]) * np.diff(Y1[-2:]),
-        ]
-    )
+    X2, Y2 = _padded_centers(X), _padded_centers(Y)
 
     fig.add_trace(
         go.Contour(
@@ -261,15 +230,29 @@ def plot_hist2d(
     return fig
 
 
-def quantile(x: np.ndarray, q: float | list[float], weights: np.ndarray | None = None) -> list[float]:
+def _padded_centers(edges):
+    """Return bin centers of ``edges`` extended by two equal steps on each side."""
+
+    centers = 0.5 * (edges[1:] + edges[:-1])
+
+    return np.concatenate(
+        [
+            centers[0] + np.array([-2, -1]) * np.diff(centers[:2]),
+            centers,
+            centers[-1] + np.array([1, 2]) * np.diff(centers[-2:]),
+        ]
+    )
+
+
+def quantile(x, q, weights=None):
     """Return (optionally weighted) quantiles of ``x``.
 
     Falls back to ``numpy.percentile`` when ``weights`` is ``None``.
 
     Args:
         x: 1D sample array.
-        q: Quantile or list of quantiles, each in ``[0, 1]``.
-        weights: Optional sample weights.
+        q: Quantile (float) or list of quantiles, each in ``[0, 1]``.
+        weights: Optional 1D array of sample weights, same length as ``x``.
 
     Returns:
         The requested quantile values as a list.
@@ -301,7 +284,8 @@ def quantile(x: np.ndarray, q: float | list[float], weights: np.ndarray | None =
     return np.interp(q, cdf, x[idx]).tolist()
 
 
-def _parse_input(xs: np.ndarray | Sequence) -> np.ndarray:
+def _parse_input(xs):
+    """Return samples as a 2D array of shape ``(nparam, nsample)``."""
 
     xs = np.atleast_1d(xs)
     if xs.ndim == 1:
