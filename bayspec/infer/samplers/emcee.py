@@ -90,8 +90,7 @@ def run_emcee(
             )
         if discard >= resumed_chain.shape[0]:
             raise ValueError(
-                f'discard ({discard}) must be strictly less than the resumed chain length '
-                f'({resumed_chain.shape[0]})'
+                f'discard ({discard}) must be strictly less than the resumed chain length ({resumed_chain.shape[0]})'
             )
 
     infer._clear_sampler_outputs()
@@ -112,9 +111,7 @@ def run_emcee(
             infer_pool = None
             if n_workers > 1:
                 infer_pool = stack.enter_context(InferPool(infer, n_workers, probe_mode='logprob'))
-                emcee_sampler = emcee.EnsembleSampler(
-                    nwalkers, ndim, worker_logprob, pool=infer_pool.pool
-                )
+                emcee_sampler = emcee.EnsembleSampler(nwalkers, ndim, worker_logprob, pool=infer_pool.pool)
             else:
 
                 def safe_logprob(theta):
@@ -132,11 +129,7 @@ def run_emcee(
 
             infer.mcmc_chain = mcmc_chain
             infer.posterior_sample = mcmc_chain[discard:, :, :].reshape(-1, ndim)
-            if (
-                infer_pool is not None
-                and can_precompute_posterior(infer)
-                and len(infer.posterior_sample) > 0
-            ):
+            if infer_pool is not None and can_precompute_posterior(infer) and len(infer.posterior_sample) > 0:
                 pw_loglike, logprior = infer_pool.eval_posterior_sample(infer.posterior_sample)
                 precomputed = (infer.posterior_sample, pw_loglike, logprior)
     else:

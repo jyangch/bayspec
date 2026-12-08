@@ -228,11 +228,7 @@ class SampleAnalyzer(Infer):
                 or type(target).calc_loglike is not Infer.calc_loglike
             )
         )
-        return (
-            getattr(self, '_loglike_func', None) is not None
-            or has_sub_ll
-            or not getattr(self, 'Pair', None)
-        )
+        return getattr(self, '_loglike_func', None) is not None or has_sub_ll or not getattr(self, 'Pair', None)
 
     def _capture_stat_snapshot(self):
         """Freeze the fit-statistic table without evaluating custom likelihoods."""
@@ -254,11 +250,7 @@ class SampleAnalyzer(Infer):
                 self.__dict__[key] = val
         self._eval_infer = eval_infer
         self._infer = live_infer
-        if (
-            copy_posts
-            and hasattr(self, '_free_par')
-            and len(self._free_par) == len(getattr(self, '_posts', ()))
-        ):
+        if copy_posts and hasattr(self, '_free_par') and len(self._free_par) == len(getattr(self, '_posts', ())):
             cloned_posts = [pr.post for pr in self._free_par.values()]
             if all(p is not None for p in cloned_posts):
                 self._posts = cloned_posts
@@ -284,15 +276,8 @@ class SampleAnalyzer(Infer):
     def _backfill_legacy_state(self):
         """Migrate v0.4.6 analyzer archives into isolated evaluation snapshots."""
 
-        if (
-            '_posts' not in self.__dict__
-            and hasattr(self, 'param_sample')
-            and hasattr(self, '_free_nparams')
-        ):
-            self._posts = [
-                Post(self.param_sample[:, i], self._ranking_sample)
-                for i in range(self._free_nparams)
-            ]
+        if '_posts' not in self.__dict__ and hasattr(self, 'param_sample') and hasattr(self, '_free_nparams'):
+            self._posts = [Post(self.param_sample[:, i], self._ranking_sample) for i in range(self._free_nparams)]
             self._allot_best_ci(q=0.6827)
             if hasattr(self, '_allot_truth'):
                 self._allot_truth()
@@ -399,8 +384,7 @@ class SampleAnalyzer(Infer):
         """Reject in-place pair appending on a completed analyzer."""
 
         raise RuntimeError(
-            'Cannot append pairs to a completed SampleAnalyzer; '
-            'modify the source Infer and create a new analyzer.'
+            'Cannot append pairs to a completed SampleAnalyzer; modify the source Infer and create a new analyzer.'
         )
 
     def _sync_free(self):
@@ -450,9 +434,7 @@ class SampleAnalyzer(Infer):
             raise ValueError(f'{self.sample_attribute} is expected to be a 2D array')
 
         if sample.shape[1] != self.free_nparams:
-            raise ValueError(
-                f'{self.sample_attribute} is expected to have {self.free_nparams} columns'
-            )
+            raise ValueError(f'{self.sample_attribute} is expected to have {self.free_nparams} columns')
 
         self.param_sample = sample.copy()
 
@@ -524,19 +506,14 @@ class SampleAnalyzer(Infer):
 
         eval_target = self._infer if isinstance(getattr(self, '_infer', None), Infer) else self
         return np.vstack(
-            [
-                np.array(eval_target.calc_pointwise_loglike(theta), dtype=float, copy=True)
-                for theta in self.param_sample
-            ]
+            [np.array(eval_target.calc_pointwise_loglike(theta), dtype=float, copy=True) for theta in self.param_sample]
         )
 
     def _calc_logprior_sample(self):
         """Evaluate the joint log-prior for every parameter draw."""
 
         eval_target = self._infer if isinstance(getattr(self, '_infer', None), Infer) else self
-        return np.asarray(
-            [eval_target.calc_logprior(theta) for theta in self.param_sample], dtype=float
-        )
+        return np.asarray([eval_target.calc_logprior(theta) for theta in self.param_sample], dtype=float)
 
     @property
     def _ranking_sample(self):
@@ -583,9 +560,7 @@ class SampleAnalyzer(Infer):
         sort_param_sample = self.param_sample[argsort]
 
         for sample in sort_param_sample:
-            if np.array(
-                [(ci[0] <= sample[i] <= ci[1]) for i, ci in enumerate(self.par_interval(q))]
-            ).all():
+            if np.array([(ci[0] <= sample[i] <= ci[1]) for i, ci in enumerate(self.par_interval(q))]).all():
                 for post, value in zip(self._active_posts, sample, strict=False):
                     post.best_ci = value
 
@@ -737,9 +712,7 @@ class SampleAnalyzer(Infer):
     def aicc(self):
         """Finite-sample corrected AIC."""
 
-        return self.aic + 2 * self.free_nparams * (self.free_nparams + 1) / (
-            self.npoint - self.free_nparams - 1
-        )
+        return self.aic + 2 * self.free_nparams * (self.free_nparams + 1) / (self.npoint - self.free_nparams - 1)
 
     @property
     def bic(self):
@@ -753,9 +726,7 @@ class SampleAnalyzer(Infer):
         sampler_type = getattr(self, 'sampler_type', 'independent')
         nwalkers = self.mcmc_chain.shape[1] if sampler_type == 'mcmc' else None
         reshaped_param_sample = self._reshape_draws(self.param_sample, sampler_type, nwalkers)
-        reshaped_loglikel_sample = self._reshape_draws(
-            self.pointwise_loglike_sample, sampler_type, nwalkers
-        )
+        reshaped_loglikel_sample = self._reshape_draws(self.pointwise_loglike_sample, sampler_type, nwalkers)
 
         return az.from_dict(
             posterior={'theta': reshaped_param_sample},
@@ -789,9 +760,7 @@ class SampleAnalyzer(Infer):
         free_params['Best'] = [par for par in self.par_best]
         free_params['1sigma Best'] = [par for par in self.par_best_ci]
         free_params['1sigma CI'] = ['[{:.3f}, {:.3f}]'.format(*tuple(ci)) for ci in self.par_Isigma]
-        free_params['90% CI'] = [
-            '[{:.3f}, {:.3f}]'.format(*tuple(ci)) for ci in self.par_ninety_percent
-        ]
+        free_params['90% CI'] = ['[{:.3f}, {:.3f}]'.format(*tuple(ci)) for ci in self.par_ninety_percent]
 
         return Info.from_dict(free_params)
 
@@ -942,9 +911,7 @@ class SampleAnalyzer(Infer):
         if not os.path.exists(savepath):
             os.makedirs(savepath)
 
-        json_dump(
-            self.free_par_info.data_list_dict, savepath + f'/{self.save_prefix}_free_par.json'
-        )
+        json_dump(self.free_par_info.data_list_dict, savepath + f'/{self.save_prefix}_free_par.json')
         json_dump(self.stat_info.data_list_dict, savepath + f'/{self.save_prefix}_stat.json')
         json_dump(self.IC_info.data_list_dict, savepath + f'/{self.save_prefix}_IC.json')
         json_dump(self.ic_criteria, savepath + f'/{self.save_prefix}_ic_criteria.json')
@@ -1380,9 +1347,7 @@ class Bootstrap(SampleAnalyzer):
         has_infer_src = isinstance(infer_src, Infer) and not isinstance(infer_src, SampleAnalyzer)
         if has_infer_src and type(infer_src).calc_stat is not Infer.calc_stat:
             self._max_loglike_snapshot = -0.5 * float(infer_src.calc_stat(self.par_truth))
-        elif (
-            has_infer_src and type(infer_src).calc_pseudo_residual is not Infer.calc_pseudo_residual
-        ):
+        elif has_infer_src and type(infer_src).calc_pseudo_residual is not Infer.calc_pseudo_residual:
             resid = np.asarray(infer_src.calc_pseudo_residual(self.par_truth), dtype=float)
             self._max_loglike_snapshot = -0.5 * float(np.sum(resid * resid))
         elif getattr(self, 'Pair', None):
@@ -1412,9 +1377,7 @@ class Bootstrap(SampleAnalyzer):
         if hasattr(self, 'Data') and hasattr(self, 'Model') and hasattr(self, 'Pair'):
             try:
                 with self._replay_state(theta=self.par_truth):
-                    self._stat_snapshot = OrderedDict(
-                        (k, list(v)) for k, v in self.all_stat.items()
-                    )
+                    self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
                 return
             except Exception:
                 if getattr(self, '_loglike_func', None) is None:

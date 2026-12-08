@@ -261,9 +261,7 @@ def plot_hist2d(
     return fig
 
 
-def quantile(
-    x: np.ndarray, q: float | list[float], weights: np.ndarray | None = None
-) -> list[float]:
+def quantile(x: np.ndarray, q: float | list[float], weights: np.ndarray | None = None) -> list[float]:
     """Return (optionally weighted) quantiles of ``x``.
 
     Falls back to ``numpy.percentile`` when ``weights`` is ``None``.

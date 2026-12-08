@@ -356,9 +356,7 @@ def build_optimal_threshold_grouping(
             if stop - start + 1 > max_bin:
                 raise ValueError('max_bin cannot be smaller than the optimal bin width')
 
-            while (
-                not thresholds_met(start, stop) and stop < seg_stop and stop - start + 1 < max_bin
-            ):
+            while not thresholds_met(start, stop) and stop < seg_stop and stop - start + 1 < max_bin:
                 stop += 1
 
             seg_bins.append((start, stop))

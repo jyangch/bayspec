@@ -167,10 +167,7 @@ class Info:
     def dict_to_list_dict(data_dict):
         """Convert a column-major dict into a list of row dictionaries."""
 
-        return [
-            dict(zip(data_dict.keys(), values, strict=False))
-            for values in zip(*data_dict.values(), strict=False)
-        ]
+        return [dict(zip(data_dict.keys(), values, strict=False)) for values in zip(*data_dict.values(), strict=False)]
 
     @staticmethod
     def list_to_dict(data_list):

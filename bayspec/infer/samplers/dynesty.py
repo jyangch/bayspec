@@ -126,9 +126,7 @@ def _extract_dynesty_bound_name(sampler, inner, fallback_bound):
     return type(fallback_bound).__name__
 
 
-def _actual_dynesty_config(
-    sampler, results, dynamic, fallback_nlive, fallback_bound, fallback_sample
-):
+def _actual_dynesty_config(sampler, results, dynamic, fallback_nlive, fallback_bound, fallback_sample):
     """Inspect the active sampler/results for the true ``(nlive, bound, sample)``."""
 
     if dynamic:
@@ -173,8 +171,7 @@ def run_dynesty(
         import dynesty
     except ImportError as e:
         raise ImportError(
-            "BayesInfer.dynesty requires optional dependency 'dynesty'. "
-            'Install it with `pip install dynesty`.'
+            "BayesInfer.dynesty requires optional dependency 'dynesty'. Install it with `pip install dynesty`."
         ) from e
 
     from ..analyzer import Posterior
@@ -297,9 +294,7 @@ def run_dynesty(
         log_weights = np.asarray(results.logwt, dtype=float)
         logz = float(results.logz[-1])
         logz_err = float(results.logzerr[-1])
-        posterior_sample, ess = resample_equal_weighted(
-            results.samples, log_weights, rng=resample_rng
-        )
+        posterior_sample, ess = resample_equal_weighted(results.samples, log_weights, rng=resample_rng)
 
         if infer_pool is not None and can_precompute_posterior(infer) and len(posterior_sample) > 0:
             pw_loglike, logprior = infer_pool.eval_posterior_sample(posterior_sample)

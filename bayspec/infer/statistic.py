@@ -32,13 +32,8 @@ class StatisticResult:
         self.pointwise_loglike = np.asarray(self.pointwise_loglike, dtype=np.float64)
         self.pointwise_sign = np.asarray(self.pointwise_sign, dtype=np.float64)
 
-        if (
-            self.pointwise_loglike.ndim != 1
-            or self.pointwise_sign.shape != self.pointwise_loglike.shape
-        ):
-            raise ValueError(
-                'pointwise_loglike and pointwise_sign must have the same one-dimensional shape'
-            )
+        if self.pointwise_loglike.ndim != 1 or self.pointwise_sign.shape != self.pointwise_loglike.shape:
+            raise ValueError('pointwise_loglike and pointwise_sign must have the same one-dimensional shape')
 
         if np.isnan(self.pointwise_loglike).any() or np.isnan(self.pointwise_sign).any():
             raise ValueError('statistic result must not contain NaN')
@@ -122,12 +117,7 @@ def poisson_relative_loglike(count, mean):
 
     delta = (mean - count) / count
     if np.abs(delta) < 1e-4:
-        return (
-            -count
-            * delta
-            * delta
-            * (0.5 - delta / 3.0 + delta * delta / 4.0 - delta * delta * delta / 5.0)
-        )
+        return -count * delta * delta * (0.5 - delta / 3.0 + delta * delta / 4.0 - delta * delta * delta / 5.0)
     return -count * (delta - np.log1p(delta))
 
 

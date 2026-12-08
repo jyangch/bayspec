@@ -89,12 +89,8 @@ class cpl(Additive):
                 ]
             ),
         }
-        if '_cached_params' in self.__dict__ and isinstance(
-            self.__dict__.get('_cached_dep_params'), (bool, np.bool_)
-        ):
-            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(
-                self.__dict__['_cached_params']
-            )
+        if '_cached_params' in self.__dict__ and isinstance(self.__dict__.get('_cached_dep_params'), (bool, np.bool_)):
+            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(self.__dict__['_cached_params'])
 
     @cached_property(lambda self: self.config['vfv_peak'].value)
     def params(self):
@@ -181,12 +177,8 @@ class sbpl(Additive):
                 ]
             ),
         }
-        if '_cached_params' in self.__dict__ and isinstance(
-            self.__dict__.get('_cached_dep_params'), (bool, np.bool_)
-        ):
-            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(
-                self.__dict__['_cached_params']
-            )
+        if '_cached_params' in self.__dict__ and isinstance(self.__dict__.get('_cached_dep_params'), (bool, np.bool_)):
+            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(self.__dict__['_cached_params'])
 
     @cached_property(lambda self: self.config['vfv_peak'].value)
     def params(self):
@@ -353,12 +345,8 @@ class csbpl(Additive):
                 ]
             ),
         }
-        if '_cached_params' in self.__dict__ and isinstance(
-            self.__dict__.get('_cached_dep_params'), (bool, np.bool_)
-        ):
-            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(
-                self.__dict__['_cached_params']
-            )
+        if '_cached_params' in self.__dict__ and isinstance(self.__dict__.get('_cached_dep_params'), (bool, np.bool_)):
+            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(self.__dict__['_cached_params'])
 
     @cached_property(lambda self: self.config['vfv_peak'].value)
     def params(self):
@@ -584,12 +572,8 @@ class dsbpl(Additive):
                 ]
             ),
         }
-        if '_cached_params' in self.__dict__ and isinstance(
-            self.__dict__.get('_cached_dep_params'), (bool, np.bool_)
-        ):
-            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(
-                self.__dict__['_cached_params']
-            )
+        if '_cached_params' in self.__dict__ and isinstance(self.__dict__.get('_cached_dep_params'), (bool, np.bool_)):
+            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(self.__dict__['_cached_params'])
 
     @cached_property(lambda self: self.config['vfv_peak'].value)
     def params(self):
@@ -697,9 +681,7 @@ class dsbpl(Additive):
             c = (alpha1 - alpha2) * np.exp(-np.logaddexp(0.0, 2.0 * qp1))
             numerator = alpha2 + 2.0 + c
             if alpha1 < alpha2:
-                numerator = (
-                    alpha1 + 2.0 + (alpha2 - alpha1) * np.exp(-np.logaddexp(0.0, -2.0 * qp1))
-                )
+                numerator = alpha1 + 2.0 + (alpha2 - alpha1) * np.exp(-np.logaddexp(0.0, -2.0 * qp1))
             denominator = -alpha3 - 2.0 - c
 
             if numerator <= 0 or denominator <= 0:
@@ -778,9 +760,7 @@ class dsbpl(Additive):
             c = (alpha1 - alpha2) * np.exp(-np.logaddexp(0.0, 2.0 * qp1))
             numerator = alpha2 + 2.0 + c
             if alpha1 < alpha2:
-                numerator = (
-                    alpha1 + 2.0 + (alpha2 - alpha1) * np.exp(-np.logaddexp(0.0, -2.0 * qp1))
-                )
+                numerator = alpha1 + 2.0 + (alpha2 - alpha1) * np.exp(-np.logaddexp(0.0, -2.0 * qp1))
             denominator = -alpha3 - 2.0 - c
 
             if numerator <= 0 or denominator <= 0:
@@ -990,12 +970,8 @@ class sb2pl(Additive):
                 ]
             ),
         }
-        if '_cached_params' in self.__dict__ and isinstance(
-            self.__dict__.get('_cached_dep_params'), (bool, np.bool_)
-        ):
-            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(
-                self.__dict__['_cached_params']
-            )
+        if '_cached_params' in self.__dict__ and isinstance(self.__dict__.get('_cached_dep_params'), (bool, np.bool_)):
+            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(self.__dict__['_cached_params'])
 
     @cached_property(lambda self: self.config['vfv_peak'].value)
     def params(self):
@@ -1075,9 +1051,7 @@ class csb2pl(Additive):
         """Initialise convex two-segment sbpl with cutoff; uses ``vfv_peak``."""
 
         self.expr = 'csb2pl'
-        self.comment = (
-            '2-segment smoothly broken power-law model (always convex) with high-energy cutoff'
-        )
+        self.comment = '2-segment smoothly broken power-law model (always convex) with high-energy cutoff'
 
         self.config = OrderedDict()
         self.config['redshift'] = Cfg(0.0)
@@ -1107,12 +1081,8 @@ class csb2pl(Additive):
                 ]
             ),
         }
-        if '_cached_params' in self.__dict__ and isinstance(
-            self.__dict__.get('_cached_dep_params'), (bool, np.bool_)
-        ):
-            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(
-                self.__dict__['_cached_params']
-            )
+        if '_cached_params' in self.__dict__ and isinstance(self.__dict__.get('_cached_dep_params'), (bool, np.bool_)):
+            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(self.__dict__['_cached_params'])
 
     @cached_property(lambda self: self.config['vfv_peak'].value)
     def params(self):
@@ -1345,12 +1315,8 @@ class sb4pl(Additive):
         if not alpha1 > alpha2 > alpha3 > alpha4:
             return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
 
-        logf = self._log_sb4pl(
-            E, [alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3]
-        )
-        logfpiv = self._log_sb4pl(
-            epiv, [alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3]
-        )
+        logf = self._log_sb4pl(E, [alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3])
+        logfpiv = self._log_sb4pl(epiv, [alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3])
         phtspec = np.exp(logA * np.log(10.0) + (logf - logfpiv))
 
         return phtspec[0] if scalar else phtspec
@@ -1456,9 +1422,7 @@ class band(Additive):
         i1 = Eb >= E
         i2 = Eb < E
         phtspec[i1] = Amp * (E[i1] / epiv) ** alpha * np.exp(-E[i1] / Ec)
-        phtspec[i2] = (
-            Amp * (Eb / epiv) ** (alpha - beta) * np.exp(beta - alpha) * (E[i2] / epiv) ** beta
-        )
+        phtspec[i2] = Amp * (Eb / epiv) ** (alpha - beta) * np.exp(beta - alpha) * (E[i2] / epiv) ** beta
 
         return phtspec[0] if scalar else phtspec
 
@@ -1746,12 +1710,7 @@ class hleband(Additive):
             i1 = Ebt > Ev
             i2 = ~i1
             spec_v[i1] = At[i1] * (Ev[i1] / epiv) ** alpha * np.exp(-(2 + alpha) * Ev[i1] / Ept[i1])
-            spec_v[i2] = (
-                At[i2]
-                * (Ebt[i2] / epiv) ** (alpha - beta)
-                * np.exp(beta - alpha)
-                * (Ev[i2] / epiv) ** beta
-            )
+            spec_v[i2] = At[i2] * (Ebt[i2] / epiv) ** (alpha - beta) * np.exp(beta - alpha) * (Ev[i2] / epiv) ** beta
             phtspec[valid] = spec_v
 
         return float(phtspec[0]) if scalar else phtspec

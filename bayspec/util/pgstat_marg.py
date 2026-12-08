@@ -84,8 +84,7 @@ def _poisson_logpmf(count, mean):
         inverse = 1.0 / count
         square = inverse * inverse
         correction = inverse * (
-            1 / 12
-            + square * (-1 / 360 + square * (1 / 1260 + square * (-1 / 1680 + square / 1188)))
+            1 / 12 + square * (-1 / 360 + square * (1 / 1260 + square * (-1 / 1680 + square / 1188)))
         )
         saturated = -0.5 * (_LOG_2PI + math.log(count)) - correction
     if 0.5 * count <= mean <= 2.0 * count:
@@ -119,10 +118,7 @@ def _channel_loglike(count, source, background, error, rtol):
     variance = error * error
     coefficient = source + variance - background
     constant = variance * (count - source) + source * background
-    if (
-        not all(math.isfinite(v) for v in (variance, coefficient, constant))
-        or variance < np.finfo(float).tiny
-    ):
+    if not all(math.isfinite(v) for v in (variance, coefficient, constant)) or variance < np.finfo(float).tiny:
         raise FloatingPointError('background marginalization exceeds float64 working range')
 
     # Solve in background counts, avoiding subtraction of source from total mean.
@@ -146,9 +142,7 @@ def _channel_loglike(count, source, background, error, rtol):
     curvature_root = math.hypot(math.sqrt(count) / mean if count else 0.0, 1.0 / error)
     scale = 1.0 / (curvature_root + abs(slope))
     if not math.isfinite(scale) or scale <= 0 or not math.isfinite(mean):
-        raise FloatingPointError(
-            'background marginalization has an unrepresentable integration scale'
-        )
+        raise FloatingPointError('background marginalization has an unrepresentable integration scale')
 
     def log_shape(t):
         delta = scale * t
@@ -205,9 +199,7 @@ def _channel_loglike(count, source, background, error, rtol):
     left, left_error = integrate_side(-1, mode / scale)
     integral = left + right
     if not integral > 0 or left_error + right_error > rtol * integral:
-        raise FloatingPointError(
-            'background integral did not meet the requested relative tolerance'
-        )
+        raise FloatingPointError('background integral did not meet the requested relative tolerance')
 
     a = background / error
     if a < 0:
@@ -264,9 +256,7 @@ def pgstat_marg_loglike(S, B, m, ts, tb, sigma_B, *, rtol=1e-10):
     """
     if not np.isfinite(rtol) or not 1e-12 <= rtol < 1:
         raise ValueError('rtol must be finite and satisfy 1e-12 <= rtol < 1')
-    counts, source_counts, background_counts, background_errors = _scaled_inputs(
-        S, B, m, ts, tb, sigma_B
-    )
+    counts, source_counts, background_counts, background_errors = _scaled_inputs(S, B, m, ts, tb, sigma_B)
 
     output = np.empty(counts.shape, dtype=float)
     with np.errstate(over='raise', invalid='raise', divide='raise'):
@@ -326,9 +316,7 @@ def pgstat_marg_loglike_fast(S, B, m, ts, tb, sigma_B, *, npts=32):
     """
     if isinstance(npts, bool) or not isinstance(npts, (int, np.integer)) or npts < 8:
         raise ValueError('npts must be an integer >= 8')
-    counts, source_counts, background_counts, background_errors = _scaled_inputs(
-        S, B, m, ts, tb, sigma_B
-    )
+    counts, source_counts, background_counts, background_errors = _scaled_inputs(S, B, m, ts, tb, sigma_B)
 
     nodes, weights = _gauss_legendre(int(npts))
 
@@ -357,9 +345,7 @@ def pgstat_marg_saturation(S, B, ts, tb, sigma_B, *, npts=32):
     """
     counts = np.ascontiguousarray(S, dtype=np.float64)
     ratio = np.asarray(ts, dtype=np.float64) / np.asarray(tb, dtype=np.float64)
-    background_counts = np.ascontiguousarray(
-        np.broadcast_to(ratio * np.asarray(B, dtype=np.float64), counts.shape)
-    )
+    background_counts = np.ascontiguousarray(np.broadcast_to(ratio * np.asarray(B, dtype=np.float64), counts.shape))
     background_errors = np.ascontiguousarray(
         np.broadcast_to(ratio * np.asarray(sigma_B, dtype=np.float64), counts.shape)
     )
@@ -370,9 +356,7 @@ def pgstat_marg_saturation(S, B, ts, tb, sigma_B, *, npts=32):
     )
     failed = np.isnan(log_saturated)
     if np.any(failed):
-        raise FloatingPointError(
-            f'channel {int(np.argmax(failed))}: saturated background marginalization failed'
-        )
+        raise FloatingPointError(f'channel {int(np.argmax(failed))}: saturated background marginalization failed')
     return (
         log_saturated,
         source_saturated,
@@ -392,9 +376,7 @@ def pgstat_marg_relative(S, m, ts, tb, saturation, *, npts=32):
     for the offset: a free or changed sf/bf would turn the offset into a function
     of the parameters, which is not supported yet.
     """
-    log_saturated, source_saturated, ts_ref, tb_ref, background_counts, background_errors = (
-        saturation
-    )
+    log_saturated, source_saturated, ts_ref, tb_ref, background_counts, background_errors = saturation
     if not (np.array_equal(ts, ts_ref) and np.array_equal(tb, tb_ref)):
         raise ValueError(
             'pgstat_marg needs the exposures used for its saturated offset; '
@@ -417,9 +399,7 @@ def pgstat_marg_relative(S, m, ts, tb, saturation, *, npts=32):
     )
     failed = np.isnan(loglike) & ~invalid
     if np.any(failed):
-        raise FloatingPointError(
-            f'channel {int(np.argmax(failed))}: background marginalization failed'
-        )
+        raise FloatingPointError(f'channel {int(np.argmax(failed))}: background marginalization failed')
 
     relative = loglike - log_saturated
     if np.any(relative > 1e-8):
@@ -459,8 +439,7 @@ def _poisson_logpmf_nb(count, mean):
         inverse = 1.0 / count
         square = inverse * inverse
         correction = inverse * (
-            1 / 12
-            + square * (-1 / 360 + square * (1 / 1260 + square * (-1 / 1680 + square / 1188)))
+            1 / 12 + square * (-1 / 360 + square * (1 / 1260 + square * (-1 / 1680 + square / 1188)))
         )
         saturated = -0.5 * (_LOG_2PI + math.log(count)) - correction
     if 0.5 * count <= mean <= 2.0 * count:
@@ -503,10 +482,7 @@ def _side_integral_nb(direction, boundary, count, mean, slope, scale, error, nod
     extent = min(1.0, boundary)
     bracketed = False
     for _ in range(128):
-        if (
-            extent == boundary
-            or _log_shape_nb(direction * extent, count, mean, slope, scale, error) <= -_LOG_DROP
-        ):
+        if extent == boundary or _log_shape_nb(direction * extent, count, mean, slope, scale, error) <= -_LOG_DROP:
             bracketed = True
             break
         extent = min(2.0 * extent, boundary)
@@ -517,9 +493,7 @@ def _side_integral_nb(direction, boundary, count, mean, slope, scale, error, nod
     total = 0.0
     for j in range(nodes.shape[0]):
         t = half * (nodes[j] + 1.0)
-        total += weights[j] * math.exp(
-            _log_shape_nb(direction * t, count, mean, slope, scale, error)
-        )
+        total += weights[j] * math.exp(_log_shape_nb(direction * t, count, mean, slope, scale, error))
     return half * total
 
 

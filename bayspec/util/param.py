@@ -23,9 +23,7 @@ class Par:
         mates: Set of other ``Par`` instances kept in sync via ``link``.
     """
 
-    def __init__(
-        self, val, prior=None, post=None, comment=None, scale='linear', unit=None, frozen=False
-    ):
+    def __init__(self, val, prior=None, post=None, comment=None, scale='linear', unit=None, frozen=False):
         """Create a parameter with the given value and metadata.
 
         Args:
@@ -327,9 +325,7 @@ class Cfg(Par):
     ``True``.
     """
 
-    def __init__(
-        self, val, prior=None, post=None, comment=None, scale='linear', unit=None, frozen=False
-    ):
+    def __init__(self, val, prior=None, post=None, comment=None, scale='linear', unit=None, frozen=False):
         """Create a configuration parameter.
 
         Args:

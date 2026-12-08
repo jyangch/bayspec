@@ -46,9 +46,7 @@ def _mpi_env_active():
 
     if 'mpi4py.MPI' in sys.modules:
         return True
-    return any(var in os.environ for var in _MPI_RANK_ENVS) or any(
-        var in os.environ for var in _MPI_SIZE_ENVS
-    )
+    return any(var in os.environ for var in _MPI_RANK_ENVS) or any(var in os.environ for var in _MPI_SIZE_ENVS)
 
 
 def get_mpi_context():
@@ -67,9 +65,7 @@ def get_mpi_context():
     # multiprocessing jobs); treat it as MPI size only when SLURM_PROCID is also present.
     if env_size is None and 'SLURM_PROCID' in os.environ:
         env_size = _parse_int_env(('SLURM_NTASKS',))
-    multi_rank_env = (env_size is not None and env_size > 1) or (
-        env_rank is not None and env_rank > 0
-    )
+    multi_rank_env = (env_size is not None and env_size > 1) or (env_rank is not None and env_rank > 0)
 
     if not multi_rank_env and not _mpi_env_active():
         return None, 0, 1
@@ -197,14 +193,9 @@ def eval_posterior_sample_mpi(infer, param_sample, comm, rank, size):
             local_payload = ('ok', (None, np.empty(0, dtype=float)))
         else:
             local_pw_loglike = np.vstack(
-                [
-                    np.array(infer.calc_pointwise_loglike(row), dtype=float, copy=True)
-                    for row in local_chunk
-                ]
+                [np.array(infer.calc_pointwise_loglike(row), dtype=float, copy=True) for row in local_chunk]
             )
-            local_logprior = np.asarray(
-                [infer.calc_logprior(row) for row in local_chunk], dtype=float
-            )
+            local_logprior = np.asarray([infer.calc_logprior(row) for row in local_chunk], dtype=float)
             local_payload = ('ok', (local_pw_loglike, local_logprior))
     except Exception as e:
         local_exc = e
@@ -227,9 +218,7 @@ def eval_posterior_sample_mpi(infer, param_sample, comm, rank, size):
             if local_exc is not None:
                 raise local_exc
             err_rank, exc_name, exc_msg = detail
-            raise RuntimeError(
-                f'MPI rank {err_rank} failed during posterior evaluation ({exc_name}): {exc_msg}'
-            )
+            raise RuntimeError(f'MPI rank {err_rank} failed during posterior evaluation ({exc_name}): {exc_msg}')
 
     pw_loglike = np.vstack([detail[0] for _, detail in gathered if detail[0] is not None])
     logprior = np.concatenate([detail[1] for _, detail in gathered])

@@ -127,10 +127,7 @@ def _integrate_scaled_k53_interval(x_a, x_b, gl_x, gl_w):
         0.5
         * du
         * np.sum(
-            np.exp(-(t_nodes - x_edges[:-1, None]))
-            * kve(5.0 / 3.0, t_nodes)
-            * t_nodes
-            * gl_w[None, :],
+            np.exp(-(t_nodes - x_edges[:-1, None])) * kve(5.0 / 3.0, t_nodes) * t_nodes * gl_w[None, :],
             axis=1,
         )
     )
@@ -183,9 +180,7 @@ def build_synchrotron_F_table(n_pts=3000, x_min=_F_TABLE_X_MIN, x_max=_F_TABLE_X
             int(120.0 * np.log10(_F_ASYM_BUILD / x_top_low)) + 1,
             int(np.ceil((_F_ASYM_BUILD - x_top_low) / 10.0)) + 1,
         )
-        log_t_tail = np.linspace(
-            float(log_x_low[-1]), np.log(_F_ASYM_BUILD), n_tail, dtype=np.float64
-        )
+        log_t_tail = np.linspace(float(log_x_low[-1]), np.log(_F_ASYM_BUILD), n_tail, dtype=np.float64)
         x_tail = np.exp(log_t_tail)
         du_t = np.diff(log_t_tail)
         um_t = 0.5 * (log_t_tail[:-1] + log_t_tail[1:])
@@ -213,18 +208,13 @@ def build_synchrotron_F_table(n_pts=3000, x_min=_F_TABLE_X_MIN, x_max=_F_TABLE_X
                 0.5
                 * du
                 * np.sum(
-                    np.exp(-(t_nodes - x_low[:-1, None]))
-                    * kve(5.0 / 3.0, t_nodes)
-                    * t_nodes
-                    * gl_w[None, :],
+                    np.exp(-(t_nodes - x_low[:-1, None])) * kve(5.0 / 3.0, t_nodes) * t_nodes * gl_w[None, :],
                     axis=1,
                 )
             )
             coarse = np.flatnonzero(dx_low > 10.0)
             for k in coarse:
-                seg_scaled[k] = _integrate_scaled_k53_interval(
-                    float(x_low[k]), float(x_low[k + 1]), gl_x, gl_w
-                )
+                seg_scaled[k] = _integrate_scaled_k53_interval(float(x_low[k]), float(x_low[k + 1]), gl_x, gl_w)
 
             decay = np.exp(-dx_low)
             for k in range(n_low - 2, -1, -1):
@@ -295,11 +285,7 @@ def _eval_synchrotron_F_scalar(x, log_x_min, inv_dlog_x, log_exp_F_tab):
             _SQRT_HALF_PI
             * np.sqrt(x)
             * np.exp(-x)
-            * (
-                1.0
-                + inv_x
-                * (55.0 / 72.0 + inv_x * (-10151.0 / 10368.0 + inv_x * (5265415.0 / 2239488.0)))
-            )
+            * (1.0 + inv_x * (55.0 / 72.0 + inv_x * (-10151.0 / 10368.0 + inv_x * (5265415.0 / 2239488.0))))
         )
 
     return _eval_synchrotron_F_exact_nb(x)
@@ -326,9 +312,7 @@ def eval_synchrotron_F(x):
     if scalar:
         return float(_eval_synchrotron_F_scalar(float(x_arr), log_x_min, inv_dlog_x, log_exp_F_tab))
 
-    flat = _eval_synchrotron_F_array(
-        np.ascontiguousarray(x_arr.ravel()), log_x_min, inv_dlog_x, log_exp_F_tab
-    )
+    flat = _eval_synchrotron_F_array(np.ascontiguousarray(x_arr.ravel()), log_x_min, inv_dlog_x, log_exp_F_tab)
 
     return flat.reshape(x_arr.shape)
 
@@ -337,9 +321,7 @@ def eval_synchrotron_F(x):
 
 
 @nb.njit(cache=True)
-def compute_comoving_power(
-    nu_prime, B_prime, gamma_grid, dgamma, Ne, log_x_min, inv_dlog_x, log_exp_F_tab
-):
+def compute_comoving_power(nu_prime, B_prime, gamma_grid, dgamma, Ne, log_x_min, inv_dlog_x, log_exp_F_tab):
     r"""Compute comoving synchrotron power :math:`P'(\nu')` in CGS units.
 
     Returns spectral power in erg s\ :sup:`-1` Hz\ :sup:`-1` at frequencies
@@ -377,9 +359,7 @@ def compute_comoving_power(
         for j in range(n_act):
             x = nu_i * inv_nuc[j]
             if x <= 700.0:
-                acc += weights[j] * _eval_synchrotron_F_scalar(
-                    x, log_x_min, inv_dlog_x, log_exp_F_tab
-                )
+                acc += weights[j] * _eval_synchrotron_F_scalar(x, log_x_min, inv_dlog_x, log_exp_F_tab)
         P_prime[i] = pref * acc
 
     return P_prime

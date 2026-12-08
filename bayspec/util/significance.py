@@ -81,9 +81,7 @@ def size_one_or_n(value, other_array, name):
         value_ = np.zeros(other_array.shape[0], dtype=float) + value
 
     else:
-        assert value_.shape[0] == other_array.shape[0], (
-            f'The size of {name} must be either 1 or the same size of n'
-        )
+        assert value_.shape[0] == other_array.shape[0], f'The size of {name} must be either 1 or the same size of n'
 
     return value_
 
@@ -112,20 +110,14 @@ def pgsig(n, b, sigma):
 
     sign = np.where(n_ >= b_, 1, -1)
 
-    B0_mle = 0.5 * (
-        b_ - sigma_**2 + sqrt(b_**2 - 2 * b_ * sigma_**2 + 4 * n_ * sigma_**2 + sigma_**4)
-    )
+    B0_mle = 0.5 * (b_ - sigma_**2 + sqrt(b_**2 - 2 * b_ * sigma_**2 + 4 * n_ * sigma_**2 + sigma_**4))
 
     # Clip tiny negative values produced by finite-precision arithmetic to zero.
     assert np.all(B0_mle > -0.01), 'This is a bug. B0_mle cannot be negative.'
 
     B0_mle = np.clip(B0_mle, 0, None)
 
-    return squeeze(
-        sqrt(2)
-        * sqrt(xlogyv(n_, n_ / B0_mle) + (b_ - B0_mle) ** 2 / (2 * sigma_**2) + B0_mle - n_)
-        * sign
-    )
+    return squeeze(sqrt(2) * sqrt(xlogyv(n_, n_ / B0_mle) + (b_ - B0_mle) ** 2 / (2 * sigma_**2) + B0_mle - n_) * sign)
 
 
 def _li_and_ma(n_, b_, alpha):
@@ -173,9 +165,7 @@ def _get_TS_by_numerical_optimization(n_, b_, alpha, sigma):
 
     # minimize() minimizes, so the log-likelihood is negated.
     def wrapper(kk):
-        return -1 * _likelihood_with_sys(
-            n_, b_, alpha, sigma, kk, B=(b_ + n_) / (alpha * kk + alpha + 1), M=0
-        )
+        return -1 * _likelihood_with_sys(n_, b_, alpha, sigma, kk, B=(b_ + n_) / (alpha * kk + alpha + 1), M=0)
 
     res = scipy.optimize.minimize(wrapper, [0.0], tol=1e-3)
 
@@ -240,9 +230,7 @@ def ppsig(n, b, alpha, sigma=0, k=0):
     idx_eq9 = sigma_ > 0
 
     if np.any(idx_eq9):
-        TS = _get_TS_by_numerical_optimization_v(
-            n_[idx_eq9], b_[idx_eq9], alpha_[idx_eq9], sigma_[idx_eq9]
-        )
+        TS = _get_TS_by_numerical_optimization_v(n_[idx_eq9], b_[idx_eq9], alpha_[idx_eq9], sigma_[idx_eq9])
 
         res[idx_eq9] = np.sqrt(TS)
 

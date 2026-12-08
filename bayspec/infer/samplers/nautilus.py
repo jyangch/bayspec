@@ -164,8 +164,7 @@ def run_nautilus(
 
         if converged is not None and not bool(converged):
             checkpoint_hint = (
-                f' Checkpoint preserved at {checkpoint_file}; '
-                're-run with resume=True and a larger budget.'
+                f' Checkpoint preserved at {checkpoint_file}; re-run with resume=True and a larger budget.'
                 if checkpoint_file is not None
                 else ' Re-run with a larger n_like_max or timeout budget.'
             )

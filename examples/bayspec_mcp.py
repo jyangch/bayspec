@@ -84,17 +84,13 @@ STATE: dict[str, dict[str, Any]] = {
 
 def _get(kind: str, name: str) -> Any:
     if name not in STATE[kind]:
-        raise ValueError(
-            f"No {kind[:-1]} registered under name '{name}'. Available: {sorted(STATE[kind])}"
-        )
+        raise ValueError(f"No {kind[:-1]} registered under name '{name}'. Available: {sorted(STATE[kind])}")
     return STATE[kind][name]
 
 
 def _register(kind: str, name: str, obj: Any, overwrite: bool) -> None:
     if (not overwrite) and (name in STATE[kind]):
-        raise ValueError(
-            f"{kind[:-1]} '{name}' already registered. Pass overwrite=True to replace it."
-        )
+        raise ValueError(f"{kind[:-1]} '{name}' already registered. Pass overwrite=True to replace it.")
     STATE[kind][name] = obj
 
 
@@ -125,12 +121,12 @@ _ALLOWED_AST_NODES: tuple[type, ...] = (
 def _validate_model_expr_ast(tree: ast.AST) -> None:
     for node in ast.walk(tree):
         if not isinstance(node, _ALLOWED_AST_NODES):
-            raise ValueError(f"disallowed expression element: {type(node).__name__}")
+            raise ValueError(f'disallowed expression element: {type(node).__name__}')
         if isinstance(node, ast.Call):
             if not isinstance(node.func, ast.Name):
-                raise ValueError("model calls must look like alias(other_alias)")
+                raise ValueError('model calls must look like alias(other_alias)')
             if node.keywords or len(node.args) != 1:
-                raise ValueError("model calls take exactly one positional argument")
+                raise ValueError('model calls take exactly one positional argument')
 
 
 def _eval_model_expr(expr: str, namespace: dict[str, Any]) -> Any:
@@ -399,8 +395,8 @@ def _sanity_check_prior(label: str | None, spec: dict[str, Any]) -> list[str]:
     warnings: list[str] = []
     # Convert log-space bounds to linear for comparison against physical rules.
     if is_log and low is not None and high is not None:
-        low_lin: float | None = 10 ** low
-        high_lin: float | None = 10 ** high
+        low_lin: float | None = 10**low
+        high_lin: float | None = 10**high
     else:
         low_lin, high_lin = low, high
     # Positivity check: in log space the linear value is always > 0, so skip.
@@ -649,20 +645,17 @@ def compose_model(
     referenced = _referenced_names(expr)
     missing = referenced - set(STATE['models'])
     if missing:
-        raise ValueError(
-            f"unknown model name(s) in expr: {sorted(missing)}. "
-            f"Registered: {sorted(STATE['models'])}"
-        )
+        raise ValueError(f'unknown model name(s) in expr: {sorted(missing)}. Registered: {sorted(STATE["models"])}')
     namespace = {n: STATE['models'][n] for n in referenced}
     composite = _eval_model_expr(expr, namespace)
     if not isinstance(composite, Model):
-        raise ValueError(f"expression did not produce a Model (got {type(composite).__name__})")
+        raise ValueError(f'expression did not produce a Model (got {type(composite).__name__})')
     try:
         composite_type = composite.type
     except ValueError as exc:
         raise ValueError(
             f"invalid composition '{expr}': {exc}. "
-            f"bayspec rejects this combination of component types; check the operators."
+            f'bayspec rejects this combination of component types; check the operators.'
         ) from None
     _register('models', name, composite, overwrite)
     return _decorate(
@@ -771,8 +764,7 @@ def set_param(
         },
         after='set_param',
         hint=(
-            'Surface any warnings to the user before continuing — bad priors '
-            'are the most common cause of failed fits.'
+            'Surface any warnings to the user before continuing — bad priors are the most common cause of failed fits.'
         )
         if warnings
         else None,
@@ -868,8 +860,7 @@ def set_infer_param(
         },
         after='set_infer_param',
         hint=(
-            'Surface any warnings to the user before continuing — bad priors '
-            'are the most common cause of failed fits.'
+            'Surface any warnings to the user before continuing — bad priors are the most common cause of failed fits.'
         )
         if warnings
         else None,
@@ -956,10 +947,7 @@ def setup_infer(
             'free_nparams': infer.free_nparams,
         },
         after='setup_infer',
-        hint=(
-            'Call describe_infer to confirm the free-parameter set, then '
-            'suggest_sampler before running.'
-        ),
+        hint=('Call describe_infer to confirm the free-parameter set, then suggest_sampler before running.'),
     )
 
 
@@ -1124,7 +1112,7 @@ def load_posterior(
     inf = _get('infers', infer)
     sample_path = Path(savepath) / '1-posterior_sample.txt'
     if not sample_path.exists():
-        raise FileNotFoundError(f"No posterior sample at {sample_path}")
+        raise FileNotFoundError(f'No posterior sample at {sample_path}')
     inf.sampler_type = sampler
     inf._you_free()
     inf.posterior_sample = np.loadtxt(sample_path, ndmin=2)
@@ -1295,12 +1283,12 @@ def plot_model(
     m = _get('models', model)
     if with_posterior:
         if post is None:
-            raise ValueError("with_posterior=True requires `post` (a registered Posterior name).")
+            raise ValueError('with_posterior=True requires `post` (a registered Posterior name).')
         p = _get('posteriors', post)
         if m not in getattr(p, 'Model', []):
             raise ValueError(
                 f"Model '{model}' was not part of posterior '{post}'. "
-                "Pass a matching posterior or set with_posterior=False."
+                'Pass a matching posterior or set with_posterior=False.'
             )
     earr = np.logspace(np.log10(e_min), np.log10(e_max), e_npts)
     modelplot = Plot.model(ploter=ploter, style=style, post=with_posterior)
@@ -1349,11 +1337,11 @@ def plot_models(
     overlay plot (matches examples/quickstart.py).
     """
     if not models:
-        raise ValueError("models must contain at least one registered name")
+        raise ValueError('models must contain at least one registered name')
     ms = [_get('models', n) for n in models]
     if with_posterior:
         if post is None:
-            raise ValueError("with_posterior=True requires `post` (a registered Posterior name).")
+            raise ValueError('with_posterior=True requires `post` (a registered Posterior name).')
         p = _get('posteriors', post)
         post_models = getattr(p, 'Model', [])
         for n, m in zip(models, ms, strict=True):

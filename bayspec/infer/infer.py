@@ -419,28 +419,19 @@ class Infer:
     def clean_free_plabels(self):
         """:attr:`free_plabels` with LaTeX braces, dollars, and backslashes stripped."""
 
-        return [
-            pl.replace('$', '').replace('{', '').replace('}', '').replace('\\', '')
-            for pl in self.free_plabels
-        ]
+        return [pl.replace('$', '').replace('{', '').replace('}', '').replace('\\', '') for pl in self.free_plabels]
 
     @property
     def free_indexed_plabels(self):
         """Free-parameter labels prefixed with their ``par#`` index."""
 
-        return [
-            f'p{key}({label})'
-            for label, key in zip(self.free_plabels, self.free_par.keys(), strict=False)
-        ]
+        return [f'p{key}({label})' for label, key in zip(self.free_plabels, self.free_par.keys(), strict=False)]
 
     @property
     def clean_free_indexed_plabels(self):
         """Indexed labels with LaTeX markup removed."""
 
-        return [
-            f'p{key}({label})'
-            for label, key in zip(self.clean_free_plabels, self.free_par.keys(), strict=False)
-        ]
+        return [f'p{key}({label})' for label, key in zip(self.clean_free_plabels, self.free_par.keys(), strict=False)]
 
     @property
     def free_pvalues(self):

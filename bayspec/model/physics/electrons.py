@@ -588,13 +588,9 @@ def validate_electron_domain(
     if not (np.isfinite(gamma_min) and gamma_min > 0.0):
         raise ValueError(f'gamma_min must be finite and > 0, got {gamma_min}')
     if not (np.isfinite(gamma_m) and np.isfinite(gamma_max) and 1.0 <= gamma_m < gamma_max):
-        raise ValueError(
-            f'require finite 1 <= gamma_m < gamma_max, got gamma_m={gamma_m}, gamma_max={gamma_max}'
-        )
+        raise ValueError(f'require finite 1 <= gamma_m < gamma_max, got gamma_m={gamma_m}, gamma_max={gamma_max}')
     if not (np.isfinite(r_0) and r_0 > 0.0 and np.isfinite(r_start) and r_start > 0.0):
-        raise ValueError(
-            f'r_0 and r_start must be finite and > 0, got r_0={r_0}, r_start={r_start}'
-        )
+        raise ValueError(f'r_0 and r_start must be finite and > 0, got r_0={r_0}, r_start={r_start}')
     if redshift is not None and not (np.isfinite(redshift) and redshift > 0.0):
         raise ValueError(f'redshift must be finite and > 0, got {redshift}')
     if (
@@ -603,11 +599,7 @@ def validate_electron_domain(
         or int(n_gamma) < MIN_N_GAMMA
     ):
         raise ValueError(f'n_gamma must be an integer >= {MIN_N_GAMMA}, got {n_gamma!r}')
-    if (
-        isinstance(n_quad, (bool, np.bool_))
-        or not isinstance(n_quad, (int, np.integer))
-        or int(n_quad) < MIN_N_QUAD
-    ):
+    if isinstance(n_quad, (bool, np.bool_)) or not isinstance(n_quad, (int, np.integer)) or int(n_quad) < MIN_N_QUAD:
         raise ValueError(f'n_quad must be an integer >= {MIN_N_QUAD}, got {n_quad!r}')
 
 

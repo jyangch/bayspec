@@ -105,9 +105,7 @@ class Plot:
             gs = fig.add_gridspec(1, 1, wspace=0, hspace=0)
             ax = fig.add_subplot(gs[0, 0])
 
-            ax.errorbar(
-                x, y, yerr=y_e, fmt='-', lw=1.0, color=Plot.colors[0], elinewidth=1.0, capsize=0
-            )
+            ax.errorbar(x, y, yerr=y_e, fmt='-', lw=1.0, color=Plot.colors[0], elinewidth=1.0, capsize=0)
             ax.set_yscale('log')
             ax.set_xlabel('Channel')
             ax.set_ylabel('Counts')
@@ -598,9 +596,7 @@ class Plot:
                     label=name,
                 )
 
-            fig_data[name] = {
-                'obs': {'x': x[i], 'y': y[i], 'x_le': x_le[i], 'x_he': x_he[i], 'y_e': y_e[i]}
-            }
+            fig_data[name] = {'obs': {'x': x[i], 'y': y[i], 'x_le': x_le[i], 'x_he': x_he[i], 'y_e': y_e[i]}}
 
         if ploter == 'plotly':
             fig.update_xaxes(title_text='Energy (keV)', type='log')
@@ -807,9 +803,7 @@ class Plot:
                     label=name,
                 )
                 ax1.plot(obs_x[i], mo_y[i], color=Plot.colors[i], lw=1.0)
-                ax2.scatter(
-                    obs_x[i], res_y[i], marker='+', color=Plot.colors[i], s=40, linewidths=0.8
-                )
+                ax2.scatter(obs_x[i], res_y[i], marker='+', color=Plot.colors[i], s=40, linewidths=0.8)
 
             fig_data[name] = {
                 'obs': {
@@ -827,9 +821,7 @@ class Plot:
             fig.update_xaxes(title_text='', row=1, col=1, type='log')
             fig.update_xaxes(title_text='Energy (keV)', row=2, col=1, type='log')
             fig.update_yaxes(title_text=ylabel, row=1, col=1, type='log')
-            fig.update_yaxes(
-                title_text=ylabel, row=1, col=1, type='log', range=[np.log10(ymin), np.log10(ymax)]
-            )
+            fig.update_yaxes(title_text=ylabel, row=1, col=1, type='log', range=[np.log10(ymin), np.log10(ymax)])
             fig.update_yaxes(title_text='Sigma', showgrid=False, range=[-3.5, 3.5], row=2, col=1)
             fig.update_layout(template='plotly_white', height=700, width=600)
             fig.update_layout(legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'))
@@ -889,9 +881,7 @@ class Plot:
             )
         params_sample = np.asarray(params_sample)
         if params_sample.ndim != 3:
-            raise ValueError(
-                f'mcmc_chain must be 3D (nstep, nwalkers, nparams), got shape {params_sample.shape}'
-            )
+            raise ValueError(f'mcmc_chain must be 3D (nstep, nwalkers, nparams), got shape {params_sample.shape}')
 
         nparams = params_sample.shape[2]
         fig, axes = plt.subplots(nparams, figsize=(10, 2 * nparams), sharex='all')
@@ -1132,9 +1122,7 @@ class Plot:
                     label=name,
                 )
                 ax1.plot(obs_x[i], mo_y[i], color=Plot.colors[i], lw=1.0)
-                ax2.scatter(
-                    obs_x[i], res_y[i], marker='+', color=Plot.colors[i], s=40, linewidths=0.8
-                )
+                ax2.scatter(obs_x[i], res_y[i], marker='+', color=Plot.colors[i], s=40, linewidths=0.8)
 
             fig_data[name] = {
                 'obs': {
@@ -1152,9 +1140,7 @@ class Plot:
             fig.update_xaxes(title_text='', row=1, col=1, type='log')
             fig.update_xaxes(title_text='Energy (keV)', row=2, col=1, type='log')
             fig.update_yaxes(title_text=ylabel, row=1, col=1, type='log')
-            fig.update_yaxes(
-                title_text=ylabel, row=1, col=1, type='log', range=[np.log10(ymin), np.log10(ymax)]
-            )
+            fig.update_yaxes(title_text=ylabel, row=1, col=1, type='log', range=[np.log10(ymin), np.log10(ymax)])
             fig.update_yaxes(title_text='Sigma', showgrid=False, range=[-3.5, 3.5], row=2, col=1)
             fig.update_layout(template='plotly_white', height=700, width=600)
             fig.update_layout(legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'))
@@ -1267,9 +1253,7 @@ class Plot:
         levels = 1.0 - np.exp(-0.5 * np.array([1, 2]) ** 2)
 
         if ploter == 'plotly':
-            fig = corner_plotly(
-                data, bins=30, weights=weights, smooth1d=2, smooth=2, labels=plabels, levels=levels
-            )
+            fig = corner_plotly(data, bins=30, weights=weights, smooth1d=2, smooth=2, labels=plabels, levels=levels)
 
             for i in range(cls.free_nparams):
                 fig.add_trace(
@@ -1296,12 +1280,8 @@ class Plot:
 
             for yi in range(cls.free_nparams):
                 for xi in range(yi):
-                    fig.add_vline(
-                        truth[xi], line_width=1, line_color='#FF0092', row=yi + 1, col=xi + 1
-                    )
-                    fig.add_hline(
-                        truth[yi], line_width=1, line_color='#FF0092', row=yi + 1, col=xi + 1
-                    )
+                    fig.add_vline(truth[xi], line_width=1, line_color='#FF0092', row=yi + 1, col=xi + 1)
+                    fig.add_hline(truth[yi], line_width=1, line_color='#FF0092', row=yi + 1, col=xi + 1)
                     fig.add_trace(
                         go.Scatter(
                             x=[truth[xi]],
@@ -1349,9 +1329,7 @@ class Plot:
                     ax = fig.subplots[yi, xi]
                     ax.axvline(truth[xi], color='r', lw=0.7, ls='-')
                     ax.axhline(truth[yi], color='r', lw=0.7, ls='-')
-                    ax.scatter(
-                        truth[xi], truth[yi], marker='s', color='r', s=10, linewidths=0, zorder=10
-                    )
+                    ax.scatter(truth[xi], truth[yi], marker='s', color='r', s=10, linewidths=0, zorder=10)
                     ax.tick_params(axis='both', which='both', zorder=10)
 
         elif ploter == 'cornerpy':
@@ -1716,13 +1694,9 @@ class ModelPlot:
 
             if self.ymax is not None and self.ymax * 1e-6 > self.ymin:
                 yaxis_min = max(self.ymax * 1e-6, np.nextafter(0.0, 1.0))
-                yaxis_max = (
-                    self.ymax * 2 if self.ymax <= np.finfo(float).max / 2 else np.finfo(float).max
-                )
+                yaxis_max = self.ymax * 2 if self.ymax <= np.finfo(float).max / 2 else np.finfo(float).max
                 if self.ploter == 'plotly':
-                    self.fig.update_yaxes(
-                        range=[np.log10(yaxis_min), np.log10(yaxis_max)], autorange=False
-                    )
+                    self.fig.update_yaxes(range=[np.log10(yaxis_min), np.log10(yaxis_max)], autorange=False)
                 elif self.ploter == 'matplotlib':
                     self.ax.set_ylim(yaxis_min, yaxis_max)
 

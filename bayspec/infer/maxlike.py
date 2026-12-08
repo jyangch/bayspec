@@ -87,9 +87,7 @@ class MaxLikeFit(Infer):
         """
 
         starts = []
-        for pl, pv, (low, high) in zip(
-            self.clean_free_plabels, self.free_pvalues, ranges, strict=False
-        ):
+        for pl, pv, (low, high) in zip(self.clean_free_plabels, self.free_pvalues, ranges, strict=False):
             width = high - low
             step = margin * width if np.isfinite(width) else margin
             new_pv = min(max(pv, low + step), high - step)
@@ -100,9 +98,7 @@ class MaxLikeFit(Infer):
 
         return starts
 
-    def _make_bootstrap_sample(
-        self, values, covar=None, errors=None, nsample=1000, random_seed=450001
-    ):
+    def _make_bootstrap_sample(self, values, covar=None, errors=None, nsample=1000, random_seed=450001):
         """Draw a covariance-respecting bootstrap parameter sample.
 
         Falls back to a diagonal covariance built from ``errors`` when
@@ -239,8 +235,7 @@ class MaxLikeFit(Infer):
             for pl, par in zip(self.clean_free_plabels, self.free_par.values(), strict=False):
                 if par.prior.expr not in ('unif', 'norm'):
                     raise ValueError(
-                        f'lmfit with prior_penalty supports only unif and norm priors, '
-                        f'got {par.prior.expr} for {pl}'
+                        f'lmfit with prior_penalty supports only unif and norm priors, got {par.prior.expr} for {pl}'
                     )
 
         ranges = self._get_fit_ranges()
@@ -264,9 +259,7 @@ class MaxLikeFit(Infer):
         values = np.array([lmfit_result.params[key].value for key in lmfit_keys])
         errors = np.array(
             [
-                np.nan
-                if lmfit_result.params[key].stderr is None
-                else lmfit_result.params[key].stderr
+                np.nan if lmfit_result.params[key].stderr is None else lmfit_result.params[key].stderr
                 for key in lmfit_keys
             ]
         )

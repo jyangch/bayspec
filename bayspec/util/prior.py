@@ -292,9 +292,7 @@ class plaw(Prior):
 
 
 all_priors = {
-    name: cls
-    for name, cls in globals().items()
-    if isinstance(cls, type) and issubclass(cls, Prior) and name != 'Prior'
+    name: cls for name, cls in globals().items() if isinstance(cls, type) and issubclass(cls, Prior) and name != 'Prior'
 }
 
 

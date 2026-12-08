@@ -101,27 +101,21 @@ class Pair:
 
         return [
             np.dot(pf, drm)
-            for (pf, drm) in zip(
-                self.model._integ_data(self.data), self.data.corr_rsp_drm, strict=False
-            )
+            for (pf, drm) in zip(self.model._integ_data(self.data), self.data.corr_rsp_drm, strict=False)
         ]
 
     def _convolve_f64(self):
 
         return [
             np.dot(pf, drm).astype(np.float64)
-            for (pf, drm) in zip(
-                self.model._integ_data(self.data), self.data.corr_rsp_drm, strict=False
-            )
+            for (pf, drm) in zip(self.model._integ_data(self.data), self.data.corr_rsp_drm, strict=False)
         ]
 
     def _re_convolve(self):
 
         return [
             np.dot(pf, drm)
-            for (pf, drm) in zip(
-                self.model._integ_data(self.data), self.data.corr_rsp_re_drm, strict=False
-            )
+            for (pf, drm) in zip(self.model._integ_data(self.data), self.data.corr_rsp_re_drm, strict=False)
         ]
 
     @property
@@ -152,19 +146,13 @@ class Pair:
     def conv_ctsspec(self):
         """Convolved count density: :attr:`conv_ctsrate` divided by bin width."""
 
-        return [
-            cr / chw
-            for (cr, chw) in zip(self.conv_ctsrate, self.data.rsp_chbin_width, strict=False)
-        ]
+        return [cr / chw for (cr, chw) in zip(self.conv_ctsrate, self.data.rsp_chbin_width, strict=False)]
 
     @property
     def conv_re_ctsspec(self):
         """Convolved count density on the re-binned response."""
 
-        return [
-            cr / chw
-            for (cr, chw) in zip(self.conv_re_ctsrate, self.data.rsp_re_chbin_width, strict=False)
-        ]
+        return [cr / chw for (cr, chw) in zip(self.conv_re_ctsrate, self.data.rsp_re_chbin_width, strict=False)]
 
     @property
     def phtspec_at_rsp(self):
@@ -234,9 +222,7 @@ class Pair:
         ctsrate = [np.sum(cr) for cr in self.data.net_ctsrate]
         ergflux = [
             np.sum([self.model.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in bands])
-            for bands, time, ntgrid in zip(
-                self.data.flux_bands, self.data.times, self.data.ntgrid, strict=False
-            )
+            for bands, time, ntgrid in zip(self.data.flux_bands, self.data.times, self.data.ntgrid, strict=False)
         ]
 
         return [flux / rate for (flux, rate) in zip(ergflux, ctsrate, strict=False)]
@@ -248,9 +234,7 @@ class Pair:
         ctsrate = [np.sum(cr) for cr in self.conv_ctsrate]
         ergflux = [
             np.sum([self.model.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in bands])
-            for bands, time, ntgrid in zip(
-                self.data.flux_bands, self.data.times, self.data.ntgrid, strict=False
-            )
+            for bands, time, ntgrid in zip(self.data.flux_bands, self.data.times, self.data.ntgrid, strict=False)
         ]
 
         return [flux / rate for (flux, rate) in zip(ergflux, ctsrate, strict=False)]
@@ -441,12 +425,7 @@ class Pair:
         """Weighted pointwise log-likelihood concatenated over fitted channels."""
 
         return np.concatenate(
-            [
-                loglike * weight
-                for loglike, weight in zip(
-                    self.pointwise_loglike_list, self.weight_list, strict=False
-                )
-            ]
+            [loglike * weight for loglike, weight in zip(self.pointwise_loglike_list, self.weight_list, strict=False)]
         )
 
     @property
@@ -484,10 +463,7 @@ class Pair:
         """Weight-scaled pseudo-residual vector concatenated across all units."""
 
         return np.concatenate(
-            [
-                rd * np.sqrt(wt)
-                for rd, wt in zip(self.pseudo_residual_list, self.weight_list, strict=False)
-            ]
+            [rd * np.sqrt(wt) for rd, wt in zip(self.pseudo_residual_list, self.weight_list, strict=False)]
         )
 
     @property

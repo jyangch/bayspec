@@ -53,8 +53,7 @@ def _validate_step_sampler(step_sampler):
 
     if isinstance(step_sampler, str) and step_sampler.lower() != 'slice':
         raise ValueError(
-            f"Unsupported step_sampler={step_sampler!r}; expected None, 'slice', "
-            'or an UltraNest step-sampler instance.'
+            f"Unsupported step_sampler={step_sampler!r}; expected None, 'slice', or an UltraNest step-sampler instance."
         )
 
 
@@ -81,9 +80,7 @@ def _sampler_accepts_comm(sampler_cls):
         sig = inspect.signature(sampler_cls.__init__)
     except (TypeError, ValueError):
         return False
-    return 'comm' in sig.parameters or any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
+    return 'comm' in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
 
 
 def run_ultranest(
@@ -113,8 +110,7 @@ def run_ultranest(
         import ultranest
     except ImportError as e:
         raise ImportError(
-            "BayesInfer.ultranest requires optional dependency 'ultranest'. "
-            'Install it with `pip install ultranest`.'
+            "BayesInfer.ultranest requires optional dependency 'ultranest'. Install it with `pip install ultranest`."
         ) from e
 
     from ..analyzer import Posterior
@@ -144,9 +140,7 @@ def run_ultranest(
     infer._you_free()
 
     ndim = infer.free_nparams
-    param_names = list(
-        getattr(infer, 'clean_free_indexed_plabels', None) or [f'p{i}' for i in range(ndim)]
-    )
+    param_names = list(getattr(infer, 'clean_free_indexed_plabels', None) or [f'p{i}' for i in range(ndim)])
 
     log_dir = None
     savepath_prefix = None
@@ -169,9 +163,7 @@ def run_ultranest(
     with suppress_blas_warnings(), ExitStack() as stack:
         infer_pool = None
         if n_workers > 1:
-            infer_pool = stack.enter_context(
-                InferPool(infer, n_workers, nonfinite_loglike=_ULTRANEST_NONFINITE)
-            )
+            infer_pool = stack.enter_context(InferPool(infer, n_workers, nonfinite_loglike=_ULTRANEST_NONFINITE))
             loglike_batch = infer_pool.eval_loglike_batch
         else:
 
@@ -238,9 +230,7 @@ def run_ultranest(
         and can_precompute_posterior(infer)
         and len(infer.posterior_sample) > 0
     ):
-        pw_loglike, logprior = eval_posterior_sample_mpi(
-            infer, infer.posterior_sample, comm, rank, size
-        )
+        pw_loglike, logprior = eval_posterior_sample_mpi(infer, infer.posterior_sample, comm, rank, size)
         precomputed = (infer.posterior_sample, pw_loglike, logprior)
 
     with attach_precomputed_posterior_eval(infer, precomputed):
