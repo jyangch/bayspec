@@ -24,13 +24,13 @@ import arviz as az
 import numpy as np
 from scipy.special import logsumexp
 
+from ..model._xspec_state import capture_xspec_state, xspec_state_context
 from ..util.info import Info
 from ..util.post import Post
 from ..util.tools import clear_memoized, json_dump, memoized
 from .bayes import BayesInfer
 from .infer import Infer
 from .maxlike import MaxLikeFit
-from .samplers._pool import capture_xspec_state, xspec_state_context
 
 _ANALYZER_LOCKS = WeakKeyDictionary()
 _ANALYZER_LOCKS_GUARD = threading.Lock()

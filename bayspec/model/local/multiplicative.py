@@ -7,13 +7,13 @@ cross-section lookup is memoized per instance for speed.
 
 from collections import OrderedDict
 from os.path import abspath, dirname
-from typing import ClassVar
+from types import MappingProxyType
 
 import numpy as np
 
 from ...util.param import Cfg, Par
 from ...util.prior import unif
-from ...util.tools import memoized
+from ...util.tools import match_energy_time, memoized
 from ..model import Multiplicative
 
 docs_path = dirname(dirname(dirname(abspath(__file__)))) + '/docs'
@@ -56,14 +56,59 @@ class hecut(Multiplicative):
         nouspec = np.zeros_like(E, dtype=float)
 
         i1 = ethr >= E
-        i2 = ethr < E
+        i2 = ~i1
         nouspec[i1] = 1.0
         nouspec[i2] = np.exp((ethr - E[i2]) / Ec)
 
         return nouspec[0] if scalar else nouspec
 
 
-class wabs(Multiplicative):
+class _TabulatedAbsorber(Multiplicative):
+    """Private base for ISM absorbers with a tabulated photoelectric cross section.
+
+    Subclasses declare ``redshift`` and :math:`N_H` and call :meth:`_load_xsect`
+    with their table file; evaluation and the memoized interpolation are shared.
+    """
+
+    def _load_xsect(self, table):
+        """Load the cross-section table ``docs/xsect/<table>``."""
+
+        self.xsect_prefix = docs_path + '/xsect'
+        self.xsect_dir = self.xsect_prefix + '/' + table
+        with np.load(self.xsect_dir) as xsect_data:
+            self.xsect_energy = np.array(xsect_data['energy'], dtype=np.float64)
+            self.xsect_sigma = np.array(xsect_data['sigma'], dtype=np.float64)
+
+    def func(self, E, T=None, O=None):  # noqa: E741
+        r"""Return :math:`\exp(-N_H \, \sigma(E))` using the tabulated cross section."""
+
+        redshift = self.config['redshift'].value
+        nh = self.params[r'$N_H$'].value
+
+        sigma = self._get_cached_sigma(E, redshift)
+
+        fracspec = np.exp(-nh * sigma)
+
+        return fracspec
+
+    @memoized()
+    def _get_cached_sigma(self, E, redshift):
+        """Interpolate the rest-frame cross section at redshift-corrected ``E``."""
+
+        E = np.asarray(E, dtype=np.float64)
+        scalar = E.ndim == 0
+        if scalar:
+            E = E[np.newaxis]
+
+        zi = 1 + redshift
+        E = E * zi
+
+        sigma = np.interp(E, self.xsect_energy, self.xsect_sigma, right=0.0)
+
+        return sigma[0] if scalar else sigma
+
+
+class wabs(_TabulatedAbsorber):
     """Wisconsin ISM photoelectric absorption (``angr`` abundances)."""
 
     def __init__(self):
@@ -78,42 +123,10 @@ class wabs(Multiplicative):
         self.params = OrderedDict()
         self.params[r'$N_H$'] = Par(1, unif(1e-4, 50))
 
-        self.xsect_prefix = docs_path + '/xsect'
-        self.xsect_dir = self.xsect_prefix + '/xsect_wabs_angr.npz'
-        with np.load(self.xsect_dir) as xsect_data:
-            self.xsect_energy = np.array(xsect_data['energy'], dtype=np.float64)
-            self.xsect_sigma = np.array(xsect_data['sigma'], dtype=np.float64)
-
-    def func(self, E, T=None, O=None):  # noqa: E741
-        r"""Return :math:`\exp(-N_H \, \sigma(E))` using the tabulated cross section."""
-
-        redshift = self.config['redshift'].value
-        nh = self.params[r'$N_H$'].value
-
-        sigma = self._get_cached_sigma(E, redshift)
-
-        fracspec = np.exp(-nh * sigma)
-
-        return fracspec
-
-    @memoized()
-    def _get_cached_sigma(self, E, redshift):
-        """Interpolate the rest-frame cross section at redshift-corrected ``E``."""
-
-        E = np.asarray(E, dtype=np.float64)
-        scalar = E.ndim == 0
-        if scalar:
-            E = E[np.newaxis]
-
-        zi = 1 + redshift
-        E = E * zi
-
-        sigma = np.interp(E, self.xsect_energy, self.xsect_sigma, right=0.0)
-
-        return sigma[0] if scalar else sigma
+        self._load_xsect('xsect_wabs_angr.npz')
 
 
-class phabs(Multiplicative):
+class phabs(_TabulatedAbsorber):
     """Photoelectric absorption using the ``aspl`` abundance table."""
 
     def __init__(self):
@@ -128,42 +141,10 @@ class phabs(Multiplicative):
         self.params = OrderedDict()
         self.params[r'$N_H$'] = Par(1, unif(1e-4, 50))
 
-        self.xsect_prefix = docs_path + '/xsect'
-        self.xsect_dir = self.xsect_prefix + '/xsect_phabs_aspl.npz'
-        with np.load(self.xsect_dir) as xsect_data:
-            self.xsect_energy = np.array(xsect_data['energy'], dtype=np.float64)
-            self.xsect_sigma = np.array(xsect_data['sigma'], dtype=np.float64)
-
-    def func(self, E, T=None, O=None):  # noqa: E741
-        r"""Return :math:`\exp(-N_H \, \sigma(E))` using the tabulated cross section."""
-
-        redshift = self.config['redshift'].value
-        nh = self.params[r'$N_H$'].value
-
-        sigma = self._get_cached_sigma(E, redshift)
-
-        fracspec = np.exp(-nh * sigma)
-
-        return fracspec
-
-    @memoized()
-    def _get_cached_sigma(self, E, redshift):
-        """Interpolate the rest-frame cross section at redshift-corrected ``E``."""
-
-        E = np.asarray(E, dtype=np.float64)
-        scalar = E.ndim == 0
-        if scalar:
-            E = E[np.newaxis]
-
-        zi = 1 + redshift
-        E = E * zi
-
-        sigma = np.interp(E, self.xsect_energy, self.xsect_sigma, right=0.0)
-
-        return sigma[0] if scalar else sigma
+        self._load_xsect('xsect_phabs_aspl.npz')
 
 
-class tbabs(Multiplicative):
+class tbabs(_TabulatedAbsorber):
     """Tuebingen-Boulder ISM absorption using the ``wilm`` abundance table."""
 
     def __init__(self):
@@ -178,39 +159,7 @@ class tbabs(Multiplicative):
         self.params = OrderedDict()
         self.params[r'$N_H$'] = Par(1, unif(1e-4, 50))
 
-        self.xsect_prefix = docs_path + '/xsect'
-        self.xsect_dir = self.xsect_prefix + '/xsect_tbabs_wilm.npz'
-        with np.load(self.xsect_dir) as xsect_data:
-            self.xsect_energy = np.array(xsect_data['energy'], dtype=np.float64)
-            self.xsect_sigma = np.array(xsect_data['sigma'], dtype=np.float64)
-
-    def func(self, E, T=None, O=None):  # noqa: E741
-        r"""Return :math:`\exp(-N_H \, \sigma(E))` using the tabulated cross section."""
-
-        redshift = self.config['redshift'].value
-        nh = self.params[r'$N_H$'].value
-
-        sigma = self._get_cached_sigma(E, redshift)
-
-        fracspec = np.exp(-nh * sigma)
-
-        return fracspec
-
-    @memoized()
-    def _get_cached_sigma(self, E, redshift):
-        """Interpolate the rest-frame cross section at redshift-corrected ``E``."""
-
-        E = np.asarray(E, dtype=np.float64)
-        scalar = E.ndim == 0
-        if scalar:
-            E = E[np.newaxis]
-
-        zi = 1 + redshift
-        E = E * zi
-
-        sigma = np.interp(E, self.xsect_energy, self.xsect_sigma, right=0.0)
-
-        return sigma[0] if scalar else sigma
+        self._load_xsect('xsect_tbabs_wilm.npz')
 
 
 class redden(Multiplicative):
@@ -321,28 +270,30 @@ class zdust(Multiplicative):
     """Redshifted MW/LMC/SMC dust extinction using Pei92."""
 
     _HC_KEV_ANGSTROM = 12.398419843320026
-    _ALLOWED_METHOD: ClassVar = ['MW', 'LMC', 'SMC']
-    _STANDARD_RV: ClassVar = {'MW': 3.08, 'LMC': 3.16, 'SMC': 2.93}
-    _PEI92_CURVES: ClassVar = {
-        'MW': {
-            'a': np.array([165.0, 14.0, 0.045, 0.002, 0.002, 0.012]),
-            'lamb': np.array([0.047, 0.08, 0.22, 9.7, 18.0, 25.0]),
-            'b': np.array([90.0, 4.0, -1.95, -1.95, -1.80, 0.0]),
-            'n': np.array([2.0, 6.5, 2.0, 2.0, 2.0, 2.0]),
-        },
-        'LMC': {
-            'a': np.array([175.0, 19.0, 0.023, 0.005, 0.006, 0.020]),
-            'lamb': np.array([0.046, 0.08, 0.22, 9.7, 18.0, 25.0]),
-            'b': np.array([90.0, 5.5, -1.95, -1.95, -1.80, 0.0]),
-            'n': np.array([2.0, 4.5, 2.0, 2.0, 2.0, 2.0]),
-        },
-        'SMC': {
-            'a': np.array([185.0, 27.0, 0.005, 0.010, 0.012, 0.030]),
-            'lamb': np.array([0.042, 0.08, 0.22, 9.7, 18.0, 25.0]),
-            'b': np.array([90.0, 5.5, -1.95, -1.95, -1.80, 0.0]),
-            'n': np.array([2.0, 4.0, 2.0, 2.0, 2.0, 2.0]),
-        },
-    }
+    _ALLOWED_METHOD = ('MW', 'LMC', 'SMC')
+    _STANDARD_RV = MappingProxyType({'MW': 3.08, 'LMC': 3.16, 'SMC': 2.93})
+    _PEI92_CURVES = MappingProxyType(
+        {
+            'MW': {
+                'a': np.array([165.0, 14.0, 0.045, 0.002, 0.002, 0.012]),
+                'lamb': np.array([0.047, 0.08, 0.22, 9.7, 18.0, 25.0]),
+                'b': np.array([90.0, 4.0, -1.95, -1.95, -1.80, 0.0]),
+                'n': np.array([2.0, 6.5, 2.0, 2.0, 2.0, 2.0]),
+            },
+            'LMC': {
+                'a': np.array([175.0, 19.0, 0.023, 0.005, 0.006, 0.020]),
+                'lamb': np.array([0.046, 0.08, 0.22, 9.7, 18.0, 25.0]),
+                'b': np.array([90.0, 5.5, -1.95, -1.95, -1.80, 0.0]),
+                'n': np.array([2.0, 4.5, 2.0, 2.0, 2.0, 2.0]),
+            },
+            'SMC': {
+                'a': np.array([185.0, 27.0, 0.005, 0.010, 0.012, 0.030]),
+                'lamb': np.array([0.042, 0.08, 0.22, 9.7, 18.0, 25.0]),
+                'b': np.array([90.0, 5.5, -1.95, -1.95, -1.80, 0.0]),
+                'n': np.array([2.0, 4.0, 2.0, 2.0, 2.0, 2.0]),
+            },
+        }
+    )
 
     def __init__(self):
         """Initialise with host-frame colour excess and redshifted dust law."""
@@ -458,23 +409,7 @@ class tinvabs(Multiplicative):
 
         self.tbabs.config['redshift'].val = redshift
 
-        E = np.asarray(E)
-        E_scalar = E.ndim == 0
-        if E_scalar:
-            E = E[np.newaxis]
-
-        T = np.asarray(T)
-        T_scalar = T.ndim == 0
-        if T_scalar:
-            T = T[np.newaxis]
-
-        if E_scalar == T_scalar:
-            if E.shape != T.shape:
-                raise ValueError('E and T must have the same shape')
-            else:
-                scalar = E_scalar
-        else:
-            raise ValueError('E and T must both be scalars or both be arrays')
+        E, T, scalar = match_energy_time(E, T)
 
         if NH0 < 0 or tau <= 0:
             fracspec = np.full_like(E, np.nan, dtype=float)
@@ -490,3 +425,14 @@ class tinvabs(Multiplicative):
             fracspec[idx] = self.tbabs.func(np.asarray(E[idx], dtype=float))
 
         return fracspec[0] if scalar else fracspec
+
+
+__all__ = [
+    'hecut',
+    'phabs',
+    'redden',
+    'tbabs',
+    'tinvabs',
+    'wabs',
+    'zdust',
+]

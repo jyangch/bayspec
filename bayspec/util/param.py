@@ -235,12 +235,14 @@ class Par:
             other: Another ``Par`` instance to link with.
 
         Raises:
+            TypeError: If ``other`` is not a ``Par``.
             ValueError: If ``other`` is the same instance as ``self``.
         """
 
-        assert isinstance(other, Par)
+        if not isinstance(other, Par):
+            raise TypeError(f'other should be Par, got {type(other).__name__}')
 
-        if id(self) == id(other):
+        if self is other:
             raise ValueError('cannot link itself')
 
         changed = other not in self.mates or self not in other.mates
@@ -256,9 +258,14 @@ class Par:
         self.post = self._post
 
     def unlink(self, other):
-        """Break the link between this parameter and ``other``."""
+        """Break the link between this parameter and ``other``.
 
-        assert isinstance(other, Par)
+        Raises:
+            TypeError: If ``other`` is not a ``Par``.
+        """
+
+        if not isinstance(other, Par):
+            raise TypeError(f'other should be Par, got {type(other).__name__}')
 
         changed = other in self.mates or self in other.mates
         self.mates.discard(other)
@@ -283,18 +290,15 @@ class Par:
             ValueError: If ``scale`` is neither ``'linear'`` nor ``'log'``.
         """
 
+        # hot path: read the backing field directly instead of the ``val`` property
         if self.scale == 'linear':
-            if self.unit is None:
-                return self.val
-            else:
-                return self.val * self.unit
+            value = self._val
         elif self.scale == 'log':
-            if self.unit is None:
-                return 10**self.val
-            else:
-                return 10**self.val * self.unit
+            value = 10**self._val
         else:
-            raise ValueError('invalid parameter scale')
+            raise ValueError(f"invalid parameter scale {self.scale!r}, expected 'linear' or 'log'")
+
+        return value if self.unit is None else value * self.unit
 
     @property
     def range(self):
@@ -364,11 +368,7 @@ class Cfg(Par):
             frozen: Ignored; always forced to ``True``.
         """
 
-        super().__init__(val, prior, post, comment, scale, unit, frozen)
-
-        self.prior = None
-        self.post = None
-        self._frozen = True
+        super().__init__(val, None, None, comment, scale, unit, True)
 
     @Par.frozen.setter
     def frozen(self, new_frozen):

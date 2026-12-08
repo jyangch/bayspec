@@ -12,7 +12,7 @@ from scipy.optimize import brentq
 
 from ....util.param import Cfg, Par
 from ....util.prior import unif
-from ....util.tools import cached_property
+from ....util.tools import cached_property, log_cosh, match_energy_time
 from ...model import Additive
 
 
@@ -57,7 +57,42 @@ class pl(Additive):
         return phtspec[0] if scalar else phtspec
 
 
-class cpl(Additive):
+class _PeakModeAdditive(Additive):
+    """Private base for additive models whose parameter table switches on ``vfv_peak``.
+
+    Subclasses build fresh parameter tables for both modes in
+    :meth:`_mode_par_table`; this base exposes the active one as ``params``.
+    """
+
+    def _mode_par_table(self):
+        """Return ``{True: peak-mode params, False: break-mode params}``."""
+
+        raise NotImplementedError
+
+    def _init_mode_pars(self):
+        """Build both parameter tables, keeping the active table of a legacy pickle."""
+
+        self._mode_pars = self._mode_par_table()
+
+        # pickles saved before _mode_pars existed only hold the active table in the params cache
+        legacy_mode = self.__dict__.get('_cached_dep_params')
+        if '_cached_params' in self.__dict__ and isinstance(legacy_mode, (bool, np.bool_)):
+            self._mode_pars[bool(legacy_mode)] = OrderedDict(self.__dict__['_cached_params'])
+
+    @cached_property(lambda self: self.config['vfv_peak'].value)
+    def params(self):
+        """Return the parameter dict chosen by the ``vfv_peak`` config flag."""
+
+        peak = self.config['vfv_peak'].value
+        if not isinstance(peak, (bool, np.bool_)):
+            raise ValueError('Invalid value for vfv_peak config.')
+        if not hasattr(self, '_mode_pars'):
+            self._init_mode_pars()
+
+        return self._mode_pars[bool(peak)]
+
+
+class cpl(_PeakModeAdditive):
     """Power law with an exponential high-energy cutoff (``vfv_peak`` aware)."""
 
     def __init__(self):
@@ -72,8 +107,9 @@ class cpl(Additive):
         self.config['vfv_peak'] = Cfg(True)
         self._init_mode_pars()
 
-    def _init_mode_pars(self):
-        self._mode_pars = {
+    def _mode_par_table(self):
+
+        return {
             True: OrderedDict(
                 [
                     (r'$\alpha$', Par(-1, unif(-2, 2))),
@@ -89,20 +125,6 @@ class cpl(Additive):
                 ]
             ),
         }
-        if '_cached_params' in self.__dict__ and isinstance(self.__dict__.get('_cached_dep_params'), (bool, np.bool_)):
-            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(self.__dict__['_cached_params'])
-
-    @cached_property(lambda self: self.config['vfv_peak'].value)
-    def params(self):
-        """Return the parameter dict chosen by the ``vfv_peak`` config flag."""
-
-        peak = self.config['vfv_peak'].value
-        if not isinstance(peak, (bool, np.bool_)):
-            raise ValueError('Invalid value for vfv_peak config.')
-        if not hasattr(self, '_mode_pars'):
-            self._init_mode_pars()
-
-        return self._mode_pars[bool(peak)]
 
     def func(self, E, T=None, O=None):  # noqa: E741
         r"""Return the cutoff power-law :math:`A (E/E_0)^\alpha e^{-E/E_c}`."""
@@ -142,7 +164,7 @@ class cpl(Additive):
         return phtspec[0] if scalar else phtspec
 
 
-class sbpl(Additive):
+class sbpl(_PeakModeAdditive):
     """Smoothly broken power law (10.1086/505911)."""
 
     def __init__(self):
@@ -158,8 +180,9 @@ class sbpl(Additive):
         self.config['smoothness'] = Cfg(0.3)
         self._init_mode_pars()
 
-    def _init_mode_pars(self):
-        self._mode_pars = {
+    def _mode_par_table(self):
+
+        return {
             True: OrderedDict(
                 [
                     (r'$\alpha$', Par(-1, unif(-2, 2))),
@@ -177,26 +200,6 @@ class sbpl(Additive):
                 ]
             ),
         }
-        if '_cached_params' in self.__dict__ and isinstance(self.__dict__.get('_cached_dep_params'), (bool, np.bool_)):
-            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(self.__dict__['_cached_params'])
-
-    @cached_property(lambda self: self.config['vfv_peak'].value)
-    def params(self):
-        """Return the parameter dict chosen by the ``vfv_peak`` config flag."""
-
-        peak = self.config['vfv_peak'].value
-        if not isinstance(peak, (bool, np.bool_)):
-            raise ValueError('Invalid value for vfv_peak config.')
-        if not hasattr(self, '_mode_pars'):
-            self._init_mode_pars()
-
-        return self._mode_pars[bool(peak)]
-
-    @staticmethod
-    def _log_cosh(q):
-        """Return log(cosh(q)) without overflow."""
-
-        return np.logaddexp(q, -q) - np.log(2.0)
 
     def func(self, E, T=None, O=None):  # noqa: E741
         """Return the sbpl photon spectrum joining two power laws at ``Eb``."""
@@ -245,8 +248,8 @@ class sbpl(Additive):
         q = np.log10(E / Eb) / delta
         qpiv = np.log10(epiv / Eb) / delta
 
-        a = m * delta * self._log_cosh(q)
-        apiv = m * delta * self._log_cosh(qpiv)
+        a = m * delta * log_cosh(q)
+        apiv = m * delta * log_cosh(qpiv)
 
         shape_term = a - apiv
         phtspec = Amp * (E / epiv) ** b * 10**shape_term
@@ -300,7 +303,7 @@ class sbpl(Additive):
         return slope[0] if scalar else slope
 
 
-class csbpl(Additive):
+class csbpl(_PeakModeAdditive):
     """Smoothly broken power law with an added exponential cutoff.
 
     In peak mode, ``Ep`` is the highest-energy strict maximum of the full
@@ -324,8 +327,9 @@ class csbpl(Additive):
         self.config['smoothness'] = Cfg(0.3)
         self._init_mode_pars()
 
-    def _init_mode_pars(self):
-        self._mode_pars = {
+    def _mode_par_table(self):
+
+        return {
             True: OrderedDict(
                 [
                     (r'$\alpha_1$', Par(1, unif(-2, 2))),
@@ -345,26 +349,6 @@ class csbpl(Additive):
                 ]
             ),
         }
-        if '_cached_params' in self.__dict__ and isinstance(self.__dict__.get('_cached_dep_params'), (bool, np.bool_)):
-            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(self.__dict__['_cached_params'])
-
-    @cached_property(lambda self: self.config['vfv_peak'].value)
-    def params(self):
-        """Return the parameter dict chosen by the ``vfv_peak`` config flag."""
-
-        peak = self.config['vfv_peak'].value
-        if not isinstance(peak, (bool, np.bool_)):
-            raise ValueError('Invalid value for vfv_peak config.')
-        if not hasattr(self, '_mode_pars'):
-            self._init_mode_pars()
-
-        return self._mode_pars[bool(peak)]
-
-    @staticmethod
-    def _log_cosh(q):
-        """Return log(cosh(q)) without overflow."""
-
-        return np.logaddexp(q, -q) - np.log(2.0)
 
     @staticmethod
     def _is_high_energy_peak(alpha1, alpha2, qp, delta, cutoff_factor):
@@ -380,7 +364,7 @@ class csbpl(Additive):
         # Check that Ep is a local maximum.
         m = (alpha2 - alpha1) / 2
         width = delta * np.log(10.0)
-        peak_curvature = m / width * np.exp(-2 * csbpl._log_cosh(qp)) - cutoff_factor
+        peak_curvature = m / width * np.exp(-2 * log_cosh(qp)) - cutoff_factor
         if peak_curvature >= 0:
             return False
 
@@ -459,8 +443,8 @@ class csbpl(Additive):
         q = np.log10(E / Eb) / delta
         qpiv = np.log10(epiv / Eb) / delta
 
-        a = m * delta * self._log_cosh(q)
-        apiv = m * delta * self._log_cosh(qpiv)
+        a = m * delta * log_cosh(q)
+        apiv = m * delta * log_cosh(qpiv)
 
         shape_term = a - apiv
         phtspec = Amp * (E / epiv) ** b * 10**shape_term * np.exp(-E / Ec)
@@ -523,7 +507,7 @@ class csbpl(Additive):
         return slope[0] if scalar else slope
 
 
-class dsbpl(Additive):
+class dsbpl(_PeakModeAdditive):
     """Double smoothly broken power law (three segments, two smooth breaks).
 
     With ``vfv_peak=True`` (default), ``Ep`` is the highest-energy peak of the full
@@ -549,8 +533,9 @@ class dsbpl(Additive):
         self.config['smoothness2'] = Cfg(0.3)
         self._init_mode_pars()
 
-    def _init_mode_pars(self):
-        self._mode_pars = {
+    def _mode_par_table(self):
+
+        return {
             True: OrderedDict(
                 [
                     (r'$\alpha_1$', Par(1, unif(-2, 2))),
@@ -572,26 +557,6 @@ class dsbpl(Additive):
                 ]
             ),
         }
-        if '_cached_params' in self.__dict__ and isinstance(self.__dict__.get('_cached_dep_params'), (bool, np.bool_)):
-            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(self.__dict__['_cached_params'])
-
-    @cached_property(lambda self: self.config['vfv_peak'].value)
-    def params(self):
-        """Return the parameter dict chosen by the ``vfv_peak`` config flag."""
-
-        peak = self.config['vfv_peak'].value
-        if not isinstance(peak, (bool, np.bool_)):
-            raise ValueError('Invalid value for vfv_peak config.')
-        if not hasattr(self, '_mode_pars'):
-            self._init_mode_pars()
-
-        return self._mode_pars[bool(peak)]
-
-    @staticmethod
-    def _log_cosh(q):
-        """Return log(cosh(q)) without overflow."""
-
-        return np.logaddexp(q, -q) - np.log(2.0)
 
     @staticmethod
     def _is_high_energy_peak(alpha1, alpha2, alpha3, qp1, qp2, delta1, delta2):
@@ -607,8 +572,8 @@ class dsbpl(Additive):
 
         # Check that Ep is a local maximum.
         width1, width2 = delta1 * np.log(10.0), delta2 * np.log(10.0)
-        log_hardening = np.log((alpha2 - alpha1) / (2 * width1)) - 2 * dsbpl._log_cosh(qp1)
-        log_softening = np.log((alpha2 - alpha3) / (2 * width2)) - 2 * dsbpl._log_cosh(qp2)
+        log_hardening = np.log((alpha2 - alpha1) / (2 * width1)) - 2 * log_cosh(qp1)
+        log_softening = np.log((alpha2 - alpha3) / (2 * width2)) - 2 * log_cosh(qp2)
         if log_hardening >= log_softening:
             return False
 
@@ -717,11 +682,11 @@ class dsbpl(Additive):
         qpiv1 = np.log10(epiv / Eb1) / delta1
         qpiv2 = np.log10(epiv / Eb2) / delta2
 
-        a1 = m1 * delta1 * self._log_cosh(q1)
-        a2 = m2 * delta2 * self._log_cosh(q2)
+        a1 = m1 * delta1 * log_cosh(q1)
+        a2 = m2 * delta2 * log_cosh(q2)
 
-        apiv1 = m1 * delta1 * self._log_cosh(qpiv1)
-        apiv2 = m2 * delta2 * self._log_cosh(qpiv2)
+        apiv1 = m1 * delta1 * log_cosh(qpiv1)
+        apiv2 = m2 * delta2 * log_cosh(qpiv2)
 
         shape_term = (a1 + a2) - (apiv1 + apiv2)
         phtspec = Amp * (E / epiv) ** b * 10**shape_term
@@ -821,12 +786,6 @@ class tsbpl(Additive):
         self.params[r'log$E_{b3}$'] = Par(3, unif(1, 5))
         self.params[r'log$A$'] = Par(0, unif(-10, 10))
 
-    @staticmethod
-    def _log_cosh(q):
-        """Return log(cosh(q)) without overflow."""
-
-        return np.logaddexp(q, -q) - np.log(2.0)
-
     def func(self, E, T=None, O=None):  # noqa: E741
         """Return the tsbpl photon spectrum, joining four power laws."""
 
@@ -876,13 +835,13 @@ class tsbpl(Additive):
         qpiv2 = np.log10(epiv / Eb2) / delta2
         qpiv3 = np.log10(epiv / Eb3) / delta3
 
-        a1 = m1 * delta1 * self._log_cosh(q1)
-        a2 = m2 * delta2 * self._log_cosh(q2)
-        a3 = m3 * delta3 * self._log_cosh(q3)
+        a1 = m1 * delta1 * log_cosh(q1)
+        a2 = m2 * delta2 * log_cosh(q2)
+        a3 = m3 * delta3 * log_cosh(q3)
 
-        apiv1 = m1 * delta1 * self._log_cosh(qpiv1)
-        apiv2 = m2 * delta2 * self._log_cosh(qpiv2)
-        apiv3 = m3 * delta3 * self._log_cosh(qpiv3)
+        apiv1 = m1 * delta1 * log_cosh(qpiv1)
+        apiv2 = m2 * delta2 * log_cosh(qpiv2)
+        apiv3 = m3 * delta3 * log_cosh(qpiv3)
 
         shape_term = (a1 + a2 + a3) - (apiv1 + apiv2 + apiv3)
         phtspec = Amp * (E / epiv) ** b * 10**shape_term
@@ -935,7 +894,7 @@ class tsbpl(Additive):
         return slope[0] if scalar else slope
 
 
-class sb2pl(Additive):
+class sb2pl(_PeakModeAdditive):
     """Smoothly broken power law variant (10.1051/0004-6361/201732245)."""
 
     def __init__(self):
@@ -951,8 +910,9 @@ class sb2pl(Additive):
         self.config['smoothness'] = Cfg(2.0)
         self._init_mode_pars()
 
-    def _init_mode_pars(self):
-        self._mode_pars = {
+    def _mode_par_table(self):
+
+        return {
             True: OrderedDict(
                 [
                     (r'$\alpha$', Par(-1, unif(-2, 2))),
@@ -970,20 +930,6 @@ class sb2pl(Additive):
                 ]
             ),
         }
-        if '_cached_params' in self.__dict__ and isinstance(self.__dict__.get('_cached_dep_params'), (bool, np.bool_)):
-            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(self.__dict__['_cached_params'])
-
-    @cached_property(lambda self: self.config['vfv_peak'].value)
-    def params(self):
-        """Return the parameter dict chosen by the ``vfv_peak`` config flag."""
-
-        peak = self.config['vfv_peak'].value
-        if not isinstance(peak, (bool, np.bool_)):
-            raise ValueError('Invalid value for vfv_peak config.')
-        if not hasattr(self, '_mode_pars'):
-            self._init_mode_pars()
-
-        return self._mode_pars[bool(peak)]
 
     def func(self, E, T=None, O=None):  # noqa: E741
         """Return the sb2pl photon spectrum (convex join of two power laws)."""
@@ -1039,7 +985,7 @@ class sb2pl(Additive):
         return phtspec[0] if scalar else phtspec
 
 
-class csb2pl(Additive):
+class csb2pl(_PeakModeAdditive):
     """Convex 2-segment smoothly broken power law with an exponential cutoff.
 
     Positive smoothness preserves the convex shape. In peak mode, ``Ep`` is
@@ -1060,8 +1006,9 @@ class csb2pl(Additive):
         self.config['smoothness'] = Cfg(2.0)
         self._init_mode_pars()
 
-    def _init_mode_pars(self):
-        self._mode_pars = {
+    def _mode_par_table(self):
+
+        return {
             True: OrderedDict(
                 [
                     (r'$\alpha_1$', Par(1, unif(-2, 2))),
@@ -1081,20 +1028,6 @@ class csb2pl(Additive):
                 ]
             ),
         }
-        if '_cached_params' in self.__dict__ and isinstance(self.__dict__.get('_cached_dep_params'), (bool, np.bool_)):
-            self._mode_pars[bool(self.__dict__['_cached_dep_params'])] = OrderedDict(self.__dict__['_cached_params'])
-
-    @cached_property(lambda self: self.config['vfv_peak'].value)
-    def params(self):
-        """Return the parameter dict chosen by the ``vfv_peak`` config flag."""
-
-        peak = self.config['vfv_peak'].value
-        if not isinstance(peak, (bool, np.bool_)):
-            raise ValueError('Invalid value for vfv_peak config.')
-        if not hasattr(self, '_mode_pars'):
-            self._init_mode_pars()
-
-        return self._mode_pars[bool(peak)]
 
     def func(self, E, T=None, O=None):  # noqa: E741
         """Return the csb2pl photon spectrum (convex sb2pl plus cutoff)."""
@@ -1152,7 +1085,36 @@ class csb2pl(Additive):
         return phtspec[0] if scalar else phtspec
 
 
-class sb3pl(Additive):
+class _ConvexJoinAdditive(Additive):
+    """Private base for convex multi-segment power laws joined in log space."""
+
+    @staticmethod
+    def _log_pl(E, alpha, Eb):
+        """Return the logarithm of a power-law component."""
+
+        return alpha * (np.log(E) - np.log(Eb))
+
+    @classmethod
+    def _log_sb2pl(cls, E, alpha1, alpha2, Eb, omega):
+        """Join two power-law components in log space."""
+
+        logF1 = cls._log_pl(E, alpha1, Eb)
+        logF2 = cls._log_pl(E, alpha2, Eb)
+
+        return -np.logaddexp(-omega * logF1, -omega * logF2) / omega
+
+    @classmethod
+    def _log_sb3pl(cls, E, alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2):
+        """Join the two-segment spectrum to the third power law."""
+
+        logF12 = cls._log_sb2pl(E, alpha1, alpha2, Eb1, omega1)
+        logF3 = cls._log_pl(E, alpha3, Eb2)
+        logF3 += cls._log_sb2pl(Eb2, alpha1, alpha2, Eb1, omega1)
+
+        return -np.logaddexp(-omega2 * logF12, -omega2 * logF3) / omega2
+
+
+class sb3pl(_ConvexJoinAdditive):
     """Convex 3-segment smoothly broken power law."""
 
     def __init__(self):
@@ -1207,53 +1169,15 @@ class sb3pl(Additive):
         zi = 1 + redshift
         E = E * zi
 
-        logf = self._log_sb3pl(E, [alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2])
-        logfpiv = self._log_sb3pl(epiv, [alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2])
+        logf = self._log_sb3pl(E, alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2)
+        logfpiv = self._log_sb3pl(epiv, alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2)
 
         phtspec = np.exp(logA * np.log(10.0) + (logf - logfpiv))
 
         return phtspec[0] if scalar else phtspec
 
-    def _pl(self, E, P):
 
-        return np.exp(self._log_pl(E, P))
-
-    def _sb2pl(self, E, P):
-
-        return np.exp(self._log_sb2pl(E, P))
-
-    def _sb3pl(self, E, P):
-
-        return np.exp(self._log_sb3pl(E, P))
-
-    def _log_pl(self, E, P):
-        """Return the logarithm of a power-law component."""
-
-        alpha, Eb = P
-
-        return alpha * (np.log(E) - np.log(Eb))
-
-    def _log_sb2pl(self, E, P):
-        """Join two components in log space, preserving the original formula."""
-
-        alpha1, alpha2, Eb, omega = P
-        logF1 = self._log_pl(E, [alpha1, Eb])
-        logF2 = self._log_pl(E, [alpha2, Eb])
-
-        return -np.logaddexp(-omega * logF1, -omega * logF2) / omega
-
-    def _log_sb3pl(self, E, P):
-        """Join the two-segment spectrum to the third power law."""
-
-        alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2 = P
-        logF12 = self._log_sb2pl(E, [alpha1, alpha2, Eb1, omega1])
-        logF3 = self._log_pl(E, [alpha3, Eb2])
-        logF3 += self._log_sb2pl(Eb2, [alpha1, alpha2, Eb1, omega1])
-
-        return -np.logaddexp(-omega2 * logF12, -omega2 * logF3) / omega2
-
-
-class sb4pl(Additive):
+class sb4pl(_ConvexJoinAdditive):
     """Convex 4-segment smoothly broken power law."""
 
     def __init__(self):
@@ -1315,61 +1239,19 @@ class sb4pl(Additive):
         if not alpha1 > alpha2 > alpha3 > alpha4:
             return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
 
-        logf = self._log_sb4pl(E, [alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3])
-        logfpiv = self._log_sb4pl(epiv, [alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3])
+        logf = self._log_sb4pl(E, alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3)
+        logfpiv = self._log_sb4pl(epiv, alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3)
         phtspec = np.exp(logA * np.log(10.0) + (logf - logfpiv))
 
         return phtspec[0] if scalar else phtspec
 
-    def _pl(self, E, P):
-
-        return np.exp(self._log_pl(E, P))
-
-    def _sb2pl(self, E, P):
-
-        return np.exp(self._log_sb2pl(E, P))
-
-    def _sb3pl(self, E, P):
-
-        return np.exp(self._log_sb3pl(E, P))
-
-    def _sb4pl(self, E, P):
-
-        return np.exp(self._log_sb4pl(E, P))
-
-    def _log_pl(self, E, P):
-        """Return the logarithm of a power-law component."""
-
-        alpha, Eb = P
-
-        return alpha * (np.log(E) - np.log(Eb))
-
-    def _log_sb2pl(self, E, P):
-        """Join two components in log space, preserving the original formula."""
-
-        alpha1, alpha2, Eb, omega = P
-        logF1 = self._log_pl(E, [alpha1, Eb])
-        logF2 = self._log_pl(E, [alpha2, Eb])
-
-        return -np.logaddexp(-omega * logF1, -omega * logF2) / omega
-
-    def _log_sb3pl(self, E, P):
-        """Join the two-segment spectrum to the third power law."""
-
-        alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2 = P
-        logF12 = self._log_sb2pl(E, [alpha1, alpha2, Eb1, omega1])
-        logF3 = self._log_pl(E, [alpha3, Eb2])
-        logF3 += self._log_sb2pl(Eb2, [alpha1, alpha2, Eb1, omega1])
-
-        return -np.logaddexp(-omega2 * logF12, -omega2 * logF3) / omega2
-
-    def _log_sb4pl(self, E, P):
+    @classmethod
+    def _log_sb4pl(cls, E, alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3):
         """Join the three-segment spectrum to the fourth power law."""
 
-        alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3 = P
-        logF123 = self._log_sb3pl(E, [alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2])
-        logF4 = self._log_pl(E, [alpha4, Eb3])
-        logF4 += self._log_sb3pl(Eb3, [alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2])
+        logF123 = cls._log_sb3pl(E, alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2)
+        logF4 = cls._log_pl(E, alpha4, Eb3)
+        logF4 += cls._log_sb3pl(Eb3, alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2)
 
         return -np.logaddexp(-omega3 * logF123, -omega3 * logF4) / omega3
 
@@ -1420,7 +1302,7 @@ class band(Additive):
         phtspec = np.zeros_like(E, dtype=float)
 
         i1 = Eb >= E
-        i2 = Eb < E
+        i2 = ~i1
         phtspec[i1] = Amp * (E[i1] / epiv) ** alpha * np.exp(-E[i1] / Ec)
         phtspec[i2] = Amp * (Eb / epiv) ** (alpha - beta) * np.exp(beta - alpha) * (E[i2] / epiv) ** beta
 
@@ -1599,23 +1481,7 @@ class hlecpl(Additive):
         Epc = 10**logEpc
         Ac = 10**logAc
 
-        E = np.asarray(E)
-        E_scalar = E.ndim == 0
-        if E_scalar:
-            E = E[np.newaxis]
-
-        T = np.asarray(T)
-        T_scalar = T.ndim == 0
-        if T_scalar:
-            T = T[np.newaxis]
-
-        if E_scalar == T_scalar:
-            if E.shape != T.shape:
-                raise ValueError('E and T must have the same shape')
-            else:
-                scalar = E_scalar
-        else:
-            raise ValueError('E and T must both be scalars or both be arrays')
+        E, T, scalar = match_energy_time(E, T)
 
         if tc <= t0:
             return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
@@ -1676,23 +1542,7 @@ class hleband(Additive):
         Epc = 10**logEpc
         Ac = 10**logAc
 
-        E = np.asarray(E)
-        E_scalar = E.ndim == 0
-        if E_scalar:
-            E = E[np.newaxis]
-
-        T = np.asarray(T)
-        T_scalar = T.ndim == 0
-        if T_scalar:
-            T = T[np.newaxis]
-
-        if E_scalar == T_scalar:
-            if E.shape != T.shape:
-                raise ValueError('E and T must have the same shape')
-            else:
-                scalar = E_scalar
-        else:
-            raise ValueError('E and T must both be scalars or both be arrays')
+        E, T, scalar = match_energy_time(E, T)
 
         if tc <= t0:
             return np.nan if scalar else np.full_like(E, np.nan, dtype=float)

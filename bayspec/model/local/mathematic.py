@@ -27,3 +27,6 @@ class const(Mathematic):
         C = self.params[r'$C$'].value
 
         return C
+
+
+__all__ = ['const']

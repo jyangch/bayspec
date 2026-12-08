@@ -22,6 +22,7 @@ import warnings
 
 import numpy as np
 
+from ...model._xspec_state import apply_xspec_state, capture_xspec_state
 from ...util.tools import validate_scalar
 
 _WORKER_INFER = None
@@ -161,54 +162,6 @@ def _pin_worker_threads():
         import threadpoolctl
 
         threadpoolctl.threadpool_limits(limits=1)
-
-
-def capture_xspec_state():
-    """Snapshot loaded XSPEC abundance, cross-section, and cosmology settings."""
-
-    xsp_mod = sys.modules.get('bayspec.model.xspec')
-    if xsp_mod is None:
-        return None
-    try:
-        return (xsp_mod.abund(), xsp_mod.xsect(), dict(xsp_mod.cosmo()))
-    except Exception:
-        return None
-
-
-def apply_xspec_state(xspec_state):
-    """Restore XSPEC global settings when ``xspec_state`` is provided."""
-
-    if xspec_state is None:
-        return
-    from ...model import xspec as xsp_mod
-
-    with xsp_mod._XSPEC_LOCK:
-        ab, xs, co = xspec_state
-        if xsp_mod.abund() != ab:
-            xsp_mod.abund(ab)
-        if xsp_mod.xsect() != xs:
-            xsp_mod.xsect(xs)
-        if xsp_mod.cosmo() != co:
-            xsp_mod.cosmo(co)
-
-
-@contextmanager
-def xspec_state_context(xspec_state):
-    """Temporarily apply ``xspec_state`` while holding the process XSPEC lock."""
-
-    if xspec_state is None:
-        yield
-        return
-
-    from ...model import xspec as xsp_mod
-
-    with xsp_mod._XSPEC_LOCK:
-        prev = capture_xspec_state()
-        apply_xspec_state(xspec_state)
-        try:
-            yield
-        finally:
-            apply_xspec_state(prev)
 
 
 @contextmanager

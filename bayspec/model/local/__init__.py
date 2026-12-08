@@ -11,12 +11,11 @@ from .multiplicative import *  # noqa: F403
 from ..model import Model
 
 
+# submodules export only their models via __all__; skip the Model base imported here
 local_models = {
     name: cls
     for name, cls in globals().items()
-    if isinstance(cls, type)
-    and issubclass(cls, Model)
-    and name not in ['Model', 'Additive', 'Multiplicative', 'Mathematic']
+    if isinstance(cls, type) and issubclass(cls, Model) and cls is not Model
 }
 
 

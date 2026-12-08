@@ -33,6 +33,7 @@ from ..util.tools import (
     WeakRefSet,
     cached_property,
     clear_cached_property,
+    energy_time_grid,
     get_obj_name,
     json_dump,
     parse_time,
@@ -1595,9 +1596,9 @@ class DataUnit:
         self._weight = new_weight
 
         if time is not self._UNSET or ntgrid is not self._UNSET:
-            clear_cached_property(self, 'tnodes', 'tweights', 'egrid', 'tgrid')
+            clear_cached_property(self, 'tnodes', 'tweights', '_energy_time_grid')
         elif negrid is not self._UNSET:
-            clear_cached_property(self, 'egrid', 'tgrid')
+            clear_cached_property(self, '_energy_time_grid')
 
         self._notify_containers()
 
@@ -1805,26 +1806,19 @@ class DataUnit:
         return time_quad(self.time, self.ntgrid)[1]
 
     @cached_property()
+    def _energy_time_grid(self):
+
+        return energy_time_grid(self.ebin, self.negrid, self.tnodes)
+
+    @property
     def egrid(self):
 
-        scale = np.linspace(0.0, 1.0, self.negrid, dtype=float)
-        egrid = self.ebin[:, [0]] + (self.ebin[:, [1]] - self.ebin[:, [0]]) * scale
-        np.maximum(egrid, 1e-10, out=egrid)
+        return self._energy_time_grid[0]
 
-        ntnode = len(self.tnodes)
-        if ntnode == 1:
-            return egrid.ravel()
-
-        return np.repeat(egrid[:, None, :], ntnode, axis=1).ravel()
-
-    @cached_property()
+    @property
     def tgrid(self):
 
-        ntnode = len(self.tnodes)
-        if ntnode == 1:
-            return np.repeat(self.tnodes[0], self.nebin * self.negrid)
-
-        return np.tile(np.repeat(self.tnodes, self.negrid), self.nebin)
+        return self._energy_time_grid[1]
 
     @cached_property()
     def src_efficiency(self):

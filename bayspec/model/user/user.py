@@ -47,12 +47,13 @@ class user(Model):
 
         Args:
             E: Energy grid in keV; redshift correction is applied internally.
-            T: Time array in seconds; required for ``tinv``-type models.
+            T: Optional time or time array in seconds; unused here, but a
+                time-dependent model reads it.
             O: Nested model passed by a convolution operator; unused here.
 
         Returns:
-            Photon spectrum N(E, T) in photons/cm²/s/keV for ``add``/``tinv``
-            types, or dimensionless F(E, T) for ``mul``/``math`` types.
+            Photon spectrum N(E, T) in photons/cm²/s/keV for the ``add`` type,
+            or dimensionless F(E, T) for the ``mul``/``math`` types.
         """
 
         # +++++++editable area+++++++

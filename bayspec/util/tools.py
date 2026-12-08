@@ -752,6 +752,27 @@ def time_quad(time, ntgrid=5):
     return np.array([float(parsed)], dtype=float), np.array([1.0], dtype=float)
 
 
+def sample_statistic(sample):
+    """Summarize posterior draws with mean, median, and central credible intervals.
+
+    Args:
+        sample: Array of draws, shape ``(nsample, ...)``; statistics run along
+            axis 0.
+
+    Returns:
+        Dict with keys ``mean``, ``median``, ``Isigma``, ``IIsigma``,
+        ``IIIsigma`` (central 68.27/95.45/99.73% intervals) and ``90%``; each
+        interval has shape ``(2, ...)`` holding the lower and upper quantiles.
+    """
+
+    statistic = {'mean': np.mean(sample, axis=0), 'median': np.median(sample, axis=0)}
+    for key, level in (('Isigma', 68.27), ('IIsigma', 95.45), ('IIIsigma', 99.73), ('90%', 90)):
+        q = level / 100
+        statistic[key] = np.quantile(sample, [0.5 - q / 2, 0.5 + q / 2], axis=0)
+
+    return statistic
+
+
 def _ic_diagnostics(result, criterion, npoint):
     """Describe available predictive diagnostics without asserting convergence."""
 

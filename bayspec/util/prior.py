@@ -26,6 +26,8 @@ class Prior:
         stat: Underlying frozen ``scipy.stats`` distribution.
     """
 
+    expr = 'stat'
+
     def __init__(self, stat, *args):
         """Freeze ``stat`` with ``args`` and record both for introspection.
 
@@ -35,7 +37,6 @@ class Prior:
         """
 
         self.args = args
-        self.expr = 'stat'
         self.stat = stat(*args)
 
     def pdf(self, x):
@@ -109,6 +110,8 @@ class Prior:
 class unif(Prior):
     """Uniform prior on the closed interval ``[min, max]``."""
 
+    expr = 'unif'
+
     def __init__(self, min, max):
         """Build a uniform prior.
 
@@ -117,13 +120,14 @@ class unif(Prior):
             max: Upper bound of the support.
         """
 
-        self.args = (min, max)
-        self.expr = 'unif'
-        self.stat = stats.uniform(min, max - min)
+        super().__init__(stats.uniform, min, max - min)
+        self.args = (min, max)  # report the bounds rather than scipy's (loc, scale)
 
 
 class logunif(Prior):
     """Log-uniform (reciprocal) prior on ``[min, max]``."""
+
+    expr = 'logunif'
 
     def __init__(self, min, max, loc=0, scale=1):
         """Build a log-uniform prior.
@@ -135,13 +139,13 @@ class logunif(Prior):
             scale: Scale factor forwarded to ``scipy.stats.loguniform``.
         """
 
-        self.args = (min, max, loc, scale)
-        self.expr = 'logunif'
-        self.stat = stats.loguniform(*self.args)
+        super().__init__(stats.loguniform, min, max, loc, scale)
 
 
 class norm(Prior):
     """Gaussian prior."""
+
+    expr = 'norm'
 
     def __init__(self, loc, scale):
         """Build a Gaussian prior.
@@ -151,13 +155,13 @@ class norm(Prior):
             scale: Standard deviation of the distribution.
         """
 
-        self.args = (loc, scale)
-        self.expr = 'norm'
-        self.stat = stats.norm(*self.args)
+        super().__init__(stats.norm, loc, scale)
 
 
 class lognorm(Prior):
     """Log-normal prior."""
+
+    expr = 'lognorm'
 
     def __init__(self, s, loc, scale):
         """Build a log-normal prior.
@@ -168,13 +172,13 @@ class lognorm(Prior):
             scale: Scale factor.
         """
 
-        self.args = (s, loc, scale)
-        self.expr = 'lognorm'
-        self.stat = stats.lognorm(*self.args)
+        super().__init__(stats.lognorm, s, loc, scale)
 
 
 class truncnorm(Prior):
     """Truncated Gaussian prior."""
+
+    expr = 'truncnorm'
 
     def __init__(self, a, b, loc, scale):
         """Build a truncated Gaussian prior.
@@ -186,13 +190,13 @@ class truncnorm(Prior):
             scale: Standard deviation of the underlying Gaussian.
         """
 
-        self.args = (a, b, loc, scale)
-        self.expr = 'truncnorm'
-        self.stat = stats.truncnorm(*self.args)
+        super().__init__(stats.truncnorm, a, b, loc, scale)
 
 
 class cauchy(Prior):
     """Cauchy (Lorentzian) prior."""
+
+    expr = 'cauchy'
 
     def __init__(self, loc, scale):
         """Build a Cauchy prior.
@@ -202,13 +206,13 @@ class cauchy(Prior):
             scale: Half-width at half maximum.
         """
 
-        self.args = (loc, scale)
-        self.expr = 'cauchy'
-        self.stat = stats.cauchy(*self.args)
+        super().__init__(stats.cauchy, loc, scale)
 
 
 class cosine(Prior):
     """Cosine-shaped prior on a bounded interval."""
+
+    expr = 'cosine'
 
     def __init__(self, loc, scale):
         """Build a cosine prior.
@@ -218,13 +222,13 @@ class cosine(Prior):
             scale: Scale factor.
         """
 
-        self.args = (loc, scale)
-        self.expr = 'cosine'
-        self.stat = stats.cosine(*self.args)
+        super().__init__(stats.cosine, loc, scale)
 
 
 class beta(Prior):
     """Beta prior."""
+
+    expr = 'beta'
 
     def __init__(self, a, b, loc, scale):
         """Build a Beta prior.
@@ -236,13 +240,13 @@ class beta(Prior):
             scale: Scale factor.
         """
 
-        self.args = (a, b, loc, scale)
-        self.expr = 'beta'
-        self.stat = stats.beta(*self.args)
+        super().__init__(stats.beta, a, b, loc, scale)
 
 
 class gamma(Prior):
     """Gamma prior."""
+
+    expr = 'gamma'
 
     def __init__(self, a, loc, scale):
         """Build a Gamma prior.
@@ -253,13 +257,13 @@ class gamma(Prior):
             scale: Scale factor.
         """
 
-        self.args = (a, loc, scale)
-        self.expr = 'gamma'
-        self.stat = stats.gamma(*self.args)
+        super().__init__(stats.gamma, a, loc, scale)
 
 
 class expon(Prior):
     """Exponential prior."""
+
+    expr = 'expon'
 
     def __init__(self, loc, scale):
         """Build an exponential prior.
@@ -269,13 +273,13 @@ class expon(Prior):
             scale: Inverse-rate (mean) of the distribution.
         """
 
-        self.args = (loc, scale)
-        self.expr = 'expon'
-        self.stat = stats.expon(*self.args)
+        super().__init__(stats.expon, loc, scale)
 
 
 class plaw(Prior):
     """Power-law prior."""
+
+    expr = 'plaw'
 
     def __init__(self, a, loc, scale):
         """Build a power-law prior.
@@ -286,9 +290,7 @@ class plaw(Prior):
             scale: Scale factor.
         """
 
-        self.args = (a, loc, scale)
-        self.expr = 'plaw'
-        self.stat = stats.powerlaw(*self.args)
+        super().__init__(stats.powerlaw, a, loc, scale)
 
 
 all_priors = {

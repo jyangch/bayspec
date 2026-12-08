@@ -21,7 +21,7 @@ from .radiation import (
 
 
 @nb.njit(cache=True)
-def cooling_shift_K(ln_ratio, S_j, alpha):
+def _cooling_shift_K(ln_ratio, S_j, alpha):
     """Evaluate radiative cooling shift ``K(R_k -> R_j)`` for ``ln_ratio <= 0``."""
 
     if ln_ratio >= 0.0:
@@ -32,7 +32,7 @@ def cooling_shift_K(ln_ratio, S_j, alpha):
 
 @nb.njit(cache=True)
 def _invert_cooling_K(K, S_j, alpha):
-    """Invert ``cooling_shift_K`` to return ``ln(R_k / R_j) <= 0``."""
+    """Invert ``_cooling_shift_K`` to return ``ln(R_k / R_j) <= 0``."""
 
     if K <= 0.0 or S_j <= 0.0:
         return 0.0
@@ -56,11 +56,11 @@ def _solve_l_for_g0(inv_ge, inv_g0, l_lo, l_hi, S_j, alpha, eta):
         return l_lo
 
     c_adi = (2.0 / 3.0) * eta
-    f_lo = cooling_shift_K(l_lo, S_j, alpha) + np.exp(-c_adi * l_lo) * inv_g0
+    f_lo = _cooling_shift_K(l_lo, S_j, alpha) + np.exp(-c_adi * l_lo) * inv_g0
     if f_lo <= inv_ge:
         return l_lo
 
-    f_hi = cooling_shift_K(l_hi, S_j, alpha) + np.exp(-c_adi * l_hi) * inv_g0
+    f_hi = _cooling_shift_K(l_hi, S_j, alpha) + np.exp(-c_adi * l_hi) * inv_g0
     if f_hi >= inv_ge:
         return l_hi
 
@@ -80,7 +80,7 @@ def _solve_l_for_g0(inv_ge, inv_g0, l_lo, l_hi, S_j, alpha, eta):
 
     for _ in range(32):
         exp_adi = np.exp(-c_adi * l_cur)
-        f_val = cooling_shift_K(l_cur, S_j, alpha) + exp_adi * inv_g0 - inv_ge
+        f_val = _cooling_shift_K(l_cur, S_j, alpha) + exp_adi * inv_g0 - inv_ge
         if f_val > 0.0:
             a = l_cur
         else:
@@ -144,7 +144,7 @@ def _eval_injection_surv(g, gamma_m, gamma_max, p, inv_norm):
 
 
 @nb.njit(cache=True)
-def integrate_injected_l(la, lb, Rj, R_inj0, r_ref, beta, Gamma, q):
+def _integrate_injected_l(la, lb, Rj, R_inj0, r_ref, beta, Gamma, q):
     """Integrate injected electrons over ``[Rj * exp(la), Rj * exp(lb)]``."""
 
     if lb <= la:
@@ -163,13 +163,8 @@ def _powerlaw_gamma_integral(gamma_m, gamma_max, p):
 
     om = 1.0 - float(p)
     lg = float(np.log(gamma_max / gamma_m))
-    x = om * lg
-    if abs(x) < 1.0e-5:
-        expm1_ratio = 1.0 + x * (0.5 + x * (1.0 / 6.0 + x * (1.0 / 24.0)))
-    else:
-        expm1_ratio = float(np.expm1(x) / x)
 
-    return (float(gamma_m) ** om) * lg * expm1_ratio
+    return (float(gamma_m) ** om) * lg * expm1_over_x(om * lg)
 
 
 def convert_injection_norm(value, from_mode, to_mode, gamma_m, gamma_max, Gamma, p):
@@ -238,6 +233,41 @@ def convert_tobs_to_radius(t_obs, Gamma, redshift, r_start):
 # -- Dual CDF/survival finite-volume electron PDE solver --
 
 
+@nb.njit(cache=True)
+def _cooling_coefficients_nb(Gamma, b, adiabatic):
+    """Return ``(beta, eta, syn_const, alpha)`` of the cooling characteristics."""
+
+    beta = np.sqrt(1.0 - 1.0 / (Gamma * Gamma))
+    eta = 1.0 if adiabatic else 0.0
+    syn_const = SYNCHROTRON_COOL_CONST / (beta * Gamma)
+    alpha = 1.0 - 2.0 * b - (2.0 / 3.0) * eta
+
+    return beta, eta, syn_const, alpha
+
+
+@nb.njit(cache=True)
+def _injection_inv_norm_nb(gamma_m, gamma_max, p):
+    """Return the inverse normalization of the shifted injection CDF/survival."""
+
+    a_om = abs(1.0 - p)
+    lg_tot = np.log(gamma_max / gamma_m)
+
+    return 1.0 / (lg_tot * expm1_over_x(-a_om * lg_tot))
+
+
+@nb.njit(cache=True, inline='always')
+def _injected_fraction_nb(want_cdf, lk, inv_ge, S_j, gamma_m, gamma_max, p, alpha, c_adi, inv_norm):
+    """Return the injection CDF or survival fraction mapped onto ``inv_ge`` from ``lk``."""
+
+    inv_gi = np.exp(c_adi * lk) * (inv_ge - _cooling_shift_K(lk, S_j, alpha))
+    if inv_gi <= 0.0:
+        return 1.0 if want_cdf else 0.0
+    if want_cdf:
+        return _eval_injection_cdf(1.0 / inv_gi, gamma_m, gamma_max, p, inv_norm)
+
+    return _eval_injection_surv(1.0 / inv_gi, gamma_m, gamma_max, p, inv_norm)
+
+
 @nb.njit(cache=True, inline='always')
 def _quad_segment_cdf_surv_nb(
     want_cdf,
@@ -273,15 +303,7 @@ def _quad_segment_cdf_surv_nb(
                 lk = l_top
             elif lk > l_bot:
                 lk = l_bot
-            s_k = np.exp(c_adi * lk)
-            K_k = cooling_shift_K(lk, S_j, alpha)
-            inv_gi = s_k * (inv_ge - K_k)
-            if inv_gi <= 0.0:
-                frac = 1.0 if want_cdf else 0.0
-            elif want_cdf:
-                frac = _eval_injection_cdf(1.0 / inv_gi, gamma_m, gamma_max, p, inv_norm)
-            else:
-                frac = _eval_injection_surv(1.0 / inv_gi, gamma_m, gamma_max, p, inv_norm)
+            frac = _injected_fraction_nb(want_cdf, lk, inv_ge, S_j, gamma_m, gamma_max, p, alpha, c_adi, inv_norm)
             if frac > 0.0:
                 acc += gl_wt[k] * frac
         return acc
@@ -293,15 +315,7 @@ def _quad_segment_cdf_surv_nb(
         for k in range(n_gl):
             u = gl_u[k]
             lk = l_top + dl * u
-            s_k = np.exp(c_adi * lk)
-            K_k = cooling_shift_K(lk, S_j, alpha)
-            inv_gi = s_k * (inv_ge - K_k)
-            if inv_gi <= 0.0:
-                frac = 1.0 if want_cdf else 0.0
-            elif want_cdf:
-                frac = _eval_injection_cdf(1.0 / inv_gi, gamma_m, gamma_max, p, inv_norm)
-            else:
-                frac = _eval_injection_surv(1.0 / inv_gi, gamma_m, gamma_max, p, inv_norm)
+            frac = _injected_fraction_nb(want_cdf, lk, inv_ge, S_j, gamma_m, gamma_max, p, alpha, c_adi, inv_norm)
             if frac > 0.0:
                 acc += gl_wt[k] * np.exp(z * u) * frac
         return acc * inv_norm_w
@@ -319,15 +333,7 @@ def _quad_segment_cdf_surv_nb(
             if zu < -700.0:
                 continue
             lk = l_top + dl * u
-            s_k = np.exp(c_adi * lk)
-            K_k = cooling_shift_K(lk, S_j, alpha)
-            inv_gi = s_k * (inv_ge - K_k)
-            if inv_gi <= 0.0:
-                frac = 1.0 if want_cdf else 0.0
-            elif want_cdf:
-                frac = _eval_injection_cdf(1.0 / inv_gi, gamma_m, gamma_max, p, inv_norm)
-            else:
-                frac = _eval_injection_surv(1.0 / inv_gi, gamma_m, gamma_max, p, inv_norm)
+            frac = _injected_fraction_nb(want_cdf, lk, inv_ge, S_j, gamma_m, gamma_max, p, alpha, c_adi, inv_norm)
             if frac > 0.0:
                 acc += du_sub * gl_wt[k] * np.exp(zu) * frac
 
@@ -335,7 +341,7 @@ def _quad_segment_cdf_surv_nb(
 
 
 @nb.njit(cache=True)
-def fill_dual_electron_cells_nb(
+def _fill_dual_electron_cells_nb(
     g_edge,
     dgamma,
     Rj,
@@ -360,7 +366,7 @@ def fill_dual_electron_cells_nb(
     """Fill cell-averaged ``Ne_out`` via single-branch dual CDF/survival integration."""
 
     n_gamma = dgamma.shape[0]
-    N_tot_u = integrate_injected_l(l_lo, l_hi, Rj, 1.0, r_B, beta, Gamma, q)
+    N_tot_u = _integrate_injected_l(l_lo, l_hi, Rj, 1.0, r_B, beta, Gamma, q)
     if N_tot_u <= 0.0:
         for j in range(n_gamma):
             Ne_out[j] = 0.0
@@ -387,10 +393,12 @@ def fill_dual_electron_cells_nb(
         l_bot_prev = l_bot
         dl = l_bot - l_top
 
+        w_seg = _integrate_injected_l(l_top, l_bot, Rj, 1.0, r_B, beta, Gamma, q) if dl > 0.0 else 0.0
+
+        # CDF from below until it passes half the total, survival from above afterwards
         if j_mid > n_gamma:
-            c_val = integrate_injected_l(l_lo, l_top, Rj, 1.0, r_B, beta, Gamma, q)
+            c_val = _integrate_injected_l(l_lo, l_top, Rj, 1.0, r_B, beta, Gamma, q)
             if dl > 0.0:
-                w_seg = integrate_injected_l(l_top, l_bot, Rj, 1.0, r_B, beta, Gamma, q)
                 c_val += w_seg * _quad_segment_cdf_surv_nb(
                     True,
                     l_top,
@@ -408,33 +416,12 @@ def fill_dual_electron_cells_nb(
                     gl_wt,
                 )
             cdf[j] = c_val
-
             if c_val > half:
                 j_mid = j
-                s_val = integrate_injected_l(l_bot, l_hi, Rj, 1.0, r_B, beta, Gamma, q)
-                if dl > 0.0:
-                    w_seg = integrate_injected_l(l_top, l_bot, Rj, 1.0, r_B, beta, Gamma, q)
-                    s_val += w_seg * _quad_segment_cdf_surv_nb(
-                        False,
-                        l_top,
-                        l_bot,
-                        inv_ge,
-                        S_j,
-                        gamma_m,
-                        gamma_max,
-                        p,
-                        qp1,
-                        alpha,
-                        c_adi,
-                        inv_norm,
-                        gl_u,
-                        gl_wt,
-                    )
-                surv[j] = s_val
-        else:
-            s_val = integrate_injected_l(l_bot, l_hi, Rj, 1.0, r_B, beta, Gamma, q)
+
+        if j >= j_mid:
+            s_val = _integrate_injected_l(l_bot, l_hi, Rj, 1.0, r_B, beta, Gamma, q)
             if dl > 0.0:
-                w_seg = integrate_injected_l(l_top, l_bot, Rj, 1.0, r_B, beta, Gamma, q)
                 s_val += w_seg * _quad_segment_cdf_surv_nb(
                     False,
                     l_top,
@@ -466,6 +453,107 @@ def fill_dual_electron_cells_nb(
 
 
 @nb.njit(cache=True)
+def _solve_electrons_on_support_nb(
+    Rj,
+    dR_start,
+    y_post,
+    B0,
+    b,
+    gamma_m,
+    gamma_max,
+    Gamma,
+    p,
+    q,
+    R_inj0,
+    r_B,
+    r_start,
+    dR_inj_stop,
+    adiabatic,
+    n_gamma,
+    gl_u,
+    gl_wt,
+):
+    """Solve cooled electrons on the active Lorentz-factor support at ``Rj``.
+
+    Returns ``(gamma_grid, dgamma, Ne, Bj)``: ``n_gamma`` equal-log cells
+    spanning the analytic minimum and maximum Lorentz factors present at
+    ``Rj``, the cell-averaged spectrum and the field in G. Without electrons
+    above ``gamma = 1`` the arrays are empty and ``Bj = 0``.
+    """
+
+    no_cells = np.empty(0, dtype=np.float64)
+    if dR_start <= 0.0 or dR_inj_stop <= 0.0:
+        return no_cells, no_cells, no_cells, 0.0
+
+    beta, eta, syn_const, alpha = _cooling_coefficients_nb(Gamma, b, adiabatic)
+    c_adi = (2.0 / 3.0) * eta
+
+    # Cancellation-free log ratios for both ultra-early onset and thin post-injection layers
+    log_ratio_j = np.log1p(dR_start / r_start)
+    l_lo = -log_ratio_j
+    l_hi = -np.log1p(y_post / (r_start + dR_inj_stop)) if y_post > 0.0 else 0.0
+    Bj = B0 * ((Rj / r_B) ** (-b))
+    S_j = syn_const * Bj * Bj * Rj
+
+    # Analytic minimum and maximum Lorentz factors present at Rj
+    inv_g_lo_act = np.exp(-c_adi * l_lo) / gamma_m + _cooling_shift_K(l_lo, S_j, alpha)
+    inv_g_hi_act = np.exp(-c_adi * l_hi) / gamma_max + _cooling_shift_K(l_hi, S_j, alpha)
+    g_lo_act = 1.0 / inv_g_lo_act if inv_g_lo_act > 0.0 else gamma_m
+    g_hi_act = 1.0 / inv_g_hi_act if inv_g_hi_act > 0.0 else gamma_max
+
+    if g_hi_act <= 1.0:
+        return no_cells, no_cells, no_cells, 0.0
+
+    g_lo_edge = g_lo_act * (1.0 - 1.0e-12) if g_lo_act > 1.0 else 1.0
+    if g_lo_edge < 1.0:
+        g_lo_edge = 1.0
+    g_hi_cap = g_hi_act if g_hi_act < gamma_max else gamma_max
+    g_hi_edge = g_hi_cap * (1.0 + 1.0e-12)
+    if g_hi_edge <= g_lo_edge * (1.0 + 1.0e-15):
+        g_hi_edge = g_lo_edge * (1.0 + 1.0e-12)
+
+    log_gmin = np.log(g_lo_edge)
+    log_gmax = np.log(g_hi_edge)
+    dlogg = (log_gmax - log_gmin) / n_gamma
+
+    g_edge = np.empty(n_gamma + 1, dtype=np.float64)
+    gamma_grid = np.empty(n_gamma, dtype=np.float64)
+    dgamma = np.empty(n_gamma, dtype=np.float64)
+    for j in range(n_gamma + 1):
+        g_edge[j] = np.exp(log_gmin + j * dlogg)
+    for j in range(n_gamma):
+        gamma_grid[j] = np.exp(log_gmin + (j + 0.5) * dlogg)
+        dgamma[j] = g_edge[j + 1] - g_edge[j]
+
+    inv_norm = _injection_inv_norm_nb(gamma_m, gamma_max, p)
+    Ne = np.empty(n_gamma, dtype=np.float64)
+    _fill_dual_electron_cells_nb(
+        g_edge,
+        dgamma,
+        Rj,
+        l_lo,
+        l_hi,
+        S_j,
+        gamma_m,
+        gamma_max,
+        p,
+        q,
+        R_inj0,
+        r_B,
+        beta,
+        Gamma,
+        alpha,
+        eta,
+        inv_norm,
+        gl_u,
+        gl_wt,
+        Ne,
+    )
+
+    return gamma_grid, dgamma, Ne, Bj
+
+
+@nb.njit(cache=True)
 def _solve_electron_distribution_nb(
     R_targets,
     B0,
@@ -487,10 +575,7 @@ def _solve_electron_distribution_nb(
 ):
     """Solve exact analytic-split conservative electron cooling across ``R_targets``."""
 
-    beta = np.sqrt(1.0 - 1.0 / (Gamma * Gamma))
-    eta = 1.0 if adiabatic else 0.0
-    syn_const = SYNCHROTRON_COOL_CONST / (beta * Gamma)
-    alpha = 1.0 - 2.0 * b - (2.0 / 3.0) * eta
+    beta, eta, syn_const, alpha = _cooling_coefficients_nb(Gamma, b, adiabatic)
 
     # Equal-log Lorentz factor grid and finite-volume cell edges
     gamma_grid = np.empty(n_gamma, dtype=np.float64)
@@ -510,9 +595,7 @@ def _solve_electron_distribution_nb(
     for j in range(n_gamma):
         dgamma[j] = g_edge[j + 1] - g_edge[j]
 
-    a_om = abs(1.0 - p)
-    lg_tot = np.log(gamma_max / gamma_m)
-    inv_norm = 1.0 / (lg_tot * expm1_over_x(-a_om * lg_tot))
+    inv_norm = _injection_inv_norm_nb(gamma_m, gamma_max, p)
 
     n_t = R_targets.shape[0]
     Ne_out = np.zeros((n_t, n_gamma), dtype=np.float64)
@@ -532,7 +615,7 @@ def _solve_electron_distribution_nb(
         Bj = B0 * ((Rj / r_B) ** (-b))
         S_j = syn_const * Bj * Bj * Rj
 
-        N_below[m] = fill_dual_electron_cells_nb(
+        N_below[m] = _fill_dual_electron_cells_nb(
             g_edge,
             dgamma,
             Rj,
@@ -556,6 +639,12 @@ def _solve_electron_distribution_nb(
         )
 
     return gamma_grid, dgamma, Ne_out, N_below
+
+
+def _valid_grid_count(val, min_n):
+    """Return True when ``val`` is a non-boolean integer ``>= min_n``."""
+
+    return not isinstance(val, (bool, np.bool_)) and isinstance(val, (int, np.integer)) and int(val) >= min_n
 
 
 def validate_electron_domain(
@@ -593,13 +682,9 @@ def validate_electron_domain(
         raise ValueError(f'r_0 and r_start must be finite and > 0, got r_0={r_0}, r_start={r_start}')
     if redshift is not None and not (np.isfinite(redshift) and redshift > 0.0):
         raise ValueError(f'redshift must be finite and > 0, got {redshift}')
-    if (
-        isinstance(n_gamma, (bool, np.bool_))
-        or not isinstance(n_gamma, (int, np.integer))
-        or int(n_gamma) < MIN_N_GAMMA
-    ):
+    if not _valid_grid_count(n_gamma, MIN_N_GAMMA):
         raise ValueError(f'n_gamma must be an integer >= {MIN_N_GAMMA}, got {n_gamma!r}')
-    if isinstance(n_quad, (bool, np.bool_)) or not isinstance(n_quad, (int, np.integer)) or int(n_quad) < MIN_N_QUAD:
+    if not _valid_grid_count(n_quad, MIN_N_QUAD):
         raise ValueError(f'n_quad must be an integer >= {MIN_N_QUAD}, got {n_quad!r}')
 
 

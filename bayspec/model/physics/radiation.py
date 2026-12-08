@@ -43,6 +43,11 @@ _F_SMALL_C1 = float(4.0 * np.pi / (np.sqrt(3.0) * _GAMMA_ONE_THIRD) * (0.5 ** (1
 _F_SMALL_C2 = float(0.5 * _GAMMA_ONE_THIRD * (0.5 ** (2.0 / 3.0)))
 _SQRT_HALF_PI = float(np.sqrt(0.5 * np.pi))
 
+# Large-x asymptotic series coefficients of e^x * int_x^inf K_{5/3}(t) dt in powers of 1/x
+_F_LARGE_C1 = 55.0 / 72.0
+_F_LARGE_C2 = -10151.0 / 10368.0
+_F_LARGE_C3 = 5265415.0 / 2239488.0
+
 _F_TABLE_X_MIN = 1.0e-8
 _F_TABLE_X_MAX = 100.0
 _F_ASYM_LOW_MAX = 1.0e-4
@@ -50,11 +55,6 @@ _F_ASYM_HIGH_MIN = 60.0
 _F_ASYM_BUILD = 200.0
 _F_TABLE_CACHE = None
 _GL_CACHE = {}
-
-# 64-point Gauss-Legendre nodes on [0, 1] for exact intermediate-x fallback outside custom tables
-_F_FB_X, _F_FB_W = np.polynomial.legendre.leggauss(64)
-_F_FALLBACK_U = np.ascontiguousarray(0.5 * (_F_FB_X + 1.0), dtype=np.float64)
-_F_FALLBACK_W = np.ascontiguousarray(0.5 * _F_FB_W, dtype=np.float64)
 
 
 # -- Shared numerical primitives --
@@ -72,6 +72,10 @@ def get_gauss_legendre_unit(n_quad):
         )
 
     return _GL_CACHE[n_q]
+
+
+# 64-point Gauss-Legendre nodes on [0, 1] for exact intermediate-x fallback outside custom tables
+_F_FALLBACK_U, _F_FALLBACK_W = get_gauss_legendre_unit(64)
 
 
 @nb.njit(cache=True)
@@ -109,16 +113,17 @@ def _synchrotron_g_asym(x_val):
 
     inv_x = 1.0 / x_val
 
-    return np.sqrt(0.5 * np.pi * inv_x) * (
-        1.0 + inv_x * (55.0 / 72.0 + inv_x * (-10151.0 / 10368.0 + inv_x * (5265415.0 / 2239488.0)))
-    )
+    return np.sqrt(0.5 * np.pi * inv_x) * (1.0 + inv_x * (_F_LARGE_C1 + inv_x * (_F_LARGE_C2 + inv_x * _F_LARGE_C3)))
 
 
-def _integrate_scaled_k53_interval(x_a, x_b, gl_x, gl_w):
-    r"""Integrate :math:`e^{x_a} \int_{x_a}^{x_b} K_{5/3}(t)\,\mathrm{d}t` safely."""
+def _scaled_k53_panels(log_edges, gl_x, gl_w):
+    r"""Integrate scaled :math:`K_{5/3}` on log panels with Gauss-Legendre nodes.
 
-    n_sub = max(1, int(np.ceil((x_b - x_a) / 10.0)))
-    log_edges = np.linspace(np.log(x_a), np.log(x_b), n_sub + 1, dtype=np.float64)
+    Returns ``(seg, decay)`` with ``seg[k]`` the integral
+    :math:`e^{x_k} \int_{x_k}^{x_{k+1}} K_{5/3}(t)\,\mathrm{d}t` over the panel
+    edges ``x = exp(log_edges)`` and ``decay[k] = exp(x_k - x_{k+1})``.
+    """
+
     x_edges = np.exp(log_edges)
     du = np.diff(log_edges)
     u_mid = 0.5 * (log_edges[:-1] + log_edges[1:])
@@ -131,12 +136,19 @@ def _integrate_scaled_k53_interval(x_a, x_b, gl_x, gl_w):
             axis=1,
         )
     )
-    decay = np.exp(-(x_edges[1:] - x_edges[:-1]))
-    acc = 0.0
-    for k in range(n_sub - 1, -1, -1):
-        acc = float(seg[k]) + float(decay[k]) * acc
 
-    return acc
+    return seg, np.exp(-np.diff(x_edges))
+
+
+def _accumulate_scaled_tail(seg, decay, g_end):
+    """Run ``g[k] = seg[k] + decay[k] * g[k + 1]`` backward from ``g[-1] = g_end``."""
+
+    g = np.empty(seg.shape[0] + 1, dtype=np.float64)
+    g[-1] = g_end
+    for k in range(seg.shape[0] - 1, -1, -1):
+        g[k] = seg[k] + decay[k] * g[k + 1]
+
+    return g
 
 
 def build_synchrotron_F_table(n_pts=3000, x_min=_F_TABLE_X_MIN, x_max=_F_TABLE_X_MAX):
@@ -174,51 +186,24 @@ def build_synchrotron_F_table(n_pts=3000, x_min=_F_TABLE_X_MIN, x_max=_F_TABLE_X
 
         # Seed top low-region node by integrating from x[n_low - 1] up to _F_ASYM_BUILD
         x_top_low = float(x_low[-1])
-        g_asym_top = float(_synchrotron_g_asym(_F_ASYM_BUILD))
         n_tail = max(
             64,
             int(120.0 * np.log10(_F_ASYM_BUILD / x_top_low)) + 1,
             int(np.ceil((_F_ASYM_BUILD - x_top_low) / 10.0)) + 1,
         )
         log_t_tail = np.linspace(float(log_x_low[-1]), np.log(_F_ASYM_BUILD), n_tail, dtype=np.float64)
-        x_tail = np.exp(log_t_tail)
-        du_t = np.diff(log_t_tail)
-        um_t = 0.5 * (log_t_tail[:-1] + log_t_tail[1:])
-        tn_t = np.exp(um_t[:, None] + 0.5 * du_t[:, None] * gl_x[None, :])
-        st = (
-            0.5
-            * du_t
-            * np.sum(
-                np.exp(-(tn_t - x_tail[:-1, None])) * kve(5.0 / 3.0, tn_t) * tn_t * gl_w[None, :],
-                axis=1,
-            )
-        )
-        decay_t = np.exp(-(x_tail[1:] - x_tail[:-1]))
-        g_top = g_asym_top
-        for k in range(n_tail - 2, -1, -1):
-            g_top = float(st[k]) + float(decay_t[k]) * g_top
-        g_tab[n_low - 1] = g_top
+        seg_tail, decay_tail = _scaled_k53_panels(log_t_tail, gl_x, gl_w)
+        g_asym_top = float(_synchrotron_g_asym(_F_ASYM_BUILD))
+        g_tab[n_low - 1] = _accumulate_scaled_tail(seg_tail, decay_tail, g_asym_top)[0]
 
         if n_low > 1:
-            dx_low = np.diff(x_low)
-            du = np.diff(log_x_low)
-            u_mid = 0.5 * (log_x_low[:-1] + log_x_low[1:])
-            t_nodes = np.exp(u_mid[:, None] + 0.5 * du[:, None] * gl_x[None, :])
-            seg_scaled = (
-                0.5
-                * du
-                * np.sum(
-                    np.exp(-(t_nodes - x_low[:-1, None])) * kve(5.0 / 3.0, t_nodes) * t_nodes * gl_w[None, :],
-                    axis=1,
-                )
-            )
-            coarse = np.flatnonzero(dx_low > 10.0)
-            for k in coarse:
-                seg_scaled[k] = _integrate_scaled_k53_interval(float(x_low[k]), float(x_low[k + 1]), gl_x, gl_w)
-
-            decay = np.exp(-dx_low)
-            for k in range(n_low - 2, -1, -1):
-                g_tab[k] = seg_scaled[k] + decay[k] * g_tab[k + 1]
+            seg, decay = _scaled_k53_panels(log_x_low, gl_x, gl_w)
+            # Panels wider than dx = 10 are re-split so each sub-panel stays well resolved
+            for k in np.flatnonzero(np.diff(x_low) > 10.0):
+                n_sub = max(1, int(np.ceil((x_low[k + 1] - x_low[k]) / 10.0)))
+                log_sub = np.linspace(np.log(x_low[k]), np.log(x_low[k + 1]), n_sub + 1, dtype=np.float64)
+                seg[k] = _accumulate_scaled_tail(*_scaled_k53_panels(log_sub, gl_x, gl_w), 0.0)[0]
+            g_tab[:n_low] = _accumulate_scaled_tail(seg, decay, g_tab[n_low - 1])
 
     log_exp_F_tab = log_x + np.log(g_tab)
     inv_dlog_x = float((n_pts - 1) / (log_x_max - log_x_min))
@@ -285,7 +270,7 @@ def _eval_synchrotron_F_scalar(x, log_x_min, inv_dlog_x, log_exp_F_tab):
             _SQRT_HALF_PI
             * np.sqrt(x)
             * np.exp(-x)
-            * (1.0 + inv_x * (55.0 / 72.0 + inv_x * (-10151.0 / 10368.0 + inv_x * (5265415.0 / 2239488.0))))
+            * (1.0 + inv_x * (_F_LARGE_C1 + inv_x * (_F_LARGE_C2 + inv_x * _F_LARGE_C3)))
         )
 
     return _eval_synchrotron_F_exact_nb(x)
@@ -416,4 +401,5 @@ __all__ = [
     'eval_synchrotron_F',
     'get_gauss_legendre_unit',
     'get_synchrotron_F_table',
+    'phtspec_to_flux_density',
 ]

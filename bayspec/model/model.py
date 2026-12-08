@@ -11,6 +11,7 @@ multi-component expressions.
 
 from collections import OrderedDict
 import os
+from types import MappingProxyType
 import warnings
 
 import numpy as np
@@ -20,9 +21,10 @@ from ..util.param import Cfg, Par
 from ..util.prior import unif
 from ..util.tools import (
     SuperDict,
-    cached_property,
+    energy_time_grid,
     json_dump,
     parse_time,
+    sample_statistic,
     time_quad,
     trapz_1d,
     trapz_2d,
@@ -49,6 +51,7 @@ class Model:
 
     _allowed_types = ('add', 'mul', 'conv', 'math')
     _HZ_PER_KEV = 1.602176634e-9 / 6.62607015e-27  # nu = E / h for E = 1 keV in erg
+    _ERG_PER_KEV = 1.60218e-9  # erg per keV, the 6-digit value bayspec has always used for fluxes
 
     def __init__(self):
         """Initialise the default dummy component.
@@ -188,16 +191,13 @@ class Model:
     def cfg_info(self):
         """Tabular :class:`Info` view of every configuration parameter."""
 
-        all_config = self.all_config.copy()
-
-        return Info.from_list_dict(all_config)
+        return Info.from_list_dict(self.all_config)
 
     @property
     def par_info(self):
         """Tabular :class:`Info` view of parameters with frozen ones tagged."""
 
-        all_params = self.all_params.copy()
-
+        all_params = self.all_params
         for par in all_params:
             if par['Frozen']:
                 par['Prior'] = 'frozen'
@@ -265,7 +265,8 @@ class Model:
             egrid: Flattened energy grid, shaped ``(nebin * ntnode * negrid,)``.
             tgrid: Matching flattened time grid.
             negrid: Energy sub-grid size per bin.
-            tweights: Optional 1D normalized time-averaging weights.
+            tweights: 1D normalized time-averaging weights, one per time node;
+                bayspec always passes them. ``None`` means a single node.
 
         Returns:
             Integrated (and time-averaged when ``tweights`` has > 1 node)
@@ -288,14 +289,14 @@ class Model:
         return phtflux
 
     def _integ_units(self, units):
+        """Integrate the model over each ``DataUnit`` with one batched ``func`` call.
+
+        A subclass that overrides :meth:`integ` is honoured by calling it once
+        per unit instead of the batched evaluation.
+        """
 
         if type(self).integ is not Model.integ:
-            return [
-                self.integ(unit.egrid, unit.tgrid, unit.negrid)
-                if len(unit.tweights) == 1
-                else self.integ(unit.egrid, unit.tgrid, unit.negrid, unit.tweights)
-                for unit in units
-            ]
+            return [self.integ(unit.egrid, unit.tgrid, unit.negrid, unit.tweights) for unit in units]
 
         egrid = np.concatenate([unit.egrid for unit in units])
         tgrid = np.concatenate([unit.tgrid for unit in units])
@@ -342,11 +343,7 @@ class Model:
                 return phtflux
 
         if uniform:
-            flat_phtflux = (
-                self.integ(egrid, tgrid, negrid[0])
-                if len(tweights[0]) == 1
-                else self.integ(egrid, tgrid, negrid[0], tweights[0])
-            )
+            flat_phtflux = self.integ(egrid, tgrid, negrid[0], tweights[0])
             return [flat_phtflux[i:j] for (i, j) in zip(data.ebin_start, data.ebin_stop, strict=False)]
 
         return self._integ_units(tuple(data.data.values()))
@@ -363,15 +360,19 @@ class Model:
 
         Returns:
             A ``(ctsrate, ctsspec)`` tuple.
+
+        Raises:
+            TypeError: If the model type is not ``'add'``.
+            ValueError: If ``negrid``, ``time`` or ``ntgrid`` is invalid.
         """
+
+        from ..data.data import DataUnit
 
         if self.type != 'add':
             msg = f'convolve_response is invalid for {self.type} type model'
             raise TypeError(msg)
 
-        if not isinstance(negrid, (int, np.integer)) or isinstance(negrid, bool) or int(negrid) < 2:
-            raise ValueError('<negrid> parameter should be an integer >= 2')
-        negrid = int(negrid)
+        negrid = DataUnit._parse_negrid(negrid)
 
         parsed_time = parse_time(time)
         tnodes, tweights = time_quad(parsed_time, ntgrid)
@@ -379,23 +380,8 @@ class Model:
             nan = np.full(response.drm.shape[1], np.nan, dtype=float)
             return nan, nan.copy()
 
-        ntnode = len(tnodes)
-
-        ebin = response.phbin
-        nebin = ebin.shape[0]
-        scale = np.linspace(0.0, 1.0, negrid, dtype=float)
-        egrid = ebin[:, [0]] + (ebin[:, [1]] - ebin[:, [0]]) * scale
-        np.maximum(egrid, 1e-10, out=egrid)
-
-        if ntnode == 1:
-            egrid = egrid.ravel()
-            tgrid = np.repeat(tnodes[0], nebin * negrid)
-            phtflux = self.integ(egrid, tgrid, negrid)
-        else:
-            egrid = np.repeat(egrid[:, None, :], ntnode, axis=1).ravel()
-            tgrid = np.tile(np.repeat(tnodes, negrid), nebin)
-            phtflux = self.integ(egrid, tgrid, negrid, tweights)
-
+        egrid, tgrid = energy_time_grid(response.phbin, negrid, tnodes)
+        phtflux = self.integ(egrid, tgrid, negrid, tweights)
         ctsrate = np.dot(phtflux, response.drm)
         ctsspec = ctsrate / response.chbin_width
 
@@ -419,11 +405,7 @@ class Model:
             nan = np.full(dataunit.corr_rsp_drm.shape[1], np.nan, dtype=float)
             return nan, nan.copy()
 
-        phtflux = (
-            self.integ(dataunit.egrid, dataunit.tgrid, dataunit.negrid)
-            if len(dataunit.tweights) == 1
-            else self.integ(dataunit.egrid, dataunit.tgrid, dataunit.negrid, dataunit.tweights)
-        )
+        phtflux = self.integ(dataunit.egrid, dataunit.tgrid, dataunit.negrid, dataunit.tweights)
         ctsrate = np.dot(phtflux, dataunit.corr_rsp_drm)
         ctsspec = ctsrate / dataunit.rsp_chbin_width
 
@@ -439,32 +421,31 @@ class Model:
             A ``(ctsrate_list, ctsspec_list)`` tuple, one entry per unit.
         """
 
-        phtflux = self._integ_data(data)
-        ctsrate = [np.dot(pf, drm) for (pf, drm) in zip(phtflux, data.corr_rsp_drm, strict=False)]
-        ctsspec = [cr / chw for (cr, chw) in zip(ctsrate, data.rsp_chbin_width, strict=False)]
+        ctsrate = self._convolve(data)
 
-        return ctsrate, ctsspec
+        return ctsrate, self._conv_spec(ctsrate, data.rsp_chbin_width)
 
-    def _convolve(self, data=None):
+    def _convolve(self, data=None, rebin=False):
+        """Return per-unit count rates of the model folded through ``data``'s responses.
 
-        data = self.fit_to if data is None else data
+        Args:
+            data: A :class:`~bayspec.data.data.Data`; defaults to :attr:`fit_to`.
+            rebin: Whether to fold through the re-binned responses.
 
-        return [np.dot(pf, drm) for (pf, drm) in zip(self._integ_data(data), data.corr_rsp_drm, strict=False)]
-
-    def _convolve_f64(self, data=None):
-
-        data = self.fit_to if data is None else data
-
-        return [
-            np.dot(pf, drm).astype(np.float64)
-            for (pf, drm) in zip(self._integ_data(data), data.corr_rsp_drm, strict=False)
-        ]
-
-    def _re_convolve(self, data=None):
+        Returns:
+            List of float64 count-rate arrays, one per unit.
+        """
 
         data = self.fit_to if data is None else data
+        drms = data.corr_rsp_re_drm if rebin else data.corr_rsp_drm
 
-        return [np.dot(pf, drm) for (pf, drm) in zip(self._integ_data(data), data.corr_rsp_re_drm, strict=False)]
+        return [np.dot(pf, drm) for (pf, drm) in zip(self._integ_data(data), drms, strict=False)]
+
+    @staticmethod
+    def _conv_spec(ctsrate, chbin_width):
+        """Divide per-unit count rates by their channel widths."""
+
+        return [cr / chw for (cr, chw) in zip(ctsrate, chbin_width, strict=False)]
 
     @property
     def conv_ctsrate(self):
@@ -474,27 +455,27 @@ class Model:
 
     @property
     def conv_ctsrate_f64(self):
-        """Same as :attr:`conv_ctsrate` but cast to ``float64`` for statistics."""
+        """Same as :attr:`conv_ctsrate`, which is already ``float64`` for statistics."""
 
-        return self._convolve_f64()
+        return self._convolve()
 
     @property
     def conv_re_ctsrate(self):
         """Convolved count rate using the re-binned detector response."""
 
-        return self._re_convolve()
+        return self._convolve(rebin=True)
 
     @property
     def conv_ctsspec(self):
         """Convolved count density: :attr:`conv_ctsrate` divided by bin width."""
 
-        return [cr / chw for (cr, chw) in zip(self.conv_ctsrate, self.fit_to.rsp_chbin_width, strict=False)]
+        return self._conv_spec(self.conv_ctsrate, self.fit_to.rsp_chbin_width)
 
     @property
     def conv_re_ctsspec(self):
         """Convolved count density on the re-binned response."""
 
-        return [cr / chw for (cr, chw) in zip(self.conv_re_ctsrate, self.fit_to.rsp_re_chbin_width, strict=False)]
+        return self._conv_spec(self.conv_re_ctsrate, self.fit_to.rsp_re_chbin_width)
 
     def _spec_at_rsp(self, spec_func, data, rebin=False):
         """Evaluate ``spec_func`` at channel midpoints, time-averaged per unit."""
@@ -581,12 +562,20 @@ class Model:
         return [Model._x_to_y(spec, cts) for (cts, spec) in zip(conv_spec, model_spec, strict=False)]
 
     def _cts_to_spec(self, data, spec_func, *, rebin=False):
-        """Compute per-bin counts-to-spectrum factors against an explicit ``data``."""
+        """Compute per-bin counts-to-spectrum factors against an explicit ``data``.
 
-        conv_rate = self._re_convolve(data) if rebin else self._convolve(data)
+        Args:
+            data: A :class:`~bayspec.data.data.Data`.
+            spec_func: Spectrum callable, e.g. :meth:`phtspec`.
+            rebin: Whether to use the re-binned channel grid and responses.
+
+        Returns:
+            List of per-unit ratios ``spec_func`` / convolved count density.
+        """
+
         chbin_width = data.rsp_re_chbin_width if rebin else data.rsp_chbin_width
-        conv_spec = [cr / chw for (cr, chw) in zip(conv_rate, chbin_width, strict=False)]
         model_spec = self._spec_at_rsp(spec_func, data, rebin=rebin)
+        conv_spec = self._conv_spec(self._convolve(data, rebin), chbin_width)
 
         return self._spec_ratios(model_spec, conv_spec)
 
@@ -626,29 +615,35 @@ class Model:
 
         return self._spec_ratios(self.re_ergspec_at_rsp, self.conv_re_ctsspec)
 
+    def _band_ergflux(self, data=None):
+        """Per-unit energy flux in erg/cm^2/s summed over each unit's flux bands.
+
+        Args:
+            data: A :class:`~bayspec.data.data.Data`; defaults to :attr:`fit_to`.
+        """
+
+        data = self.fit_to if data is None else data
+
+        return [
+            np.sum([self.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in bands])
+            for bands, time, ntgrid in zip(data.flux_bands, data.times, data.ntgrid, strict=False)
+        ]
+
     @property
     def rate_to_flux(self):
         """Per-unit ratio of integrated energy flux to observed net count rate."""
 
         ctsrate = [np.sum(cr) for cr in self.fit_to.net_ctsrate]
-        ergflux = [
-            np.sum([self.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in bands])
-            for bands, time, ntgrid in zip(self.fit_to.flux_bands, self.fit_to.times, self.fit_to.ntgrid, strict=False)
-        ]
 
-        return [flux / rate for (flux, rate) in zip(ergflux, ctsrate, strict=False)]
+        return [flux / rate for (flux, rate) in zip(self._band_ergflux(), ctsrate, strict=False)]
 
     @property
     def conv_rate_to_flux(self):
         """Like :attr:`rate_to_flux` but using the convolved-model count rate."""
 
         ctsrate = [np.sum(cr) for cr in self.conv_ctsrate]
-        ergflux = [
-            np.sum([self.ergflux(emin, emax, 1000, time, ntgrid) for emin, emax in bands])
-            for bands, time, ntgrid in zip(self.fit_to.flux_bands, self.fit_to.times, self.fit_to.ntgrid, strict=False)
-        ]
 
-        return [flux / rate for (flux, rate) in zip(ergflux, ctsrate, strict=False)]
+        return [flux / rate for (flux, rate) in zip(self._band_ergflux(), ctsrate, strict=False)]
 
     def _fluxdensity(self, E, T, unit):
         """Flux density at ``(E, T)`` in the requested unit.
@@ -738,7 +733,7 @@ class Model:
             msg = f'flxspec is invalid for {self.type} type model'
             raise TypeError(msg)
         else:
-            return 1.60218e-9 * E * self.phtspec(E, T)
+            return self._ERG_PER_KEV * E * self.phtspec(E, T)
 
     def ergspec(self, E, T=None):
         r"""Energy spectrum :math:`\nu F_\nu = E^2 \, N(E)` in erg/cm²/s.
@@ -751,7 +746,7 @@ class Model:
             msg = f'ergspec is invalid for {self.type} type model'
             raise TypeError(msg)
         else:
-            return 1.60218e-9 * E * E * self.phtspec(E, T)
+            return self._ERG_PER_KEV * E * E * self.phtspec(E, T)
 
     def _flux(self, spec_func, emin, emax, negrid, time=None, ntgrid=5):
 
@@ -818,10 +813,21 @@ class Model:
         return self._flux(self.flxspec, emin, emax, negrid, time, ntgrid)
 
     def at_par(self, theta):
-        """Write every parameter value, frozen ones included, from ``theta``."""
+        """Write every parameter value, frozen ones included, from ``theta``.
 
-        for i, thi in enumerate(theta):
-            self.par[i + 1].val = thi
+        Args:
+            theta: Sequence with one value per entry of :attr:`par`, in order.
+
+        Raises:
+            ValueError: If ``theta`` does not hold exactly one value per parameter.
+        """
+
+        pars = self.par.values()
+        if len(theta) != len(pars):
+            raise ValueError(f'theta should have {len(pars)} values (one per parameter), got {len(theta)}')
+
+        for par, thi in zip(pars, theta, strict=True):
+            par.val = thi
 
     @property
     def par_mean(self):
@@ -872,19 +878,13 @@ class Model:
 
         return self._eval_at_par(theta, func)
 
-    def _phtflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
+    @staticmethod
+    def _flux_ratio(flux_func, erange1, erange2, negrid, time=None, ntgrid=5):
+        """Return ``flux_func`` over ``erange1`` divided by that over ``erange2``."""
 
-        emin1, emax1 = erange1
-        emin2, emax2 = erange2
+        (emin1, emax1), (emin2, emax2) = erange1, erange2
 
-        return self.phtflux(emin1, emax1, negrid, time, ntgrid) / self.phtflux(emin2, emax2, negrid, time, ntgrid)
-
-    def _ergflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
-
-        emin1, emax1 = erange1
-        emin2, emax2 = erange2
-
-        return self.ergflux(emin1, emax1, negrid, time, ntgrid) / self.ergflux(emin2, emax2, negrid, time, ntgrid)
+        return flux_func(emin1, emax1, negrid, time, ntgrid) / flux_func(emin2, emax2, negrid, time, ntgrid)
 
     def mean_phtspec(self, E, T=None):
         """Photon spectrum evaluated at the posterior mean parameter vector.
@@ -1017,43 +1017,59 @@ class Model:
 
     def mean_phtflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_mean, lambda: self._phtflux_ratio(erange1, erange2, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_mean, lambda: self._flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid)
+        )
 
     def median_phtflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_median, lambda: self._phtflux_ratio(erange1, erange2, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_median, lambda: self._flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid)
+        )
 
     def best_phtflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_best, lambda: self._phtflux_ratio(erange1, erange2, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_best, lambda: self._flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid)
+        )
 
     def best_ci_phtflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_best_ci, lambda: self._phtflux_ratio(erange1, erange2, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_best_ci, lambda: self._flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid)
+        )
 
     def truth_phtflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_truth(lambda: self._phtflux_ratio(erange1, erange2, negrid, time, ntgrid))
+        return self._eval_at_truth(lambda: self._flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid))
 
     def mean_ergflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_mean, lambda: self._ergflux_ratio(erange1, erange2, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_mean, lambda: self._flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid)
+        )
 
     def median_ergflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_median, lambda: self._ergflux_ratio(erange1, erange2, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_median, lambda: self._flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid)
+        )
 
     def best_ergflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_best, lambda: self._ergflux_ratio(erange1, erange2, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_best, lambda: self._flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid)
+        )
 
     def best_ci_ergflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_best_ci, lambda: self._ergflux_ratio(erange1, erange2, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_best_ci, lambda: self._flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid)
+        )
 
     def truth_ergflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_truth(lambda: self._ergflux_ratio(erange1, erange2, negrid, time, ntgrid))
+        return self._eval_at_truth(lambda: self._flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid))
 
     @property
     def posterior_nsample(self):
@@ -1081,41 +1097,9 @@ class Model:
         return sample
 
     def sample_statistic(self, sample):
-        """Summarize a draw matrix with mean, median, and credible intervals.
+        """Summarize a draw matrix with :func:`~bayspec.util.tools.sample_statistic`."""
 
-        Args:
-            sample: ``(nsample, ...)`` array of draws.
-
-        Returns:
-            Dict with keys ``mean``, ``median``, ``Isigma``, ``IIsigma``,
-            ``IIIsigma`` (1/2/3-sigma intervals) and ``90%``.
-        """
-
-        mean = np.mean(sample, axis=0)
-        median = np.median(sample, axis=0)
-
-        q = 68.27 / 100
-        Isigma = np.quantile(sample, [0.5 - q / 2, 0.5 + q / 2], axis=0)
-
-        q = 95.45 / 100
-        IIsigma = np.quantile(sample, [0.5 - q / 2, 0.5 + q / 2], axis=0)
-
-        q = 99.73 / 100
-        IIIsigma = np.quantile(sample, [0.5 - q / 2, 0.5 + q / 2], axis=0)
-
-        q = 90 / 100
-        ninety_percent = np.quantile(sample, [0.5 - q / 2, 0.5 + q / 2], axis=0)
-
-        return dict(
-            [
-                ('mean', mean),
-                ('median', median),
-                ('Isigma', Isigma),
-                ('IIsigma', IIsigma),
-                ('IIIsigma', IIIsigma),
-                ('90%', ninety_percent),
-            ]
-        )
+        return sample_statistic(sample)
 
     @property
     def par_sample(self):
@@ -1138,6 +1122,14 @@ class Model:
 
         return self.sample_statistic(out)
 
+    def _spec_sample(self, spec_func, E, T):
+        """Summarize ``spec_func(E, T)`` over the posterior; scalar ``E`` gives scalar draws."""
+
+        nsample = self.posterior_nsample
+        shape = nsample if np.asarray(E).ndim == 0 else [nsample, len(E)]
+
+        return self._eval_posterior_sample(lambda: spec_func(E, T), shape)
+
     def phtspec_sample(self, E, T=None):
         """Return posterior summaries of the photon spectrum at ``(E, T)``.
 
@@ -1147,31 +1139,19 @@ class Model:
         same pattern on their respective quantities.
         """
 
-        scalar = np.asarray(E).ndim == 0
-        shape = self.posterior_nsample if scalar else [self.posterior_nsample, len(E)]
-
-        return self._eval_posterior_sample(lambda: self.phtspec(E, T), shape)
+        return self._spec_sample(self.phtspec, E, T)
 
     def nouspec_sample(self, E, T=None):
 
-        scalar = np.asarray(E).ndim == 0
-        shape = self.posterior_nsample if scalar else [self.posterior_nsample, len(E)]
-
-        return self._eval_posterior_sample(lambda: self.nouspec(E, T), shape)
+        return self._spec_sample(self.nouspec, E, T)
 
     def flxspec_sample(self, E, T=None):
 
-        scalar = np.asarray(E).ndim == 0
-        shape = self.posterior_nsample if scalar else [self.posterior_nsample, len(E)]
-
-        return self._eval_posterior_sample(lambda: self.flxspec(E, T), shape)
+        return self._spec_sample(self.flxspec, E, T)
 
     def ergspec_sample(self, E, T=None):
 
-        scalar = np.asarray(E).ndim == 0
-        shape = self.posterior_nsample if scalar else [self.posterior_nsample, len(E)]
-
-        return self._eval_posterior_sample(lambda: self.ergspec(E, T), shape)
+        return self._spec_sample(self.ergspec, E, T)
 
     def phtflux_sample(self, emin, emax, negrid, time=None, ntgrid=5):
 
@@ -1188,14 +1168,14 @@ class Model:
     def phtflux_ratio_sample(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
         return self._eval_posterior_sample(
-            lambda: self._phtflux_ratio(erange1, erange2, negrid, time, ntgrid),
+            lambda: self._flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid),
             self.posterior_nsample,
         )
 
     def ergflux_ratio_sample(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
         return self._eval_posterior_sample(
-            lambda: self._ergflux_ratio(erange1, erange2, negrid, time, ntgrid),
+            lambda: self._flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid),
             self.posterior_nsample,
         )
 
@@ -1375,23 +1355,11 @@ class CompositeModel(Model):
         """
 
         self.op = op
-
-        if isinstance(m1, Model):
-            self.m1 = m1
-        elif isinstance(m1, (int, float)):
-            self.m1 = FrozenConst(m1)
-        else:
-            raise ValueError(f'unsupported model type for {op}')
-
-        if isinstance(m2, Model):
-            self.m2 = m2
-        elif isinstance(m2, (int, float)):
-            self.m2 = FrozenConst(m2)
-        else:
-            raise ValueError(f'unsupported model type for {op}')
+        self.m1 = self._as_model(m1, op)
+        self.m2 = self._as_model(m2, op)
 
         for ex in set(self.m1.mdicts.keys()) & set(self.m2.mdicts.keys()):
-            if id(self.m1.mdicts[ex]) == id(self.m2.mdicts[ex]):
+            if self.m1.mdicts[ex] is self.m2.mdicts[ex]:
                 msg = f'note that the same object ({ex}) is used multiple times!'
                 warnings.warn(msg, stacklevel=2)
             else:
@@ -1400,6 +1368,17 @@ class CompositeModel(Model):
 
                 family = set(self.m1.mdicts.keys()) | set(self.m2.mdicts.keys())
                 self.m2.mdicts[ex].expr = self._generate_unique_name(ex, family)
+
+    @staticmethod
+    def _as_model(operand, op):
+        """Return ``operand`` as a ``Model``, wrapping numeric literals in ``FrozenConst``."""
+
+        if isinstance(operand, Model):
+            return operand
+        if isinstance(operand, (int, float)):
+            return FrozenConst(operand)
+
+        raise ValueError(f'unsupported model type for {op}')
 
     @property
     def expr(self):
@@ -1418,23 +1397,21 @@ class CompositeModel(Model):
         """Derived composite type looked up in :attr:`tdict`.
 
         Raises:
+            TypeError: If either operand has an unknown type tag.
             ValueError: If the operand-type pair is not an allowed combination.
-            AssertionError: If either operand has an unknown type tag.
         """
 
-        assert self.m1.type in self._allowed_types, f'unsupported model.type: {self.m1.type}'
-        assert self.m2.type in self._allowed_types, f'unsupported model.type: {self.m2.type}'
+        type1, type2 = self.m1.type, self.m2.type
+        for mtype in (type1, type2):
+            if mtype not in self._allowed_types:
+                raise TypeError(f'unsupported model.type: {mtype}, expected one of {self._allowed_types}')
 
-        if self.op == '()':
-            type_op = f'{self.m1.type}({self.m2.type})'
-        else:
-            type_op = f'{self.m1.type}{self.op}{self.m2.type}'
+        type_op = f'{type1}({type2})' if self.op == '()' else f'{type1}{self.op}{type2}'
+        ctype = self.tdict.get(type_op, False)
+        if not ctype:
+            raise ValueError(f'unsupported model.type {(type1, type2)} for {self.op}')
 
-        if not self.tdict[type_op]:
-            msg = f'unsupported model.type {(self.m1.type, self.m2.type)} for {self.op}'
-            raise ValueError(msg)
-        else:
-            return self.tdict[type_op]
+        return ctype
 
     @property
     def comment(self):
@@ -1484,14 +1461,9 @@ class CompositeModel(Model):
 
         return f'{name}_{number}'
 
-    @cached_property()
-    def tdict(self):
-        """Lookup table mapping ``'<t1><op><t2>'`` strings to the composite type.
-
-        A value of ``False`` marks an illegal combination.
-        """
-
-        return {
+    # lookup table mapping '<t1><op><t2>' strings to the composite type; False marks an illegal combination
+    tdict = MappingProxyType(
+        {
             'add(add)': False,
             'add(mul)': False,
             'add(conv)': False,
@@ -1573,3 +1545,4 @@ class CompositeModel(Model):
             'math/conv': False,
             'math/math': 'math',
         }
+    )

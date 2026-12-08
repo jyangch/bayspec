@@ -10,52 +10,100 @@ import numba as nb
 import numpy as np
 
 from .electrons import (
+    _solve_electrons_on_support_nb,
+    _valid_grid_count,
     convert_injection_norm,
     convert_tobs_to_radius,
-    cooling_shift_K,
-    fill_dual_electron_cells_nb,
     solve_electron_distribution,
     validate_electron_domain,
 )
 from .radiation import (
     C_LIGHT,
-    ERG_S_CM2_HZ_TO_MJY,
     H_PLANCK,
-    KEV_TO_ERG,
     KEV_TO_HZ,
-    M_ELECTRON,
     MIN_N_EATS,
     MIN_N_ENERGY,
     MIN_N_GAMMA,
     MIN_N_QUAD,
     MIN_N_RADIUS,
-    Q_ELECTRON,
-    SIGMA_T,
     SYNCHROTRON_COOL_CONST,
-    SYNCHROTRON_NU_C_CONST,
-    SYNCHROTRON_POWER_CONST,
-    build_synchrotron_F_table,
     compute_comoving_power,
-    eval_synchrotron_F,
-    expm1_over_x,
     geom_interp_nb,
     get_gauss_legendre_unit,
     get_synchrotron_F_table,
     phtspec_to_flux_density,
 )
 
-# -- Shared shell-radius power synthesis helpers --
+# -- Shared epoch, energy-lattice and shell-radius power helpers --
 
 
-def _valid_grid_count(val, min_n):
-    """Return True when ``val`` is a non-boolean integer ``>= min_n``."""
+def _flatten_epoch_inputs(E, t_obs):
+    """Broadcast ``E`` and ``t_obs`` into flat arrays with their validity mask.
 
-    return not isinstance(val, (bool, np.bool_)) and isinstance(val, (int, np.integer)) and int(val) >= min_n
+    Returns:
+        ``(E_flat, t_flat, valid, shape, scalar)``: contiguous flat copies,
+        the mask of finite positive energies and epochs, the broadcast shape
+        and whether both inputs are scalars.
+    """
+
+    E_arr = np.asarray(E, dtype=np.float64)
+    t_arr = np.asarray(t_obs, dtype=np.float64)
+    E_b, t_b = np.broadcast_arrays(E_arr, t_arr)
+    E_flat = np.ascontiguousarray(E_b.ravel())
+    t_flat = np.ascontiguousarray(t_b.ravel())
+    valid = np.isfinite(E_flat) & (E_flat > 0.0) & np.isfinite(t_flat) & (t_flat > 0.0)
+
+    return E_flat, t_flat, valid, E_b.shape, E_arr.ndim == 0 and t_arr.ndim == 0
+
+
+def _nan_result(shape, scalar):
+    """Return NaN shaped like the broadcast inputs (a float for scalar inputs)."""
+
+    return np.nan if scalar else np.full(shape, np.nan, dtype=np.float64)
+
+
+def _eval_valid_epochs(kernel, E_flat, t_flat, valid, shape, scalar, *kernel_args):
+    """Evaluate an epoch ``kernel`` once on the valid points, NaN elsewhere."""
+
+    all_valid = bool(np.all(valid))
+    E_val = E_flat if all_valid else E_flat[valid]
+    t_val = t_flat if all_valid else t_flat[valid]
+    unique_t, t_idx = np.unique(t_val, return_inverse=True)
+    out = kernel(
+        E_val,
+        np.ascontiguousarray(unique_t, dtype=np.float64),
+        np.ascontiguousarray(t_idx, dtype=np.int64),
+        *kernel_args,
+    )
+    if not all_valid:
+        out_val = out
+        out = np.full(E_flat.shape[0], np.nan, dtype=np.float64)
+        out[valid] = out_val
+
+    if scalar:
+        return float(out[0])
+
+    return out.reshape(shape)
 
 
 @nb.njit(cache=True)
-def _unique_epoch_energies_nb(E_kev, t_idx, k, cnt):
+def _log_step_nb(pts_per_dec, min_pts_per_dec):
+    """Return the ln step of a lattice with ``max(pts_per_dec, min_pts_per_dec)`` per decade."""
+
+    if pts_per_dec < min_pts_per_dec:
+        pts_per_dec = min_pts_per_dec
+
+    return np.log(10.0) / pts_per_dec
+
+
+@nb.njit(cache=True)
+def _unique_epoch_energies_nb(E_kev, t_idx, k):
     """Return sorted unique energies and per-point inverse indices for epoch ``k``."""
+
+    cnt = 0
+    for i in range(E_kev.shape[0]):
+        if t_idx[i] == k:
+            cnt += 1
 
     vals = np.empty(cnt, dtype=np.float64)
     pos = 0
@@ -79,6 +127,60 @@ def _unique_epoch_energies_nb(E_kev, t_idx, k, cnt):
         inv[orig] = n_u - 1
 
     return uniq[:n_u], inv
+
+
+@nb.njit(cache=True)
+def _epoch_energy_grid_nb(E_uniq, dlog_e_lat, inv_dlog_e_lat):
+    """Choose direct evaluation or an anchored log-energy lattice for one epoch.
+
+    Returns ``(direct, E_eval, log_E_lo)``: ``E_eval`` is ``E_uniq`` itself when
+    it has no more points than the lattice covering it, else the lattice nodes
+    ``exp(log_E_lo + m * dlog_e_lat)``.
+    """
+
+    n_u = E_uniq.shape[0]
+    E_lo = E_uniq[0]
+    E_hi = E_uniq[n_u - 1]
+    m_e_lo = int(np.floor(np.log(E_lo) * inv_dlog_e_lat))
+    m_e_hi = int(np.ceil(np.log(E_hi) * inv_dlog_e_lat))
+    n_ek_lat = m_e_hi - m_e_lo + 1
+    if n_ek_lat < 2:
+        n_ek_lat = 2
+
+    if n_u <= n_ek_lat or E_hi <= E_lo * (1.0 + 1.0e-12):
+        return True, E_uniq, 0.0
+
+    log_E_lo = m_e_lo * dlog_e_lat
+    E_eval = np.empty(n_ek_lat, dtype=np.float64)
+    for m in range(n_ek_lat):
+        E_eval[m] = np.exp(log_E_lo + m * dlog_e_lat)
+
+    return False, E_eval, log_E_lo
+
+
+@nb.njit(cache=True)
+def _scatter_epoch_nb(out, E_kev, t_idx, k, N_eval, E_inv, direct, log_E_lo, inv_dlog_e_lat):
+    """Write epoch ``k`` results into ``out``, log-interpolating lattice values."""
+
+    if direct:
+        pos = 0
+        for i in range(E_kev.shape[0]):
+            if t_idx[i] == k:
+                out[i] = N_eval[E_inv[pos]]
+                pos += 1
+        return
+
+    n_last = N_eval.shape[0] - 1
+    for i in range(E_kev.shape[0]):
+        if t_idx[i] == k:
+            pos_f = (np.log(E_kev[i]) - log_E_lo) * inv_dlog_e_lat
+            if pos_f <= 0.0:
+                out[i] = N_eval[0]
+            elif pos_f >= n_last:
+                out[i] = N_eval[n_last]
+            else:
+                idx = int(pos_f)
+                out[i] = geom_interp_nb(N_eval[idx], N_eval[idx + 1], pos_f - idx)
 
 
 @nb.njit(cache=True)
@@ -108,79 +210,25 @@ def _solve_radius_power_adaptive_nb(
 ):
     """Solve cooled electrons on active support at ``Rj`` and return ``P'(nu')``."""
 
-    n_nu = nu_grid.shape[0]
-    if dR_start <= 0.0 or dR_inj_stop <= 0.0:
-        return np.zeros(n_nu, dtype=np.float64)
-
-    beta = np.sqrt(1.0 - 1.0 / (Gamma * Gamma))
-    eta = 1.0 if adiabatic else 0.0
-    c_adi = (2.0 / 3.0) * eta
-    syn_const = SYNCHROTRON_COOL_CONST / (beta * Gamma)
-    alpha = 1.0 - 2.0 * b - c_adi
-
-    # Cancellation-free log ratios for both ultra-early onset and thin post-injection layers
-    log_ratio_j = np.log1p(dR_start / r_start)
-    l_lo = -log_ratio_j
-    l_hi = -np.log1p(y_post / (r_start + dR_inj_stop)) if y_post > 0.0 else 0.0
-    Bj = B0 * ((Rj / r_B) ** (-b))
-    S_j = syn_const * Bj * Bj * Rj
-
-    # Analytic minimum and maximum Lorentz factors present at Rj
-    inv_g_lo_act = np.exp(-c_adi * l_lo) / gamma_m + cooling_shift_K(l_lo, S_j, alpha)
-    inv_g_hi_act = np.exp(-c_adi * l_hi) / gamma_max + cooling_shift_K(l_hi, S_j, alpha)
-    g_lo_act = 1.0 / inv_g_lo_act if inv_g_lo_act > 0.0 else gamma_m
-    g_hi_act = 1.0 / inv_g_hi_act if inv_g_hi_act > 0.0 else gamma_max
-
-    if g_hi_act <= 1.0:
-        return np.zeros(n_nu, dtype=np.float64)
-
-    g_lo_edge = g_lo_act * (1.0 - 1.0e-12) if g_lo_act > 1.0 else 1.0
-    if g_lo_edge < 1.0:
-        g_lo_edge = 1.0
-    g_hi_cap = g_hi_act if g_hi_act < gamma_max else gamma_max
-    g_hi_edge = g_hi_cap * (1.0 + 1.0e-12)
-    if g_hi_edge <= g_lo_edge * (1.0 + 1.0e-15):
-        g_hi_edge = g_lo_edge * (1.0 + 1.0e-12)
-
-    log_gmin = np.log(g_lo_edge)
-    log_gmax = np.log(g_hi_edge)
-    dlogg = (log_gmax - log_gmin) / n_gamma
-
-    g_edge = np.empty(n_gamma + 1, dtype=np.float64)
-    gamma_grid = np.empty(n_gamma, dtype=np.float64)
-    dgamma = np.empty(n_gamma, dtype=np.float64)
-    for j in range(n_gamma + 1):
-        g_edge[j] = np.exp(log_gmin + j * dlogg)
-    for j in range(n_gamma):
-        gamma_grid[j] = np.exp(log_gmin + (j + 0.5) * dlogg)
-        dgamma[j] = g_edge[j + 1] - g_edge[j]
-
-    a_om = abs(1.0 - p)
-    lg_tot = np.log(gamma_max / gamma_m)
-    inv_norm = 1.0 / (lg_tot * expm1_over_x(-a_om * lg_tot))
-
-    Ne = np.empty(n_gamma, dtype=np.float64)
-    fill_dual_electron_cells_nb(
-        g_edge,
-        dgamma,
+    gamma_grid, dgamma, Ne, Bj = _solve_electrons_on_support_nb(
         Rj,
-        l_lo,
-        l_hi,
-        S_j,
+        dR_start,
+        y_post,
+        B0,
+        b,
         gamma_m,
         gamma_max,
+        Gamma,
         p,
         q,
         R_inj0,
         r_B,
-        beta,
-        Gamma,
-        alpha,
-        eta,
-        inv_norm,
+        r_start,
+        dR_inj_stop,
+        adiabatic,
+        n_gamma,
         gl_u,
         gl_wt,
-        Ne,
     )
 
     return compute_comoving_power(nu_grid, Bj, gamma_grid, dgamma, Ne, log_x_min, inv_dlog_x, log_exp_F_tab)
@@ -221,12 +269,11 @@ def _eval_uzsync_epochs_nb(
     n_ep = unique_t.shape[0]
     out = np.empty(n_pts, dtype=np.float64)
 
+    beta = np.sqrt(1.0 - 1.0 / (Gamma * Gamma))
+    dr_per_s = beta * (1.0 + beta) * Gamma * Gamma * C_LIGHT / (1.0 + redshift)
     flux_pref = (1.0 + redshift) * Gamma / (4.0 * np.pi * DL * DL)
     nu_prime_per_kev = KEV_TO_HZ * (1.0 + redshift) / Gamma
-    pts_per_dec_e = n_energy / 3.0
-    if pts_per_dec_e < 30.0:
-        pts_per_dec_e = 30.0
-    dlog_e_lat = np.log(10.0) / pts_per_dec_e
+    dlog_e_lat = _log_step_nb(n_energy / 3.0, 30.0)
     inv_dlog_e_lat = 1.0 / dlog_e_lat
 
     for k in range(n_ep):
@@ -237,116 +284,58 @@ def _eval_uzsync_epochs_nb(
                     out[i] = np.nan
             continue
 
-        cnt = 0
-        for i in range(n_pts):
-            if t_idx[i] == k:
-                cnt += 1
-        if cnt == 0:
+        E_uniq, E_inv = _unique_epoch_energies_nb(E_kev, t_idx, k)
+        if E_uniq.shape[0] == 0:
             continue
 
-        E_uniq, E_inv = _unique_epoch_energies_nb(E_kev, t_idx, k, cnt)
-        n_u = E_uniq.shape[0]
-        E_lo = E_uniq[0]
-        E_hi = E_uniq[n_u - 1]
+        direct, E_eval, log_E_lo = _epoch_energy_grid_nb(E_uniq, dlog_e_lat, inv_dlog_e_lat)
+        dRk = dr_per_s * tk
+        P_eval = _solve_radius_power_adaptive_nb(
+            r_start + dRk,
+            dRk,
+            0.0,
+            B0,
+            b,
+            gamma_m,
+            gamma_max,
+            Gamma,
+            p,
+            q,
+            R_inj0,
+            r_0,
+            r_start,
+            1.0e300,
+            adiabatic,
+            n_gamma,
+            gl_u,
+            gl_wt,
+            E_eval * nu_prime_per_kev,
+            log_x_min,
+            inv_dlog_x,
+            log_exp_F_tab,
+        )
+        N_eval = np.empty(E_eval.shape[0], dtype=np.float64)
+        for m in range(E_eval.shape[0]):
+            N_eval[m] = (flux_pref * P_eval[m]) / (H_PLANCK * E_eval[m])
 
-        beta = np.sqrt(1.0 - 1.0 / (Gamma * Gamma))
-        dRk = beta * (1.0 + beta) * Gamma * Gamma * C_LIGHT * tk / (1.0 + redshift)
-        Rk = r_start + dRk
-
-        m_e_lo = int(np.floor(np.log(E_lo) * inv_dlog_e_lat))
-        m_e_hi = int(np.ceil(np.log(E_hi) * inv_dlog_e_lat))
-        n_ek_lat = m_e_hi - m_e_lo + 1
-        if n_ek_lat < 2:
-            n_ek_lat = 2
-
-        if n_u <= n_ek_lat or E_hi <= E_lo * (1.0 + 1.0e-12):
-            nu_sub = np.empty(n_u, dtype=np.float64)
-            for m in range(n_u):
-                nu_sub[m] = E_uniq[m] * nu_prime_per_kev
-
-            P_sub = _solve_radius_power_adaptive_nb(
-                Rk,
-                dRk,
-                0.0,
-                B0,
-                b,
-                gamma_m,
-                gamma_max,
-                Gamma,
-                p,
-                q,
-                R_inj0,
-                r_0,
-                r_start,
-                1.0e300,
-                adiabatic,
-                n_gamma,
-                gl_u,
-                gl_wt,
-                nu_sub,
-                log_x_min,
-                inv_dlog_x,
-                log_exp_F_tab,
-            )
-            N_u = np.empty(n_u, dtype=np.float64)
-            for m in range(n_u):
-                N_u[m] = (flux_pref * P_sub[m]) / (H_PLANCK * E_uniq[m])
-
-            pos = 0
-            for i in range(n_pts):
-                if t_idx[i] == k:
-                    out[i] = N_u[E_inv[pos]]
-                    pos += 1
-        else:
-            log_E_lo = m_e_lo * dlog_e_lat
-            E_grid = np.empty(n_ek_lat, dtype=np.float64)
-            nu_grid = np.empty(n_ek_lat, dtype=np.float64)
-            for m in range(n_ek_lat):
-                Em = np.exp(log_E_lo + m * dlog_e_lat)
-                E_grid[m] = Em
-                nu_grid[m] = Em * nu_prime_per_kev
-
-            P_grid = _solve_radius_power_adaptive_nb(
-                Rk,
-                dRk,
-                0.0,
-                B0,
-                b,
-                gamma_m,
-                gamma_max,
-                Gamma,
-                p,
-                q,
-                R_inj0,
-                r_0,
-                r_start,
-                1.0e300,
-                adiabatic,
-                n_gamma,
-                gl_u,
-                gl_wt,
-                nu_grid,
-                log_x_min,
-                inv_dlog_x,
-                log_exp_F_tab,
-            )
-            N_grid = np.empty(n_ek_lat, dtype=np.float64)
-            for m in range(n_ek_lat):
-                N_grid[m] = (flux_pref * P_grid[m]) / (H_PLANCK * E_grid[m])
-
-            n_last = n_ek_lat - 1
-            for i in range(n_pts):
-                if t_idx[i] == k:
-                    pos_f = (np.log(E_kev[i]) - log_E_lo) * inv_dlog_e_lat
-                    if pos_f <= 0.0:
-                        out[i] = N_grid[0]
-                    elif pos_f >= n_last:
-                        out[i] = N_grid[n_last]
-                    else:
-                        idx = int(pos_f)
-                        out[i] = geom_interp_nb(N_grid[idx], N_grid[idx + 1], pos_f - idx)
+        _scatter_epoch_nb(out, E_kev, t_idx, k, N_eval, E_inv, direct, log_E_lo, inv_dlog_e_lat)
 
     return out
+
+
+def _pack_electron_result(gamma_grid, Ne_grid, per_epoch, scalar, return_below):
+    """Pack ``(gamma_grid, Ne_grid, *per_epoch)``, ending with ``N_below``.
+
+    The trailing ``N_below`` entry of ``per_epoch`` is dropped unless
+    ``return_below``; scalar input drops the epoch axis and returns floats.
+    """
+
+    if not return_below:
+        per_epoch = per_epoch[:-1]
+    if scalar:
+        return (gamma_grid, Ne_grid[0], *(float(val[0]) for val in per_epoch))
+
+    return (gamma_grid, Ne_grid, *per_epoch)
 
 
 def calc_uzsync_electrons(
@@ -415,10 +404,7 @@ def calc_uzsync_electrons(
     if np.any(t_arr <= 0.0):
         raise ValueError('t_obs must be strictly positive.')
 
-    R_targets = np.empty(t_arr.shape[0], dtype=np.float64)
-    for k in range(t_arr.shape[0]):
-        R_targets[k] = convert_tobs_to_radius(float(t_arr[k]), Gamma, redshift, r_start)
-
+    R_targets = convert_tobs_to_radius(t_arr, float(Gamma), float(redshift), float(r_start))
     gamma_grid, _, Ne_grid, N_below = solve_electron_distribution(
         R_targets,
         float(B0),
@@ -440,21 +426,7 @@ def calc_uzsync_electrons(
     )
     B_targets = float(B0) * (R_targets / float(r_0)) ** (-float(b))
 
-    if scalar:
-        if return_below:
-            return (
-                gamma_grid,
-                Ne_grid[0],
-                float(R_targets[0]),
-                float(B_targets[0]),
-                float(N_below[0]),
-            )
-        return gamma_grid, Ne_grid[0], float(R_targets[0]), float(B_targets[0])
-
-    if return_below:
-        return gamma_grid, Ne_grid, R_targets, B_targets, N_below
-
-    return gamma_grid, Ne_grid, R_targets, B_targets
+    return _pack_electron_result(gamma_grid, Ne_grid, (R_targets, B_targets, N_below), scalar, return_below)
 
 
 def calc_uzsync_phtspec(
@@ -514,17 +486,9 @@ def calc_uzsync_phtspec(
         give NaN instead of raising.
     """
 
-    E_arr = np.asarray(E, dtype=np.float64)
-    t_arr = np.asarray(t_obs, dtype=np.float64)
-    scalar = E_arr.ndim == 0 and t_arr.ndim == 0
-
-    E_b, t_b = np.broadcast_arrays(E_arr, t_arr)
-    orig_shape = E_b.shape
-    E_flat = np.ascontiguousarray(E_b.ravel(), dtype=np.float64)
-    t_flat = np.ascontiguousarray(t_b.ravel(), dtype=np.float64)
-
+    E_flat, t_flat, valid, shape, scalar = _flatten_epoch_inputs(E, t_obs)
     if E_flat.size == 0:
-        return np.empty(orig_shape, dtype=np.float64)
+        return np.empty(shape, dtype=np.float64)
 
     if (
         not (
@@ -550,78 +514,41 @@ def calc_uzsync_phtspec(
             and _valid_grid_count(n_quad, MIN_N_QUAD)
             and _valid_grid_count(n_energy, MIN_N_ENERGY)
         )
+        or not np.any(valid)
     ):
-        return np.nan if scalar else np.full(orig_shape, np.nan, dtype=np.float64)
-
-    valid = np.isfinite(E_flat) & (E_flat > 0.0) & np.isfinite(t_flat) & (t_flat > 0.0)
-    if not np.any(valid):
-        return np.nan if scalar else np.full(orig_shape, np.nan, dtype=np.float64)
+        return _nan_result(shape, scalar)
 
     gl_u, gl_wt = get_gauss_legendre_unit(n_quad)
     log_x_min, inv_dlog_x, log_exp_F_tab = get_synchrotron_F_table()
 
-    if np.all(valid):
-        unique_t, t_idx = np.unique(t_flat, return_inverse=True)
-        out = _eval_uzsync_epochs_nb(
-            E_flat,
-            np.ascontiguousarray(unique_t, dtype=np.float64),
-            np.ascontiguousarray(t_idx, dtype=np.int64),
-            float(B0),
-            float(b),
-            float(gamma_m),
-            float(gamma_max),
-            float(Gamma),
-            float(p),
-            float(q),
-            float(R_inj0),
-            float(redshift),
-            float(DL),
-            float(r_0),
-            float(r_start),
-            bool(adiabatic),
-            int(n_gamma),
-            int(n_energy),
-            gl_u,
-            gl_wt,
-            log_x_min,
-            inv_dlog_x,
-            log_exp_F_tab,
-        )
-    else:
-        E_val = np.ascontiguousarray(E_flat[valid], dtype=np.float64)
-        t_val = np.ascontiguousarray(t_flat[valid], dtype=np.float64)
-        unique_t, t_idx = np.unique(t_val, return_inverse=True)
-        out = np.full(E_flat.shape[0], np.nan, dtype=np.float64)
-        out[valid] = _eval_uzsync_epochs_nb(
-            E_val,
-            np.ascontiguousarray(unique_t, dtype=np.float64),
-            np.ascontiguousarray(t_idx, dtype=np.int64),
-            float(B0),
-            float(b),
-            float(gamma_m),
-            float(gamma_max),
-            float(Gamma),
-            float(p),
-            float(q),
-            float(R_inj0),
-            float(redshift),
-            float(DL),
-            float(r_0),
-            float(r_start),
-            bool(adiabatic),
-            int(n_gamma),
-            int(n_energy),
-            gl_u,
-            gl_wt,
-            log_x_min,
-            inv_dlog_x,
-            log_exp_F_tab,
-        )
-
-    if scalar:
-        return float(out[0])
-
-    return out.reshape(orig_shape)
+    return _eval_valid_epochs(
+        _eval_uzsync_epochs_nb,
+        E_flat,
+        t_flat,
+        valid,
+        shape,
+        scalar,
+        float(B0),
+        float(b),
+        float(gamma_m),
+        float(gamma_max),
+        float(Gamma),
+        float(p),
+        float(q),
+        float(R_inj0),
+        float(redshift),
+        float(DL),
+        float(r_0),
+        float(r_start),
+        bool(adiabatic),
+        int(n_gamma),
+        int(n_energy),
+        gl_u,
+        gl_wt,
+        log_x_min,
+        inv_dlog_x,
+        log_exp_F_tab,
+    )
 
 
 def calc_uzsync_flux_density(
@@ -690,7 +617,7 @@ def calc_uzsync_flux_density(
 
 
 @nb.njit(cache=True)
-def _find_nearest_sorted(arr, target):
+def _find_nearest_sorted_nb(arr, target):
     """Search ascending ``arr`` via binary search for the index closest to ``target``."""
 
     lo = 0
@@ -730,16 +657,10 @@ def _merge_int_intervals_nb(lo_arr, hi_arr, mask_arr):
             seg_hi[pos] = hi_arr[k]
             pos += 1
 
-    for i in range(1, n_val):
-        key_lo = seg_lo[i]
-        key_hi = seg_hi[i]
-        j = i - 1
-        while j >= 0 and seg_lo[j] > key_lo:
-            seg_lo[j + 1] = seg_lo[j]
-            seg_hi[j + 1] = seg_hi[j]
-            j -= 1
-        seg_lo[j + 1] = key_lo
-        seg_hi[j + 1] = key_hi
+    # Every interval has hi >= lo, so the merged result does not depend on how ties in lo are ordered
+    order = np.argsort(seg_lo, kind='mergesort')
+    seg_lo = seg_lo[order]
+    seg_hi = seg_hi[order]
 
     m_lo = np.empty(n_val, dtype=np.int64)
     m_hi = np.empty(n_val, dtype=np.int64)
@@ -908,10 +829,7 @@ def _build_comoving_nu_grid_nb(E_kev, t_idx, valid_ep, nu_base, max_ratio, n_ene
     # or changing the batch energy bandpass never shifts any node of nu_grid.
     nu_p_min = nu_base * E_min_all * 0.99
     nu_p_max = nu_base * E_max_all * max_ratio * 1.01
-    pts_per_dec_nu = 0.25 * n_energy
-    if pts_per_dec_nu < 30.0:
-        pts_per_dec_nu = 30.0
-    dlog_nu = np.log(10.0) / pts_per_dec_nu
+    dlog_nu = _log_step_nb(0.25 * n_energy, 30.0)
     inv_dlog_nu = 1.0 / dlog_nu
     m_nu_lo = int(np.floor(np.log(nu_p_min) * inv_dlog_nu))
     m_nu_hi = int(np.ceil(np.log(nu_p_max) * inv_dlog_nu))
@@ -927,7 +845,7 @@ def _build_comoving_nu_grid_nb(E_kev, t_idx, valid_ep, nu_base, max_ratio, n_ene
 
 
 @nb.njit(cache=True)
-def _build_eatssync_lattice_grid(
+def _build_eatssync_lattice_grid_nb(
     R_0,
     dR_inj,
     lo_ep,
@@ -1055,8 +973,8 @@ def _build_eatssync_lattice_grid(
     end_idx_ep = np.zeros(n_ep, dtype=np.int64)
     for k in range(n_ep):
         if valid_ep[k] != 0:
-            start_idx_ep[k] = _find_nearest_sorted(log_dR_grid, log_R0 + lo_ep[k] * dlog_dR)
-            end_idx_ep[k] = _find_nearest_sorted(log_dR_grid, log_R0 + hi_ep[k] * dlog_dR)
+            start_idx_ep[k] = _find_nearest_sorted_nb(log_dR_grid, log_R0 + lo_ep[k] * dlog_dR)
+            end_idx_ep[k] = _find_nearest_sorted_nb(log_dR_grid, log_R0 + hi_ep[k] * dlog_dR)
 
     return R_grid, dR_grid, log_dR_grid, y_post_grid, start_idx_ep, end_idx_ep
 
@@ -1318,15 +1236,8 @@ def _eval_eatssync_epochs_nb(
     sin_half = np.sin(0.5 * theta_eff)
     delta_th = 2.0 * beta * Gamma * Gamma * (1.0 + beta) * sin_half * sin_half
 
-    pts_per_dec_r = n_radius / 3.0
-    if pts_per_dec_r < 8.0:
-        pts_per_dec_r = 8.0
-    dlog_dR = np.log(10.0) / pts_per_dec_r
-
-    pts_per_dec_y = n_radius / 6.0
-    if pts_per_dec_y < 8.0:
-        pts_per_dec_y = 8.0
-    dlog_y = np.log(10.0) / pts_per_dec_y
+    dlog_dR = _log_step_nb(n_radius / 3.0, 8.0)
+    dlog_y = _log_step_nb(n_radius / 6.0, 8.0)
 
     # 1. Scan radial bounds and lattice intervals across observer epochs
     (
@@ -1366,7 +1277,7 @@ def _eval_eatssync_epochs_nb(
     nu_grid, log_nu_min, inv_dlog_nu = _build_comoving_nu_grid_nb(E_kev, t_idx, valid_ep, nu_base, max_ratio, n_energy)
     n_nu = nu_grid.shape[0]
 
-    R_grid, dR_grid, log_dR_grid, y_post_grid, start_idx_ep, end_idx_ep = _build_eatssync_lattice_grid(
+    R_grid, dR_grid, log_dR_grid, y_post_grid, start_idx_ep, end_idx_ep = _build_eatssync_lattice_grid_nb(
         R_0,
         dR_inj,
         lo_ep,
@@ -1410,10 +1321,7 @@ def _eval_eatssync_epochs_nb(
 
     # 3. Integrate EATS over [R_min, R_max] for each unique observer epoch
     eats_pref_base = (1.0 + redshift) * Gamma * (1.0 + beta) * (1.0 + beta) / (8.0 * np.pi * beta * DL * DL)
-    pts_per_dec_e = n_energy / 3.0
-    if pts_per_dec_e < 30.0:
-        pts_per_dec_e = 30.0
-    dlog_e_lat = np.log(10.0) / pts_per_dec_e
+    dlog_e_lat = _log_step_nb(n_energy / 3.0, 30.0)
     inv_dlog_e_lat = 1.0 / dlog_e_lat
 
     for k in range(n_ep):
@@ -1423,18 +1331,11 @@ def _eval_eatssync_epochs_nb(
                     out[i] = np.nan
             continue
 
-        cnt = 0
-        for i in range(n_pts):
-            if t_idx[i] == k:
-                cnt += 1
-        if cnt == 0:
+        E_uniq, E_inv = _unique_epoch_energies_nb(E_kev, t_idx, k)
+        if E_uniq.shape[0] == 0:
             continue
 
-        E_uniq, E_inv = _unique_epoch_energies_nb(E_kev, t_idx, k, cnt)
-        n_u = E_uniq.shape[0]
-        E_lo = E_uniq[0]
-        E_hi = E_uniq[n_u - 1]
-
+        direct, E_eval, log_E_lo = _epoch_energy_grid_nb(E_uniq, dlog_e_lat, inv_dlog_e_lat)
         dRk = dR_max_ep[k]
         dR_lo_k = dR_min_ep[k]
         R_hi_k = R_max_ep[k]
@@ -1453,24 +1354,6 @@ def _eval_eatssync_epochs_nb(
                     has_post = True
                 else:
                     has_pre = True
-
-        m_e_lo = int(np.floor(np.log(E_lo) * inv_dlog_e_lat))
-        m_e_hi = int(np.ceil(np.log(E_hi) * inv_dlog_e_lat))
-        n_ek_lat = m_e_hi - m_e_lo + 1
-        if n_ek_lat < 2:
-            n_ek_lat = 2
-
-        direct = n_u <= n_ek_lat or E_hi <= E_lo * (1.0 + 1.0e-12)
-        if direct:
-            n_ek = n_u
-            log_E_lo = 0.0
-            E_eval = E_uniq
-        else:
-            n_ek = n_ek_lat
-            log_E_lo = m_e_lo * dlog_e_lat
-            E_eval = np.empty(n_ek, dtype=np.float64)
-            for m in range(n_ek):
-                E_eval[m] = np.exp(log_E_lo + m * dlog_e_lat)
 
         dR_q, y_q, W_q, nu_fac_q = _build_eats_epoch_quad_nb(
             dRk,
@@ -1506,24 +1389,7 @@ def _eval_eatssync_epochs_nb(
             inv_dlog_nu,
         )
 
-        if direct:
-            pos = 0
-            for i in range(n_pts):
-                if t_idx[i] == k:
-                    out[i] = N_eval[E_inv[pos]]
-                    pos += 1
-        else:
-            n_last = n_ek - 1
-            for i in range(n_pts):
-                if t_idx[i] == k:
-                    pos_f = (np.log(E_kev[i]) - log_E_lo) * inv_dlog_e_lat
-                    if pos_f <= 0.0:
-                        out[i] = N_eval[0]
-                    elif pos_f >= n_last:
-                        out[i] = N_eval[n_last]
-                    else:
-                        idx = int(pos_f)
-                        out[i] = geom_interp_nb(N_eval[idx], N_eval[idx + 1], pos_f - idx)
+        _scatter_epoch_nb(out, E_kev, t_idx, k, N_eval, E_inv, direct, log_E_lo, inv_dlog_e_lat)
 
     return out
 
@@ -1618,15 +1484,13 @@ def calc_eatssync_electrons(
     elif coord_type == 't_obs':
         if np.any(c_arr <= 0.0):
             raise ValueError('t_obs must be strictly positive.')
-        dr_per_s = beta * (1.0 + beta) * Gamma_f * Gamma_f * C_LIGHT / (1.0 + float(redshift))
-        R_targets = R_0_f + dr_per_s * c_arr
+        R_targets = convert_tobs_to_radius(c_arr, Gamma_f, float(redshift), R_0_f)
     else:
         if np.any(c_arr <= R_0_f):
             raise ValueError('R must be strictly greater than R_0.')
         R_targets = c_arr.copy()
 
-    dr_per_s = beta * (1.0 + beta) * Gamma_f * Gamma_f * C_LIGHT / (1.0 + float(redshift))
-    R_inj_stop = R_0_f + dr_per_s * float(t_inj) if float(t_inj) > 0.0 else R_0_f
+    R_inj_stop = convert_tobs_to_radius(float(t_inj), Gamma_f, float(redshift), R_0_f)
     R_inj0 = convert_injection_norm(norm_val, norm_mode, 'rate', gamma_m, gamma_max, Gamma_f, float(p))
 
     gamma_grid, _, Ne_grid, N_below = solve_electron_distribution(
@@ -1651,28 +1515,7 @@ def calc_eatssync_electrons(
     B_targets = float(B0) * (R_targets / R_0_f) ** (-float(alpha_B))
     t_src_out = (R_targets - R_0_f) / (beta * C_LIGHT)
 
-    if scalar:
-        if return_below:
-            return (
-                gamma_grid,
-                Ne_grid[0],
-                float(R_targets[0]),
-                float(B_targets[0]),
-                float(t_src_out[0]),
-                float(N_below[0]),
-            )
-        return (
-            gamma_grid,
-            Ne_grid[0],
-            float(R_targets[0]),
-            float(B_targets[0]),
-            float(t_src_out[0]),
-        )
-
-    if return_below:
-        return gamma_grid, Ne_grid, R_targets, B_targets, t_src_out, N_below
-
-    return gamma_grid, Ne_grid, R_targets, B_targets, t_src_out
+    return _pack_electron_result(gamma_grid, Ne_grid, (R_targets, B_targets, t_src_out, N_below), scalar, return_below)
 
 
 def calc_eatssync_phtspec(
@@ -1742,17 +1585,9 @@ def calc_eatssync_phtspec(
         give NaN instead of raising.
     """
 
-    E_arr = np.asarray(E, dtype=np.float64)
-    t_arr = np.asarray(t_obs, dtype=np.float64)
-    scalar = E_arr.ndim == 0 and t_arr.ndim == 0
-
-    E_b, t_b = np.broadcast_arrays(E_arr, t_arr)
-    orig_shape = E_b.shape
-    E_flat = np.ascontiguousarray(E_b.ravel(), dtype=np.float64)
-    t_flat = np.ascontiguousarray(t_b.ravel(), dtype=np.float64)
-
+    E_flat, t_flat, valid, shape, scalar = _flatten_epoch_inputs(E, t_obs)
     if E_flat.size == 0:
-        return np.empty(orig_shape, dtype=np.float64)
+        return np.empty(shape, dtype=np.float64)
 
     theta_val = -1.0 if theta_j is None else float(theta_j)
     if (
@@ -1783,96 +1618,53 @@ def calc_eatssync_phtspec(
             and _valid_grid_count(n_eats, MIN_N_EATS)
             and _valid_grid_count(n_energy, MIN_N_ENERGY)
         )
+        or not np.any(valid)
     ):
-        return np.nan if scalar else np.full(orig_shape, np.nan, dtype=np.float64)
-
-    valid = np.isfinite(E_flat) & (E_flat > 0.0) & np.isfinite(t_flat) & (t_flat > 0.0)
-    if not np.any(valid):
-        return np.nan if scalar else np.full(orig_shape, np.nan, dtype=np.float64)
+        return _nan_result(shape, scalar)
 
     R_inj0 = convert_injection_norm(norm_val, norm_mode, 'rate', gamma_m, gamma_max, float(Gamma), float(p))
     if not (np.isfinite(R_inj0) and R_inj0 > 0.0):
-        return np.nan if scalar else np.full(orig_shape, np.nan, dtype=np.float64)
+        return _nan_result(shape, scalar)
 
     gl_u, gl_wt = get_gauss_legendre_unit(n_quad)
     eats_u, eats_wt = get_gauss_legendre_unit(n_eats)
     sub_u, sub_wt = get_gauss_legendre_unit(max(16, int(n_eats) // 2))
     log_x_min, inv_dlog_x, log_exp_F_tab = get_synchrotron_F_table()
 
-    if np.all(valid):
-        unique_t, t_idx = np.unique(t_flat, return_inverse=True)
-        out = _eval_eatssync_epochs_nb(
-            E_flat,
-            np.ascontiguousarray(unique_t, dtype=np.float64),
-            np.ascontiguousarray(t_idx, dtype=np.int64),
-            float(B0),
-            float(alpha_B),
-            float(gamma_m),
-            float(gamma_max),
-            float(Gamma),
-            float(p),
-            float(q),
-            float(t_inj),
-            float(R_0),
-            float(R_inj0),
-            float(redshift),
-            float(DL),
-            theta_val,
-            bool(adiabatic),
-            int(n_gamma),
-            int(n_radius),
-            int(n_energy),
-            gl_u,
-            gl_wt,
-            eats_u,
-            eats_wt,
-            sub_u,
-            sub_wt,
-            log_x_min,
-            inv_dlog_x,
-            log_exp_F_tab,
-        )
-    else:
-        E_val = np.ascontiguousarray(E_flat[valid], dtype=np.float64)
-        t_val = np.ascontiguousarray(t_flat[valid], dtype=np.float64)
-        unique_t, t_idx = np.unique(t_val, return_inverse=True)
-        out = np.full(E_flat.shape[0], np.nan, dtype=np.float64)
-        out[valid] = _eval_eatssync_epochs_nb(
-            E_val,
-            np.ascontiguousarray(unique_t, dtype=np.float64),
-            np.ascontiguousarray(t_idx, dtype=np.int64),
-            float(B0),
-            float(alpha_B),
-            float(gamma_m),
-            float(gamma_max),
-            float(Gamma),
-            float(p),
-            float(q),
-            float(t_inj),
-            float(R_0),
-            float(R_inj0),
-            float(redshift),
-            float(DL),
-            theta_val,
-            bool(adiabatic),
-            int(n_gamma),
-            int(n_radius),
-            int(n_energy),
-            gl_u,
-            gl_wt,
-            eats_u,
-            eats_wt,
-            sub_u,
-            sub_wt,
-            log_x_min,
-            inv_dlog_x,
-            log_exp_F_tab,
-        )
-
-    if scalar:
-        return float(out[0])
-
-    return out.reshape(orig_shape)
+    return _eval_valid_epochs(
+        _eval_eatssync_epochs_nb,
+        E_flat,
+        t_flat,
+        valid,
+        shape,
+        scalar,
+        float(B0),
+        float(alpha_B),
+        float(gamma_m),
+        float(gamma_max),
+        float(Gamma),
+        float(p),
+        float(q),
+        float(t_inj),
+        float(R_0),
+        float(R_inj0),
+        float(redshift),
+        float(DL),
+        theta_val,
+        bool(adiabatic),
+        int(n_gamma),
+        int(n_radius),
+        int(n_energy),
+        gl_u,
+        gl_wt,
+        eats_u,
+        eats_wt,
+        sub_u,
+        sub_wt,
+        log_x_min,
+        inv_dlog_x,
+        log_exp_F_tab,
+    )
 
 
 def calc_eatssync_flux_density(
@@ -1946,34 +1738,10 @@ def calc_eatssync_flux_density(
 
 
 __all__ = [
-    'C_LIGHT',
-    'ERG_S_CM2_HZ_TO_MJY',
-    'H_PLANCK',
-    'KEV_TO_ERG',
-    'KEV_TO_HZ',
-    'MIN_N_EATS',
-    'MIN_N_ENERGY',
-    'MIN_N_GAMMA',
-    'MIN_N_QUAD',
-    'MIN_N_RADIUS',
-    'M_ELECTRON',
-    'Q_ELECTRON',
-    'SIGMA_T',
-    'SYNCHROTRON_COOL_CONST',
-    'SYNCHROTRON_NU_C_CONST',
-    'SYNCHROTRON_POWER_CONST',
-    'build_synchrotron_F_table',
     'calc_eatssync_electrons',
     'calc_eatssync_flux_density',
     'calc_eatssync_phtspec',
     'calc_uzsync_electrons',
     'calc_uzsync_flux_density',
     'calc_uzsync_phtspec',
-    'compute_comoving_power',
-    'convert_injection_norm',
-    'convert_tobs_to_radius',
-    'eval_synchrotron_F',
-    'get_gauss_legendre_unit',
-    'get_synchrotron_F_table',
-    'solve_electron_distribution',
 ]

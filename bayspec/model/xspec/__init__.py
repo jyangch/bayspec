@@ -5,6 +5,11 @@ bayspec :class:`Model` subclass for each one under an ``XS_<name>``
 alias. Additive XSPEC models get a ``logNorm`` parameter on top of the
 XSPEC-native parameter set. Helper functions (``chatter``, ``abund``,
 ``xsect``, ``cosmo``) expose the XSPEC global state through wrappers.
+
+Snapshotting and restoring that global state for worker processes and
+posterior replays lives in :mod:`bayspec.model._xspec_state`
+(``capture_xspec_state``, ``apply_xspec_state``, ``xspec_state_context``),
+which stays importable without XSPEC installed.
 """
 
 from collections import OrderedDict
@@ -23,20 +28,13 @@ _XSPEC_LOCK = threading.RLock()
 
 __all__ = []
 
-add_model_list = xsp.list_models(modeltype=xsp.ModelType.Add)
-add_model_classes = {name: getattr(xsp, name) for name in add_model_list}
-add_model_types = {name: 'add' for name in add_model_list}
-
-mul_model_list = xsp.list_models(modeltype=xsp.ModelType.Mul)
-mul_model_classes = {name: getattr(xsp, name) for name in mul_model_list}
-mul_model_types = {name: 'mul' for name in mul_model_list}
-
-conv_model_list = xsp.list_models(modeltype=xsp.ModelType.Con)
-conv_model_classes = {name: getattr(xsp, name) for name in conv_model_list}
-conv_model_types = {name: 'conv' for name in conv_model_list}
-
-model_classes = dict(**add_model_classes, **mul_model_classes)
-model_types = dict(**add_model_types, **mul_model_types)
+# wrapped XSPEC models (additive first, then multiplicative) and their bayspec type tags
+model_classes = {}
+model_types = {}
+for mtype, xs_mtype in (('add', xsp.ModelType.Add), ('mul', xsp.ModelType.Mul)):
+    for name in xsp.list_models(modeltype=xs_mtype):
+        model_classes[name] = getattr(xsp, name)
+        model_types[name] = mtype
 
 
 def list_xspec_models():
@@ -133,83 +131,80 @@ def cosmo(val=None):
 __all__.append('cosmo')
 
 
-for name in model_classes:
+def make_init(name):
+    """Closure that produces the ``__init__`` for the wrapped ``XS_<name>`` class."""
 
-    def make_init(name):
-        """Closure that produces the ``__init__`` for the wrapped ``XS_<name>`` class."""
+    def __init__(self):
 
-        def __init__(self):
+        self.xsexpr = name
+        self.expr = f'XS_{name}'
+        self.type = model_types[name]
+        self.comment = f'xspec model {name}'
 
-            self.xsexpr = name
-            self.expr = f'XS_{name}'
-            self.type = model_types[name]
-            self.comment = f'xspec model {name}'
+        self.params = OrderedDict()
+        self.config = OrderedDict()
 
-            self.params = OrderedDict()
-            self.config = OrderedDict()
-
-            self.xsmodel_plabels = []
-            for pr in xsp.info(name).parameters:
-                pl = pr.name
-                value = pr.default
-                min_value = pr.softmin
-                max_value = pr.softmax
-
-                self.xsmodel_plabels.append(pl)
-                if pl == 'Redshift':
-                    self.config['redshift'] = Cfg(value)
-                else:
-                    self.params[pl] = Par(value, unif(min_value, max_value), frozen=pr.frozen)
-
-            if self.type == 'add':
-                self.params['logNorm'] = Par(0, unif(-10, 10))
-
-            if 'Redshift' not in self.xsmodel_plabels:
-                self.config['redshift'] = Cfg(0)
-
-        return __init__
-
-    def get_xsmodel(self):
-        return model_classes[self.xsexpr]
-
-    def func(self, E, T=None, O=None):  # noqa: E741
-        """Gather parameters, invoke the XSPEC backend, and rescale the result."""
-
-        pars = []
-        for pr in xsp.info(self.xsexpr).parameters:
+        self.xsmodel_plabels = []
+        for pr in xsp.info(name).parameters:
             pl = pr.name
+            value = pr.default
+            min_value = pr.softmin
+            max_value = pr.softmax
+
+            self.xsmodel_plabels.append(pl)
             if pl == 'Redshift':
-                pars.append(self.config['redshift'].value)
+                self.config['redshift'] = Cfg(value)
             else:
-                pars.append(self.params[pl].value)
+                self.params[pl] = Par(value, unif(min_value, max_value), frozen=pr.frozen)
 
-        norm = 10 ** self.params['logNorm'].value if self.type == 'add' else 1.0
-
-        E = np.asarray(E)
-        scalar = E.ndim == 0
-        if scalar:
-            E = E[np.newaxis]
+        if self.type == 'add':
+            self.params['logNorm'] = Par(0, unif(-10, 10))
 
         if 'Redshift' not in self.xsmodel_plabels:
-            redshift = self.config['redshift'].value
-            zi = 1 + redshift
-            E = E * zi
+            self.config['redshift'] = Cfg(0)
 
-        scale = 1e5
-        ediff = E.reshape(-1, 1) * [1 - 1 / scale, 1, 1 + 1 / scale]
-        xs_fn = self.xsmodel
+    return __init__
 
-        def integ(egrid):
-            return np.mean(xs_fn(pars=pars, energies=egrid))
 
-        with _XSPEC_LOCK:
-            if self.type == 'add':
-                xsres = norm * np.array(list(map(integ, ediff))) / (E / scale)
-            elif self.type == 'mul':
-                xsres = norm * np.array(list(map(integ, ediff)))
+def get_xsmodel(self):
+    return model_classes[self.xsexpr]
 
-        return xsres[0] if scalar else xsres
 
+def func(self, E, T=None, O=None):  # noqa: E741
+    """Gather parameters, invoke the XSPEC backend, and rescale the result."""
+
+    # xsmodel_plabels holds the XSPEC parameter order, read once from xsp.info in __init__
+    pars = [self.config['redshift'].value if pl == 'Redshift' else self.params[pl].value for pl in self.xsmodel_plabels]
+
+    norm = 10 ** self.params['logNorm'].value if self.type == 'add' else 1.0
+
+    E = np.asarray(E)
+    scalar = E.ndim == 0
+    if scalar:
+        E = E[np.newaxis]
+
+    if 'Redshift' not in self.xsmodel_plabels:
+        redshift = self.config['redshift'].value
+        zi = 1 + redshift
+        E = E * zi
+
+    scale = 1e5
+    ediff = E.reshape(-1, 1) * [1 - 1 / scale, 1, 1 + 1 / scale]
+    xs_fn = self.xsmodel
+
+    def integ(egrid):
+        return np.mean(xs_fn(pars=pars, energies=egrid))
+
+    with _XSPEC_LOCK:
+        if self.type == 'add':
+            xsres = norm * np.array(list(map(integ, ediff))) / (E / scale)
+        elif self.type == 'mul':
+            xsres = norm * np.array(list(map(integ, ediff)))
+
+    return xsres[0] if scalar else xsres
+
+
+for name in model_classes:
     new_class = type(
         f'XS_{name}',
         (Model,),

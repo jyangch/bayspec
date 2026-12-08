@@ -18,15 +18,18 @@ import toml
 
 from ....util.param import Cfg, Par
 from ....util.prior import unif
-from ....util.tools import cached_property, parse_time, validate_scalar
+from ....util.tools import cached_property, energy_time_grid, match_energy_time, parse_time, validate_scalar
 from ...model import Additive
-from ...physics.radiation import expm1_over_x, phtspec_to_flux_density
-from ...physics.synchrotron import (
+from ...physics.radiation import (
     MIN_N_EATS,
     MIN_N_ENERGY,
     MIN_N_GAMMA,
     MIN_N_QUAD,
     MIN_N_RADIUS,
+    expm1_over_x,
+    phtspec_to_flux_density,
+)
+from ...physics.synchrotron import (
     calc_eatssync_electrons,
     calc_eatssync_phtspec,
     calc_uzsync_electrons,
@@ -85,8 +88,6 @@ class mbb(Additive):
     """Multi-color blackbody (10.3847/1538-4357/aadc07)."""
 
     _MBB_GAUSS_NODES, _MBB_GAUSS_WEIGHTS = np.polynomial.legendre.leggauss(64)
-    _MBB_GAUSS_NODES = _MBB_GAUSS_NODES.astype(np.float64)
-    _MBB_GAUSS_WEIGHTS = _MBB_GAUSS_WEIGHTS.astype(np.float64)
 
     def __init__(self):
         """Initialise multi-colour blackbody: kT-range, slope ``m``, log-A."""
@@ -188,7 +189,62 @@ class mbb(Additive):
         return phtspec
 
 
-class uzsync(Additive):
+class _SynchrotronAdditive(Additive):
+    """Private base for the synchrotron models: distance and observer-time helpers."""
+
+    @cached_property(lambda self: self.config['redshift'].value)
+    def luminosity_distance(self):
+        """Luminosity distance in cm at the configured redshift (Planck18 cosmology)."""
+
+        redshift = self.config['redshift'].value
+        if redshift <= 0:
+            return np.nan
+
+        return Planck18.luminosity_distance(redshift).to(u.cm).value
+
+    def _observer_t_hat(self, E_arr, T, missing_msg, none_msg):
+        """Return the observer elapsed time ``t_hat = T - t_0`` matching ``E_arr``.
+
+        Args:
+            E_arr: Photon energies in keV as a float array (0-d for a scalar).
+            T: Observer time(s) in s; a scalar is broadcast to ``E_arr``.
+            missing_msg: Error message raised when ``T`` is None.
+            none_msg: Error message raised when ``T`` contains None.
+
+        Returns:
+            ``t_hat`` in s, a float for scalar ``E_arr`` or an array shaped like ``E_arr``.
+
+        Raises:
+            ValueError: If ``T`` is or contains None, or does not match ``E_arr``.
+        """
+
+        if T is None:
+            raise ValueError(missing_msg)
+
+        T_arr = np.asarray(T)
+        if T_arr.dtype == object:
+            if any(ti is None for ti in T_arr.ravel()):
+                raise ValueError(none_msg)
+            T_arr = T_arr.astype(float)
+        else:
+            T_arr = np.asarray(T, dtype=float)
+
+        t0 = self.params[r'$t_0$'].value
+        if E_arr.ndim == 0:
+            if T_arr.ndim != 0:
+                raise ValueError('E and T must have the same shape')
+            return float(T_arr) - t0
+
+        if T_arr.ndim == 0:
+            return np.full_like(E_arr, float(T_arr) - t0, dtype=float)
+
+        if E_arr.shape != T_arr.shape:
+            raise ValueError('E and T must have the same shape')
+
+        return T_arr - t0
+
+
+class uzsync(_SynchrotronAdditive):
     """Fast-cooling synchrotron emission in a decaying magnetic field.
 
     Implements the single-zone model of Uhm & Zhang (2014, Nature Physics,
@@ -273,55 +329,19 @@ class uzsync(Additive):
         key, par = self._time_pars[bool(mode)]
         return OrderedDict([*self._base_pars.items(), (key, par)])
 
-    @cached_property(lambda self: self.config['redshift'].value)
-    def luminosity_distance(self):
-        """Luminosity distance in cm at the configured redshift (Planck18 cosmology)."""
-
-        redshift = self.config['redshift'].value
-        if redshift <= 0:
-            return np.nan
-
-        return Planck18.luminosity_distance(redshift).to(u.cm).value
-
     def _resolve_t_hat(self, E_arr, T):
         """Resolve observer cooling age ``t_hat`` for the configured time mode."""
 
-        time_dependent = self.config['time_dependent'].value
-        if not isinstance(time_dependent, (bool, np.bool_)):
-            raise ValueError('Invalid value for time_dependent config.')
+        params = self.params  # the params getter validates time_dependent
+        if self.config['time_dependent'].value:
+            return self._observer_t_hat(
+                E_arr,
+                T,
+                'T is required when time_dependent is True; set time_dependent=False to use the t_hat parameter',
+                'T contains None while time_dependent is True; set time_dependent=False to use the t_hat parameter',
+            )
 
-        if bool(time_dependent):
-            if T is None:
-                raise ValueError(
-                    'T is required when time_dependent is True; set time_dependent=False to use the t_hat parameter'
-                )
-
-            T_arr = np.asarray(T)
-            if T_arr.dtype == object:
-                if any(ti is None for ti in T_arr.ravel()):
-                    raise ValueError(
-                        'T contains None while time_dependent is True; '
-                        'set time_dependent=False to use the t_hat parameter'
-                    )
-                T_arr = T_arr.astype(float)
-            else:
-                T_arr = np.asarray(T, dtype=float)
-
-            t0 = self.params[r'$t_0$'].value
-            if E_arr.ndim == 0:
-                if T_arr.ndim != 0:
-                    raise ValueError('E and T must have the same shape')
-                return float(T_arr) - t0
-
-            if T_arr.ndim == 0:
-                return np.full_like(E_arr, float(T_arr) - t0, dtype=float)
-
-            if E_arr.shape != T_arr.shape:
-                raise ValueError('E and T must have the same shape')
-
-            return T_arr - t0
-
-        return float(self.params[r'$\hat{t}$'].value)
+        return float(params[r'$\hat{t}$'].value)
 
     def _valid_time_interval(self, t1, t2):
 
@@ -346,6 +366,19 @@ class uzsync(Additive):
             'n_energy': validate_scalar('n_energy', self.config['n_energy'].value, int, ge=MIN_N_ENERGY),
         }
 
+    def _source_pars(self):
+        """Return ``(B0, b, gamma_m, Gamma, p, q, R_inj0)`` in solver argument order."""
+
+        return (
+            10.0 ** self.params[r'log$B_0$'].value,
+            self.params[r'$b$'].value,
+            10.0 ** self.params[r'log$\gamma_m$'].value,
+            10.0 ** self.params[r'log$\Gamma$'].value,
+            self.params[r'$p$'].value,
+            self.params[r'$q$'].value,
+            10.0 ** self.params[r'log$R_{inj,0}$'].value,
+        )
+
     def func(self, E, T=None, O=None):  # noqa: E741
         """Return the uzsync photon flux density at energies ``E`` and time ``T``."""
 
@@ -353,24 +386,10 @@ class uzsync(Additive):
         t_hat = self._resolve_t_hat(E_arr, T)
         cfg = self._validated_cfg
 
-        B0 = 10.0 ** self.params[r'log$B_0$'].value
-        b = self.params[r'$b$'].value
-        gamma_m = 10.0 ** self.params[r'log$\gamma_m$'].value
-        Gamma = 10.0 ** self.params[r'log$\Gamma$'].value
-        p = self.params[r'$p$'].value
-        q = self.params[r'$q$'].value
-        R_inj0 = 10.0 ** self.params[r'log$R_{inj,0}$'].value
-
         return calc_uzsync_phtspec(
             E_arr,
             t_hat,
-            B0,
-            b,
-            gamma_m,
-            Gamma,
-            p,
-            q,
-            R_inj0,
+            *self._source_pars(),
             cfg['redshift'],
             self.luminosity_distance,
             r_0=cfg['r_0'],
@@ -397,28 +416,22 @@ class uzsync(Additive):
         """
 
         cfg = self._validated_cfg
-        time_dep = validate_scalar('time_dependent', self.config['time_dependent'].value, bool)
+        params = self.params  # the params getter validates time_dependent
+        time_dep = bool(self.config['time_dependent'].value)
 
         if t_obs is None:
-            if not time_dep:
-                t_hat = float(self.params[r'$\hat{t}$'].value)
-            else:
+            if time_dep:
                 raise ValueError('t_obs is required when time_dependent is True')
+            t_hat = float(params[r'$\hat{t}$'].value)
         else:
             t_arr = np.asarray(t_obs, dtype=float)
-            t_hat = t_arr - self.params[r'$t_0$'].value if time_dep else t_arr
+            t_hat = t_arr - params[r'$t_0$'].value if time_dep else t_arr
             if t_hat.ndim == 0:
                 t_hat = float(t_hat)
 
         gamma_grid, Ne_grid, R_val, B_val, N_below = calc_uzsync_electrons(
             t_hat,
-            10.0 ** self.params[r'log$B_0$'].value,
-            self.params[r'$b$'].value,
-            10.0 ** self.params[r'log$\gamma_m$'].value,
-            10.0 ** self.params[r'log$\Gamma$'].value,
-            self.params[r'$p$'].value,
-            self.params[r'$q$'].value,
-            10.0 ** self.params[r'log$R_{inj,0}$'].value,
+            *self._source_pars(),
             redshift=cfg['redshift'],
             r_0=cfg['r_0'],
             r_start=cfg['r_start'],
@@ -448,7 +461,7 @@ class uzsync(Additive):
         return phtspec_to_flux_density(E, self.func(E, T), unit=unit)
 
 
-class eatssync(Additive):
+class eatssync(_SynchrotronAdditive):
     r"""Time-evolving spherical-shell synchrotron model with EATS integration.
 
     Implements the expanding-shell fast/moderately-fast-cooling synchrotron
@@ -544,16 +557,6 @@ class eatssync(Additive):
         key, par = self._norm_pars[mode]
         return OrderedDict([*self._base_pars.items(), (key, par), (r'$t_0$', self._t0_par)])
 
-    @cached_property(lambda self: self.config['redshift'].value)
-    def luminosity_distance(self):
-        """Luminosity distance in cm at the configured redshift (Planck18 cosmology)."""
-
-        redshift = self.config['redshift'].value
-        if redshift <= 0:
-            return np.nan
-
-        return Planck18.luminosity_distance(redshift).to(u.cm).value
-
     def _get_norm_value(self):
         """Read the active linear normalization value for the configured ``norm_mode``."""
 
@@ -563,33 +566,27 @@ class eatssync(Additive):
 
         return 10.0 ** self.params[r'log$Q_0$'].value
 
+    def _source_pars(self):
+        """Return ``(B0, alpha_B, gamma_m, Gamma, p, q, t_inj, R_0, norm)`` in solver argument order."""
+
+        return (
+            10.0 ** self.params[r'log$B_0$'].value,
+            self.params[r'$\alpha_B$'].value,
+            10.0 ** self.params[r'log$\gamma_m$'].value,
+            10.0 ** self.params[r'log$\Gamma$'].value,
+            self.params[r'$p$'].value,
+            self.params[r'$q$'].value,
+            self.params[r'$t_{inj}$'].value,
+            10.0 ** self.params[r'log$R_0$'].value,
+            self._get_norm_value(),
+        )
+
     def _resolve_t_hat(self, E_arr, T):
         """Resolve observer elapsed time ``t_hat = T - t_0`` matching ``E_arr``."""
 
-        if T is None:
-            raise ValueError('T is required for eatssync.')
-
-        T_arr = np.asarray(T)
-        if T_arr.dtype == object:
-            if any(ti is None for ti in T_arr.ravel()):
-                raise ValueError('T contains None; eatssync requires numeric observer times.')
-            T_arr = T_arr.astype(float)
-        else:
-            T_arr = np.asarray(T, dtype=float)
-
-        t0 = self.params[r'$t_0$'].value
-        if E_arr.ndim == 0:
-            if T_arr.ndim != 0:
-                raise ValueError('E and T must have the same shape')
-            return float(T_arr) - t0
-
-        if T_arr.ndim == 0:
-            return np.full_like(E_arr, float(T_arr) - t0, dtype=float)
-
-        if E_arr.shape != T_arr.shape:
-            raise ValueError('E and T must have the same shape')
-
-        return T_arr - t0
+        return self._observer_t_hat(
+            E_arr, T, 'T is required for eatssync.', 'T contains None; eatssync requires numeric observer times.'
+        )
 
     def _valid_time_interval(self, t1, t2):
 
@@ -625,28 +622,10 @@ class eatssync(Additive):
         t_hat = self._resolve_t_hat(E_arr, T)
         cfg = self._validated_cfg
 
-        B0 = 10.0 ** self.params[r'log$B_0$'].value
-        alpha_B = self.params[r'$\alpha_B$'].value
-        gamma_m = 10.0 ** self.params[r'log$\gamma_m$'].value
-        Gamma = 10.0 ** self.params[r'log$\Gamma$'].value
-        p = self.params[r'$p$'].value
-        t_inj = self.params[r'$t_{inj}$'].value
-        q = self.params[r'$q$'].value
-        R_0 = 10.0 ** self.params[r'log$R_0$'].value
-        norm_val = self._get_norm_value()
-
         return calc_eatssync_phtspec(
             E_arr,
             t_hat,
-            B0,
-            alpha_B,
-            gamma_m,
-            Gamma,
-            p,
-            q,
-            t_inj,
-            R_0,
-            norm_val,
+            *self._source_pars(),
             cfg['redshift'],
             self.luminosity_distance,
             norm_mode=cfg['norm_mode'],
@@ -691,15 +670,7 @@ class eatssync(Additive):
 
         gamma_grid, Ne_grid, R_val, B_val, t_src_val, N_below = calc_eatssync_electrons(
             coord,
-            10.0 ** self.params[r'log$B_0$'].value,
-            self.params[r'$\alpha_B$'].value,
-            10.0 ** self.params[r'log$\gamma_m$'].value,
-            10.0 ** self.params[r'log$\Gamma$'].value,
-            self.params[r'$p$'].value,
-            self.params[r'$q$'].value,
-            self.params[r'$t_{inj}$'].value,
-            10.0 ** self.params[r'log$R_0$'].value,
-            self._get_norm_value(),
+            *self._source_pars(),
             redshift=cfg['redshift'],
             norm_mode=cfg['norm_mode'],
             gamma_max=cfg['gamma_max'],
@@ -766,7 +737,6 @@ class eatssync(Additive):
         valid_mask = np.isfinite(t_obs_arr) & ((t_obs_arr - t0) > 0.0)
 
         negrid = 5
-        scale = np.linspace(0.0, 1.0, negrid, dtype=float)
 
         egrids = []
         tgrids = []
@@ -775,11 +745,9 @@ class eatssync(Additive):
             if not is_valid:
                 continue
             ebin = response_list[j].phbin
-            eg = ebin[:, [0]] + (ebin[:, [1]] - ebin[:, [0]]) * scale
-            np.maximum(eg, 1.0e-10, out=eg)
-            eg_flat = eg.ravel()
-            egrids.append(eg_flat)
-            tgrids.append(np.full_like(eg_flat, ti, dtype=float))
+            egrid, tgrid = energy_time_grid(ebin, negrid, (ti,))
+            egrids.append(egrid)
+            tgrids.append(tgrid)
             valid_entries.append((pos, ebin.shape[0], j))
 
         lc = [np.full(response_list[j].drm.shape[1], np.nan, dtype=float) for j in idx]
@@ -797,7 +765,7 @@ class eatssync(Additive):
         return lc
 
 
-class zxhsync(Additive):
+class zxhsync(_SynchrotronAdditive):
     """Time-dependent synchrotron model (ZXH provider, reads an external ``.o`` kernel)."""
 
     def __init__(self):
@@ -828,120 +796,76 @@ class zxhsync(Additive):
         self.params[r'log$R_0$'] = Par(15, unif(12, 17))
         self.params[r'log$Q_0$'] = Par(40, unif(30, 50))
 
+    def _source_pars(self):
+        """Return ``(B0, alpha_B, gamma_min, gamma_max, Gamma, p, t_inj, q, R0, Q0)``, ``Q0`` in s^-1."""
+
+        return (
+            10 ** self.params[r'log$B_0$'].value,
+            self.params[r'$\alpha_B$'].value,
+            10 ** self.params[r'log$\gamma_{min}$'].value,
+            10 ** self.params[r'log$\gamma_{max}$'].value,
+            10 ** self.params[r'log$\Gamma$'].value,
+            self.params[r'$p$'].value,
+            self.params[r'$t_{inj}$'].value,
+            self.params[r'$q$'].value,
+            10 ** self.params[r'log$R_0$'].value,
+            10 ** self.params[r'log$Q_0$'].value,
+        )
+
+    def _kernel_cmd(self, t_obs_str, n_str, ielec_str, E_str=None):
+        """Build the shell command that runs the external kernel.
+
+        Args:
+            t_obs_str: Observer time argument.
+            n_str: Number of photon energies.
+            ielec_str: Electron-spectrum step, ``'0'`` for a photon spectrum.
+            E_str: Space-separated photon energies in keV, appended when given.
+
+        Returns:
+            The command string passed to the shell.
+        """
+
+        B0, alphaB, gamma_min, gamma_max, Gamma, p, tinj, q, R0, Q0 = self._source_pars()
+        args = [
+            self.mo_dir,
+            self.mo_prefix,
+            str(B0),
+            str(alphaB),
+            str(gamma_min),
+            str(gamma_max),
+            str(Gamma),
+            str(p),
+            t_obs_str,
+            f'{self.config["zero_offset"].value:.4f}',
+            str(tinj),
+            str(q),
+            f'{self.config["max_time"].value:.4f}',
+            str(R0),
+            str(Q0),
+            f'{self.config["redshift"].value:.4f}',
+            f'{self.luminosity_distance:.4e}',
+            n_str,
+            '0',
+            ielec_str,
+            f'{self.config["spec_prec"].value:.2f}',
+            f'{self.config["temp_prec"].value:.2f}',
+        ]
+        if E_str is not None:
+            args.append(E_str)
+
+        return ' '.join(args)
+
     def func(self, E, T, O=None):  # noqa: E741
         """Return the ZXH synchrotron spectrum via the external kernel."""
 
-        logB0 = self.params[r'log$B_0$'].value
-        alphaB = self.params[r'$\alpha_B$'].value
-        loggamma_min = self.params[r'log$\gamma_{min}$'].value
-        loggamma_max = self.params[r'log$\gamma_{max}$'].value
-        logGamma = self.params[r'log$\Gamma$'].value
-        p = self.params[r'$p$'].value
-        tinj = self.params[r'$t_{inj}$'].value
-        q = self.params[r'$q$'].value
-        logR0 = self.params[r'log$R_0$'].value
-        logQ0 = self.params[r'log$Q_0$'].value  # in unit of s^-1
-
-        B0 = 10**logB0
-        gamma_min = 10**loggamma_min
-        gamma_max = 10**loggamma_max
-        Gamma = 10**logGamma
-        R0 = 10**logR0
-        Q0 = 10**logQ0
-
-        B0_str = str(B0)
-        alphaB_str = str(alphaB)
-        gamma_min_str = str(gamma_min)
-        gamma_max_str = str(gamma_max)
-        Gamma_str = str(Gamma)
-        p_str = str(p)
-
-        zero_dt_str = '{:.4f}'.format(self.config['zero_offset'].value)
-        tinj_str = str(tinj)
-        q_str = str(q)
-        max_time_str = '{:.4f}'.format(self.config['max_time'].value)
-        R0_str = str(R0)
-        Q0_str = str(Q0)
-        z_str = '{:.4f}'.format(self.config['redshift'].value)
-        dL_str = f'{self.luminosity_distance:.4e}'
-        spec_prec_str = '{:.2f}'.format(self.config['spec_prec'].value)
-        temp_prec_str = '{:.2f}'.format(self.config['temp_prec'].value)
-
-        E = np.asarray(E)
-        E_scalar = E.ndim == 0
-        if E_scalar:
-            E = E[np.newaxis]
-
-        T = np.asarray(T)
-        T_scalar = T.ndim == 0
-        if T_scalar:
-            T = T[np.newaxis]
-
-        if E_scalar == T_scalar:
-            if E.shape != T.shape:
-                raise ValueError('E and T must have the same shape')
-            else:
-                scalar = E_scalar
-        else:
-            raise ValueError('E and T must both be scalars or both be arrays')
+        E, T, scalar = match_energy_time(E, T)
 
         phtspec = np.zeros_like(E, dtype=float)
 
         for Ti in set(T):
             idx = np.where(Ti == T)[0]
-            t_obs_str = str(Ti)
             E_str = ' '.join([str(Ei) for Ei in E[idx]])
-            n_str = str(len(E[idx]))
-            it_str = '0'
-            ielec_str = '0'
-
-            cmd = (
-                self.mo_dir
-                + ' '
-                + self.mo_prefix
-                + ' '
-                + B0_str
-                + ' '
-                + alphaB_str
-                + ' '
-                + gamma_min_str
-                + ' '
-                + gamma_max_str
-                + ' '
-                + Gamma_str
-                + ' '
-                + p_str
-                + ' '
-                + t_obs_str
-                + ' '
-                + zero_dt_str
-                + ' '
-                + tinj_str
-                + ' '
-                + q_str
-                + ' '
-                + max_time_str
-                + ' '
-                + R0_str
-                + ' '
-                + Q0_str
-                + ' '
-                + z_str
-                + ' '
-                + dL_str
-                + ' '
-                + n_str
-                + ' '
-                + it_str
-                + ' '
-                + ielec_str
-                + ' '
-                + spec_prec_str
-                + ' '
-                + temp_prec_str
-                + ' '
-                + E_str
-            )
+            cmd = self._kernel_cmd(str(Ti), str(len(E[idx])), '0', E_str)
 
             process = sp.Popen(cmd, shell=True, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True)
             (out, err) = process.communicate()
@@ -954,16 +878,11 @@ class zxhsync(Additive):
                 print('+++++ +++++++++++++ +++++')
                 raise RuntimeError('ZXHSYNC model execution failed')
             Fd = np.array([float(Fdi) for Fdi in Fd_str])  # in unit of mJy
+            # NOTE: zxhsync keeps its own 1.6022e-9 erg/keV (not _ERG_PER_KEV) on purpose so its output is unchanged
             Fv = Fd / (E[idx] * 1.6022e-9) / (6.62607e-34 * 6.2415e15) / 1.0e26  # in unit of photons/s/cm^2/keV
             phtspec[idx] = Fv
 
         return phtspec[0] if scalar else phtspec
-
-    @property
-    def luminosity_distance(self):
-        """Luminosity distance in cm at the configured redshift (Planck18 cosmology)."""
-
-        return Planck18.luminosity_distance(self.config['redshift'].value).to(u.cm).value
 
     def elecspec(self, ielec_list=None):
         """
@@ -971,48 +890,12 @@ class zxhsync(Additive):
         ielec_list: list of steps
         return: list of electron spectra
         """
-        logB0 = self.params[r'log$B_0$'].value
-        alphaB = self.params[r'$\alpha_B$'].value
-        loggamma_min = self.params[r'log$\gamma_{min}$'].value
-        loggamma_max = self.params[r'log$\gamma_{max}$'].value
-        logGamma = self.params[r'log$\Gamma$'].value
-        p = self.params[r'$p$'].value
-        tinj = self.params[r'$t_{inj}$'].value
-        q = self.params[r'$q$'].value
-        logR0 = self.params[r'log$R_0$'].value
-        logQ0 = self.params[r'log$Q_0$'].value  # in unit of s^-1
-
-        B0 = 10**logB0
-        gamma_min = 10**loggamma_min
-        gamma_max = 10**loggamma_max
-        Gamma = 10**logGamma
-        R0 = 10**logR0
-        Q0 = 10**logQ0
-
-        B0_str = str(B0)
-        alphaB_str = str(alphaB)
-        gamma_min_str = str(gamma_min)
-        gamma_max_str = str(gamma_max)
-        Gamma_str = str(Gamma)
-        p_str = str(p)
-
-        zero_dt_str = '{:.4f}'.format(self.config['zero_offset'].value)
-        tinj_str = str(tinj)
-        q_str = str(q)
-        max_time_str = '{:.4f}'.format(self.config['max_time'].value)
-        R0_str = str(R0)
-        Q0_str = str(Q0)
-        z_str = '{:.4f}'.format(self.config['redshift'].value)
-        dL_str = f'{self.luminosity_distance:.4e}'
-        spec_prec_str = '{:.2f}'.format(self.config['spec_prec'].value)
-        temp_prec_str = '{:.2f}'.format(self.config['temp_prec'].value)
-
-        t_obs_str = '1.0'
-        n_str = '0'
-        it_str = '0'
 
         if ielec_list is None:
             ielec_list = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+
+        Gamma = 10 ** self.params[r'log$\Gamma$'].value
+        R0 = 10 ** self.params[r'log$R_0$'].value
 
         beta = np.sqrt(Gamma**2 - 1) / Gamma
         tobspre = self.config['zero_offset'].value
@@ -1026,53 +909,7 @@ class zxhsync(Additive):
             Rn = 10 ** (np.log10(R0) + (ielec - 1) * np.log10(Rmax / R0) / 399)
             tn = (Rn - R0) / beta / 3e10
 
-            ielec_str = str(ielec)
-
-            cmd = (
-                self.mo_dir
-                + ' '
-                + self.mo_prefix
-                + ' '
-                + B0_str
-                + ' '
-                + alphaB_str
-                + ' '
-                + gamma_min_str
-                + ' '
-                + gamma_max_str
-                + ' '
-                + Gamma_str
-                + ' '
-                + p_str
-                + ' '
-                + t_obs_str
-                + ' '
-                + zero_dt_str
-                + ' '
-                + tinj_str
-                + ' '
-                + q_str
-                + ' '
-                + max_time_str
-                + ' '
-                + R0_str
-                + ' '
-                + Q0_str
-                + ' '
-                + z_str
-                + ' '
-                + dL_str
-                + ' '
-                + n_str
-                + ' '
-                + it_str
-                + ' '
-                + ielec_str
-                + ' '
-                + spec_prec_str
-                + ' '
-                + temp_prec_str
-            )
+            cmd = self._kernel_cmd('1.0', '0', str(ielec))
 
             process = sp.Popen(cmd, shell=True, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True)
             (out, err) = process.communicate()
@@ -1174,23 +1011,7 @@ class katu(Additive):
         with open(self.cfg_dir, 'w') as f_obj:
             toml.dump(self.mo_cfg, f_obj)
 
-        E = np.asarray(E)
-        E_scalar = E.ndim == 0
-        if E_scalar:
-            E = E[np.newaxis]
-
-        T = np.asarray(T)
-        T_scalar = T.ndim == 0
-        if T_scalar:
-            T = T[np.newaxis]
-
-        if E_scalar == T_scalar:
-            if E.shape != T.shape:
-                raise ValueError('E and T must have the same shape')
-            else:
-                scalar = E_scalar
-        else:
-            raise ValueError('E and T must both be scalars or both be arrays')
+        E, T, scalar = match_energy_time(E, T)
 
         E_list = [str(Ei) for Ei in E]
         T_list = [str(Ti) for Ti in T]
@@ -1198,27 +1019,28 @@ class katu(Additive):
         E_split_list = [E_list[i : i + 10000] for i in range(0, len(E_list), 10000)]
         T_split_list = [T_list[i : i + 10000] for i in range(0, len(T_list), 10000)]
 
+        # the binary resolves prompt.toml relative to its own folder; always change back, even on failure
         os.chdir(self.mo_prefix)
-
-        sed_split_list = []
-        for E_split, T_split in zip(E_split_list, T_split_list, strict=False):
-            cmd = [self.mo_dir, 'prompt.toml', '--energy', *E_split, '--time', *T_split]
-            process = sp.Popen(cmd, shell=False, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True)
-            (out, err) = process.communicate()
-            if out == '':
-                print('+++++ Error Message +++++')
-                print('out: ', out)
-                print('err: ', err)
-                print('cmd: ', cmd)
-                print('+++++ +++++++++++++ +++++')
-                raise RuntimeError('Katu model execution failed')
-            sed_split = np.array([float(val) for val in out.split()[3::4]])
-            sed_split_list.append(sed_split)
-
-        os.chdir(self.pwd)
+        try:
+            sed_split_list = []
+            for E_split, T_split in zip(E_split_list, T_split_list, strict=False):
+                cmd = [self.mo_dir, 'prompt.toml', '--energy', *E_split, '--time', *T_split]
+                process = sp.Popen(cmd, shell=False, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True)
+                (out, err) = process.communicate()
+                if out == '':
+                    print('+++++ Error Message +++++')
+                    print('out: ', out)
+                    print('err: ', err)
+                    print('cmd: ', cmd)
+                    print('+++++ +++++++++++++ +++++')
+                    raise RuntimeError('Katu model execution failed')
+                sed_split = np.array([float(val) for val in out.split()[3::4]])
+                sed_split_list.append(sed_split)
+        finally:
+            os.chdir(self.pwd)
 
         sed = np.concatenate(sed_split_list)  # in unit of erg/cm^2/s
-        phtspec = sed / (E * E * 1.60218e-9)  # in unit of photons/s/cm^2/keV
+        phtspec = sed / (E * E * self._ERG_PER_KEV)  # in unit of photons/s/cm^2/keV
 
         return phtspec[0] if scalar else phtspec
 
