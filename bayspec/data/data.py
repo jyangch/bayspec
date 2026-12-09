@@ -90,11 +90,50 @@ class Data:
                 dict mapping names to :class:`DataUnit` instances.
 
         Raises:
+            TypeError: If any entry value is not a :class:`DataUnit`.
             ValueError: If ``data`` is not one of the supported types, or
-                if any unit fails its completeness check.
+                if any unit lacks a response.
         """
 
         self.data = data
+
+    @staticmethod
+    def _validate_unit(key, unit):
+        """Check that ``unit`` can be stored under ``key``, before anything is mutated.
+
+        Raises:
+            TypeError: If ``unit`` is not a :class:`DataUnit`.
+            ValueError: If ``unit`` lacks a response.
+        """
+
+        if not isinstance(unit, DataUnit):
+            raise TypeError(f'data entry {key!r} should be DataUnit, got {type(unit).__name__}')
+
+        if not unit.completeness:
+            raise ValueError(f'DataUnit {key!r} is incomplete; set its response before adding it to Data')
+
+    def _attach_unit(self, key, unit):
+        """Name ``unit`` after ``key`` and subscribe to its updates."""
+
+        unit.name = key
+        unit._register_container(self)
+
+    def _detach_unit(self, unit):
+        """Unsubscribe from ``unit`` unless it is still stored under another key."""
+
+        if not any(existing is unit for existing in self._data.values()):
+            unit._unregister_container(self)
+
+    def _handle_unit_update(self, updated_unit):
+        """Rebuild the aggregates after a subscribed ``updated_unit`` changed.
+
+        Called back by :meth:`DataUnit._notify_containers`. The membership check
+        guards against a stale subscription, e.g. after ``_data`` was edited
+        directly instead of through the attach/detach helpers.
+        """
+
+        if any(unit is updated_unit for unit in self._data.values()):
+            self._update()
 
     @property
     def data(self):
@@ -108,9 +147,10 @@ class Data:
         Validates every entry before mutating ``self`` or unit subscriptions.
 
         Raises:
-            ValueError: If ``new_data`` is not ``None``, a list, or a dict, or
-                if any entry is not a ``(key, DataUnit)`` pair or fails the
-                completeness check.
+            TypeError: If any entry value is not a :class:`DataUnit`.
+            ValueError: If ``new_data`` is not ``None``, a list, or a dict, if
+                any entry is not a ``(key, DataUnit)`` pair, or if any unit
+                lacks a response.
         """
 
         if new_data is None:
@@ -127,40 +167,19 @@ class Data:
             if len(item) != 2:
                 raise ValueError('data entries should be (key, DataUnit) pairs')
             key, unit = item
-            self._validate_entry(unit)
+            self._validate_unit(key, unit)
             candidate[key] = unit
 
         old_units = list(getattr(self, '_data', {}).values())
         self._data = candidate
 
         for key, unit in self._data.items():
-            unit.name = key
-            unit._register_container(self)
+            self._attach_unit(key, unit)
 
         for unit in old_units:
-            self._release(unit)
+            self._detach_unit(unit)
 
         self._update()
-
-    @staticmethod
-    def _validate_entry(unit):
-
-        if not isinstance(unit, DataUnit):
-            raise ValueError('value parameter should be DataUnit type')
-
-        if not unit.completeness:
-            raise ValueError('failed for completeness check for dataunit')
-
-    def _release(self, unit):
-        """Unregister from ``unit`` unless it is still stored under another key."""
-
-        if not any(existing is unit for existing in self._data.values()):
-            unit._unregister_container(self)
-
-    def _on_unit_update(self, updated_unit):
-
-        if any(unit is updated_unit for unit in self._data.values()):
-            self._update()
 
     def __setstate__(self, state):
 
@@ -416,6 +435,13 @@ class Data:
 
     @cached_property()
     def _integ_grid(self):
+        """Integration inputs of all units for ``Model._integ_data``; ``None`` when empty.
+
+        Bundled so the likelihood hot path does a single cache lookup. Returns
+        ``(egrid, tgrid, negrid, tweights, times, has_interval, uniform)``:
+        ``has_interval`` flags any ``(t1, t2)`` time, and ``uniform`` means every
+        unit shares ``negrid`` and time weights, so one ``Model.integ`` call covers all.
+        """
 
         if not self.data:
             return None
@@ -844,23 +870,27 @@ class Data:
         return self._data[key]
 
     def __setitem__(self, key, value):
-        """Register ``value`` under ``key`` and re-run the aggregate update."""
+        """Register ``value`` under ``key`` and re-run the aggregate update.
 
-        self._validate_entry(value)
+        Raises:
+            TypeError: If ``value`` is not a :class:`DataUnit`.
+            ValueError: If ``value`` lacks a response.
+        """
+
+        self._validate_unit(key, value)
 
         old_unit = self._data.get(key)
-        value.name = key
         self._data[key] = value
-        value._register_container(self)
+        self._attach_unit(key, value)
         if old_unit is not None:
-            self._release(old_unit)
+            self._detach_unit(old_unit)
 
         self._update()
 
     def __delitem__(self, key):
         """Remove the entry under ``key`` and re-run the aggregate update."""
 
-        self._release(self._data.pop(key))
+        self._detach_unit(self._data.pop(key))
         self._update()
 
     def __contains__(self, key):
@@ -1818,7 +1848,7 @@ class DataUnit:
         if not hasattr(self, '_containers'):
             return
         for container in self._containers:
-            container._on_unit_update(self)
+            container._handle_unit_update(self)
 
     @cached_property(lambda self: tuple(id(cg) for cg in self.config.values()))
     def cfg(self):
