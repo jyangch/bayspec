@@ -75,7 +75,9 @@ def eval_prior_batch(infer, u):
     if arr.ndim == 1:
         return np.array(infer.prior_transform(arr.copy()), dtype=float, copy=True)
     # Copy each input and output row so in-place or buffer-reusing transforms stay isolated.
-    return np.vstack([np.array(infer.prior_transform(row.copy()), dtype=float, copy=True) for row in arr])
+    return np.vstack(
+        [np.array(infer.prior_transform(row.copy()), dtype=float, copy=True) for row in arr]
+    )
 
 
 def eval_loglike_serial_batch(infer, thetas, nonfinite=-np.inf):
@@ -100,7 +102,9 @@ def eval_posterior_terms(infer, rows):
     arr = np.asarray(rows, dtype=float)
     if len(arr) == 0:
         return None, np.empty(0, dtype=float)
-    pw_loglike = np.vstack([np.array(infer.calc_pointwise_loglike(row), dtype=float, copy=True) for row in arr])
+    pw_loglike = np.vstack(
+        [np.array(infer.calc_pointwise_loglike(row), dtype=float, copy=True) for row in arr]
+    )
     logprior = np.asarray([infer.calc_logprior(row) for row in arr], dtype=float)
     return pw_loglike, logprior
 
@@ -369,7 +373,9 @@ def _build_probe_inputs(infer, probe_mode, nonfinite_loglike):
     try:
         if probe_mode != 'logprob' and hasattr(infer, 'prior_transform'):
             probe_u = [np.full(ndim, 0.37, dtype=float), np.full(ndim, 0.63, dtype=float)]
-            ref_points = [np.array(infer.prior_transform(u.copy()), dtype=float, copy=True) for u in probe_u]
+            ref_points = [
+                np.array(infer.prior_transform(u.copy()), dtype=float, copy=True) for u in probe_u
+            ]
             probe_thetas.extend(ref_points)
         else:
             ref_points = []
@@ -380,7 +386,9 @@ def _build_probe_inputs(infer, probe_mode, nonfinite_loglike):
         if probe_mode == 'logprob':
             ref_values = [safe_loglike_value(infer.calc_logprob(th)) for th in probe_thetas]
         else:
-            ref_values = [safe_loglike_value(infer.calc_loglike(th), nonfinite_loglike) for th in probe_thetas]
+            ref_values = [
+                safe_loglike_value(infer.calc_loglike(th), nonfinite_loglike) for th in probe_thetas
+            ]
     finally:
         if saved_vals is not None:
             infer.at_par(saved_vals)
@@ -445,17 +453,23 @@ class InferPool:
                     "``if __name__ == '__main__':``; otherwise run with n_workers=1."
                 )
             if time.monotonic() > deadline:
-                raise RuntimeError(f'Timed out after {self.startup_timeout:g}s waiting for worker pool startup.')
+                raise RuntimeError(
+                    f'Timed out after {self.startup_timeout:g}s waiting for worker pool startup.'
+                )
             async_res.wait(0.2)
         outcomes = async_res.get()
 
         for status, detail in outcomes:
             if status == 'init_error':
                 exc_name, exc_msg = detail
-                raise RuntimeError(f'Failed to initialise multiprocessing worker ({exc_name}): {exc_msg}')
+                raise RuntimeError(
+                    f'Failed to initialise multiprocessing worker ({exc_name}): {exc_msg}'
+                )
             if status == 'eval_error':
                 exc_name, exc_msg = detail
-                raise RuntimeError(f'Worker startup likelihood probe failed ({exc_name}): {exc_msg}')
+                raise RuntimeError(
+                    f'Worker startup likelihood probe failed ({exc_name}): {exc_msg}'
+                )
 
         for _, (worker_values, worker_points) in outcomes:
             for ref_pt, worker_pt in zip(ref_points, worker_points, strict=True):
@@ -618,7 +632,9 @@ def eval_posterior_sample_mpi(infer, param_sample, comm, rank, size):
             if local_exc is not None:
                 raise local_exc
             err_rank, exc_name, exc_msg = detail
-            raise RuntimeError(f'MPI rank {err_rank} failed during posterior evaluation ({exc_name}): {exc_msg}')
+            raise RuntimeError(
+                f'MPI rank {err_rank} failed during posterior evaluation ({exc_name}): {exc_msg}'
+            )
 
     return stack_posterior_terms([detail for _, detail in gathered])
 
@@ -628,7 +644,9 @@ def can_precompute_posterior(infer):
 
     if not hasattr(infer, '_free_par'):
         return False
-    return getattr(infer, '_loglike_func', None) is not None or (hasattr(infer, 'Pair') and len(infer.Pair) > 0)
+    return getattr(infer, '_loglike_func', None) is not None or (
+        hasattr(infer, 'Pair') and len(infer.Pair) > 0
+    )
 
 
 @contextmanager
@@ -714,7 +732,9 @@ def resample_equal_weighted(samples, log_weights, rng=None, n_draws=None):
     if points.ndim != 2 or len(points) == 0:
         raise ValueError(f'samples must be a non-empty 2D array, got shape {points.shape}')
     if log_weights.shape != (len(points),):
-        raise ValueError(f'log_weights shape {log_weights.shape} does not match samples {points.shape}')
+        raise ValueError(
+            f'log_weights shape {log_weights.shape} does not match samples {points.shape}'
+        )
 
     if np.any(np.isnan(log_weights)) or np.any(np.isposinf(log_weights)):
         raise ValueError('log_weights contains invalid NaN or +inf values.')
@@ -729,7 +749,11 @@ def resample_equal_weighted(samples, log_weights, rng=None, n_draws=None):
     max_log_weight = float(np.max(log_weights))
     # Avoid float64 overflow in (log_weights - max_log_weight) when values span >1e308:
     # if log_weights < 0 < max_log_weight and either magnitude exceeds 750, exp(...) == 0.
-    safe_sub = ~((log_weights < 0.0) & (max_log_weight > 0.0) & ((max_log_weight > 750.0) | (log_weights < -750.0)))
+    safe_sub = ~(
+        (log_weights < 0.0)
+        & (max_log_weight > 0.0)
+        & ((max_log_weight > 750.0) | (log_weights < -750.0))
+    )
     weights = np.zeros_like(log_weights, dtype=float)
     if np.any(safe_sub):
         diff = log_weights[safe_sub] - max_log_weight

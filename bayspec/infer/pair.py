@@ -207,7 +207,10 @@ class Pair:
 
         ctsrate = [np.sum(cr) for cr in self.data.net_ctsrate]
 
-        return [flux / rate for (flux, rate) in zip(self.model._calc_band_ergflux(self.data), ctsrate, strict=False)]
+        return [
+            flux / rate
+            for (flux, rate) in zip(self.model._calc_band_ergflux(self.data), ctsrate, strict=False)
+        ]
 
     @property
     def conv_rate_to_flux(self):
@@ -215,7 +218,10 @@ class Pair:
 
         ctsrate = [np.sum(cr) for cr in self.conv_ctsrate]
 
-        return [flux / rate for (flux, rate) in zip(self.model._calc_band_ergflux(self.data), ctsrate, strict=False)]
+        return [
+            flux / rate
+            for (flux, rate) in zip(self.model._calc_band_ergflux(self.data), ctsrate, strict=False)
+        ]
 
     def rate_to_fluxdensity(self, E=1, T=None, unit='Fv'):
         """Per-unit conversion from net count rate to flux density at ``(E, T)``.
@@ -401,7 +407,12 @@ class Pair:
         """Weighted pointwise log-likelihood concatenated over fitted channels."""
 
         return np.concatenate(
-            [loglike * weight for loglike, weight in zip(self.pointwise_loglike_list, self.weight_list, strict=False)]
+            [
+                loglike * weight
+                for loglike, weight in zip(
+                    self.pointwise_loglike_list, self.weight_list, strict=False
+                )
+            ]
         )
 
     @property
@@ -439,7 +450,10 @@ class Pair:
         """Weight-scaled pseudo-residual vector concatenated across all units."""
 
         return np.concatenate(
-            [rd * np.sqrt(wt) for rd, wt in zip(self.pseudo_residual_list, self.weight_list, strict=False)]
+            [
+                rd * np.sqrt(wt)
+                for rd, wt in zip(self.pseudo_residual_list, self.weight_list, strict=False)
+            ]
         )
 
     @property

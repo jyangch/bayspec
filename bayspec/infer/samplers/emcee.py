@@ -98,7 +98,9 @@ def run_emcee(
 
         if will_run:
             if infer_pool is not None:
-                emcee_sampler = emcee.EnsembleSampler(nwalkers, ndim, worker_logprob, pool=infer_pool.pool)
+                emcee_sampler = emcee.EnsembleSampler(
+                    nwalkers, ndim, worker_logprob, pool=infer_pool.pool
+                )
             else:
 
                 def safe_logprob(theta):

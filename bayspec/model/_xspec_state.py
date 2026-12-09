@@ -26,7 +26,9 @@ def capture_xspec_state():
         return None
     try:
         return (xsp_mod.abund(), xsp_mod.xsect(), dict(xsp_mod.cosmo()))
-    except Exception:  # NOTE: an unreadable XSPEC state must not block pickling or posterior snapshots
+    except (
+        Exception
+    ):  # NOTE: an unreadable XSPEC state must not block pickling or posterior snapshots
         return None
 
 

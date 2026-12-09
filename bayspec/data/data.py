@@ -110,7 +110,9 @@ class Data:
             raise TypeError(f'data entry {key!r} should be DataUnit, got {type(unit).__name__}')
 
         if not unit.completeness:
-            raise ValueError(f'DataUnit {key!r} is incomplete; set its response before adding it to Data')
+            raise ValueError(
+                f'DataUnit {key!r} is incomplete; set its response before adding it to Data'
+            )
 
     def _attach_unit(self, key, unit):
         """Name ``unit`` after ``key`` and subscribe to its updates."""
@@ -205,7 +207,9 @@ class Data:
         self.cdicts = OrderedDict([(name, unit.config) for name, unit in self.data.items()])
         self.pdicts = OrderedDict([(name, unit.params) for name, unit in self.data.items()])
 
-    @cached_property(lambda self: tuple(id(cg) for config in self.cdicts.values() for cg in config.values()))
+    @cached_property(
+        lambda self: tuple(id(cg) for config in self.cdicts.values() for cg in config.values())
+    )
     def cfg(self):
         """Flat :class:`SuperDict` of every config parameter across all units."""
 
@@ -217,7 +221,9 @@ class Data:
 
         return cfg
 
-    @cached_property(lambda self: tuple(id(pr) for params in self.pdicts.values() for pr in params.values()))
+    @cached_property(
+        lambda self: tuple(id(pr) for params in self.pdicts.values() for pr in params.values())
+    )
     def par(self):
         """Flat :class:`SuperDict` of every free/fixed parameter across all units."""
 
@@ -243,7 +249,9 @@ class Data:
         cfgs = ((expr, cl, cg) for expr, config in self.cdicts.items() for cl, cg in config.items())
 
         for cid, (expr, cl, cg) in enumerate(cfgs, 1):
-            all_config.append({'cfg#': str(cid), 'Component': expr, 'Parameter': cl, 'Value': cg.val})
+            all_config.append(
+                {'cfg#': str(cid), 'Component': expr, 'Parameter': cl, 'Value': cg.val}
+            )
 
         return all_config
 
@@ -448,7 +456,9 @@ class Data:
 
         negrid, tweights, times = self.negrid, self.tweights, self.times
         has_interval = any(isinstance(time, tuple) for time in times)
-        uniform = all(n == negrid[0] for n in negrid) and all(np.array_equal(tw, tweights[0]) for tw in tweights)
+        uniform = all(n == negrid[0] for n in negrid) and all(
+            np.array_equal(tw, tweights[0]) for tw in tweights
+        )
 
         return self.egrid, self.tgrid, negrid, tweights, times, has_interval, uniform
 
@@ -585,7 +595,9 @@ class Data:
     @cached_property(lambda self: self.pvalues)
     def corr_src_efficiency_f64(self):
 
-        return [np.asarray(unit.corr_src_efficiency, dtype=np.float64) for unit in self.data.values()]
+        return [
+            np.asarray(unit.corr_src_efficiency, dtype=np.float64) for unit in self.data.values()
+        ]
 
     @cached_property(lambda self: self.pvalues)
     def corr_bkg_efficiency(self):
@@ -595,7 +607,9 @@ class Data:
     @cached_property(lambda self: self.pvalues)
     def corr_bkg_efficiency_f64(self):
 
-        return [np.asarray(unit.corr_bkg_efficiency, dtype=np.float64) for unit in self.data.values()]
+        return [
+            np.asarray(unit.corr_bkg_efficiency, dtype=np.float64) for unit in self.data.values()
+        ]
 
     @cached_property(lambda self: self.pvalues)
     def src_ctsrate(self):
@@ -990,7 +1004,14 @@ class DataUnit:
         }
     )
     _BINNING_OPTIONS = ('stat', 'notc', 'grpg', 'rebn')
-    _BINNING_STATE = ('qualifying', 'noticing', 'grouping', 'grouping_slice', 'rebining', 'rebining_slice')
+    _BINNING_STATE = (
+        'qualifying',
+        'noticing',
+        'grouping',
+        'grouping_slice',
+        'rebining',
+        'rebining_slice',
+    )
 
     def __init__(
         self,
@@ -1163,12 +1184,16 @@ class DataUnit:
         src_nchan = len(src_ins.counts)
         bkg_nchan = len(bkg_ins.counts)
         if bkg_nchan != src_nchan:
-            raise ValueError(f'src and bkg channel counts do not match ({src_nchan} vs {bkg_nchan})')
+            raise ValueError(
+                f'src and bkg channel counts do not match ({src_nchan} vs {bkg_nchan})'
+            )
 
         if rsp_ins is not None:
             rsp_nchan = len(rsp_ins.chbin)
             if rsp_nchan != src_nchan:
-                raise ValueError(f'src and rsp channel counts do not match ({src_nchan} vs {rsp_nchan})')
+                raise ValueError(
+                    f'src and rsp channel counts do not match ({src_nchan} vs {rsp_nchan})'
+                )
 
     def _plan_input_reload(self, assigned_inputs):
         """Return the slots to reload, the raw input of every slot, and the zero-bkg factor.
@@ -1182,7 +1207,10 @@ class DataUnit:
             ValueError: If the plan would leave a bound unit without a response.
         """
 
-        raw_inputs = {slot: assigned_inputs.get(slot, getattr(self, f'_{slot}')) for slot in self._INPUT_CLASSES}
+        raw_inputs = {
+            slot: assigned_inputs.get(slot, getattr(self, f'_{slot}'))
+            for slot in self._INPUT_CLASSES
+        }
         prev_params = getattr(self, 'params', None) or {}
         zero_bkg_factor = None if 'bkg' in assigned_inputs else prev_params.get('bf')
 
@@ -1192,9 +1220,13 @@ class DataUnit:
         if raw_inputs['rsp'] is None and ('rmf' in assigned_inputs or 'arf' in assigned_inputs):
             reload_slots.add('rsp')
 
-        lacks_response = raw_inputs['rsp'] is None and (raw_inputs['rmf'] is None or raw_inputs['arf'] is None)
+        lacks_response = raw_inputs['rsp'] is None and (
+            raw_inputs['rmf'] is None or raw_inputs['arf'] is None
+        )
         if lacks_response and self._has_bound_containers():
-            raise ValueError('cannot make a DataUnit incomplete while it is bound to a Data container')
+            raise ValueError(
+                'cannot make a DataUnit incomplete while it is bound to a Data container'
+            )
 
         return reload_slots, raw_inputs, zero_bkg_factor
 
@@ -1215,8 +1247,17 @@ class DataUnit:
             elif slot == 'bkg':
                 zero_bkg = self._build_zero_background(candidate_ins['src'], zero_bkg_factor)
                 loaded_inputs[slot] = (zero_bkg, None, None, None)
-            elif slot == 'rsp' and candidate_ins['rmf'] is not None and candidate_ins['arf'] is not None:
-                loaded_inputs[slot] = (candidate_ins['rmf'] * candidate_ins['arf'], None, None, None)
+            elif (
+                slot == 'rsp'
+                and candidate_ins['rmf'] is not None
+                and candidate_ins['arf'] is not None
+            ):
+                loaded_inputs[slot] = (
+                    candidate_ins['rmf'] * candidate_ins['arf'],
+                    None,
+                    None,
+                    None,
+                )
             else:
                 loaded_inputs[slot] = (None, None, None, None)
             candidate_ins[slot] = loaded_inputs[slot][0]
@@ -1406,7 +1447,9 @@ class DataUnit:
         if value is None:
             return None
 
-        if not isinstance(value, (list, tuple, np.ndarray)) or (isinstance(value, np.ndarray) and value.ndim == 0):
+        if not isinstance(value, (list, tuple, np.ndarray)) or (
+            isinstance(value, np.ndarray) and value.ndim == 0
+        ):
             raise ValueError('<notc> parameter should be list or array')
 
         notc = list(value)
@@ -1577,7 +1620,11 @@ class DataUnit:
                 "check the <notc> energy range against this unit's response/PHA quality flags"
             )
 
-        grouping = self.src_ins.grouping if grpg is None else self._build_grouping(grpg, stat, qualifying, noticing)
+        grouping = (
+            self.src_ins.grouping
+            if grpg is None
+            else self._build_grouping(grpg, stat, qualifying, noticing)
+        )
         grouping_slice = self._get_grouping_slice(qualifying, noticing, grouping)
 
         return grouping, grouping_slice
@@ -1585,7 +1632,9 @@ class DataUnit:
     def _resolve_rebn(self, rebn, stat, qualifying, noticing, grouping):
         """Build candidate plot rebinning flags and slices."""
 
-        rebining = grouping if rebn is None else self._build_rebining(rebn, stat, qualifying, noticing)
+        rebining = (
+            grouping if rebn is None else self._build_rebining(rebn, stat, qualifying, noticing)
+        )
         rebining_slice = self._get_rebining_slice(qualifying, noticing, rebining)
 
         return rebining, rebining_slice
@@ -1600,7 +1649,10 @@ class DataUnit:
             'rebn': self._parse_rebn,
         }
 
-        return {name: parse(assigned_options.get(name, getattr(self, f'_{name}'))) for name, parse in parsers.items()}
+        return {
+            name: parse(assigned_options.get(name, getattr(self, f'_{name}')))
+            for name, parse in parsers.items()
+        }
 
     def _set_binning_options(self, options):
         """Store the parsed binning options on their backing fields."""
@@ -1619,7 +1671,11 @@ class DataUnit:
 
         rebuild_all = not assigned_names
         need_notc = rebuild_all or 'notc' in assigned_names
-        need_grpg = need_notc or 'grpg' in assigned_names or ('stat' in assigned_names and options['grpg'] is not None)
+        need_grpg = (
+            need_notc
+            or 'grpg' in assigned_names
+            or ('stat' in assigned_names and options['grpg'] is not None)
+        )
         need_rebn = (
             need_notc
             or 'rebn' in assigned_names
@@ -1630,7 +1686,9 @@ class DataUnit:
         qualifying = self._resolve_qual() if rebuild_all else self.qualifying
         noticing = self._resolve_notc(options['notc']) if need_notc else self.noticing
         grouping, grouping_slice = (
-            self._resolve_grpg(options['grpg'], options['stat'], options['notc'], qualifying, noticing)
+            self._resolve_grpg(
+                options['grpg'], options['stat'], options['notc'], qualifying, noticing
+            )
             if need_grpg
             else (self.grouping, self.grouping_slice)
         )
@@ -1680,7 +1738,8 @@ class DataUnit:
             rebuild_all
             or options['stat'] != self._stat
             or any(
-                getattr(self, name) is None or not np.array_equal(binning_state[name], getattr(self, name))
+                getattr(self, name) is None
+                or not np.array_equal(binning_state[name], getattr(self, name))
                 for name in ('grouping_slice', 'rebining_slice')
             )
         )
@@ -1717,7 +1776,9 @@ class DataUnit:
         binning_state = self._resolve_binning(set(assigned_options), options)
         # a plot-only rebining keeps the fit grouping that was validated before
         if set(assigned_options) != {'rebn'}:
-            self._validate_grouping(stat=options['stat'], grouping_slice=binning_state['grouping_slice'])
+            self._validate_grouping(
+                stat=options['stat'], grouping_slice=binning_state['grouping_slice']
+            )
         self._commit_binning(options, binning_state, rebuild_all=not assigned_options)
 
     @property
@@ -1812,7 +1873,9 @@ class DataUnit:
         self._negrid = self._parse_negrid(self._negrid)
         self._ntgrid = self._parse_ntgrid(self._ntgrid)
         self._weight = self._parse_weight(self._weight)
-        self._update_inputs(src=self._src, bkg=self._bkg, rmf=self._rmf, arf=self._arf, rsp=self._rsp)
+        self._update_inputs(
+            src=self._src, bkg=self._bkg, rmf=self._rmf, arf=self._arf, rsp=self._rsp
+        )
 
     def __setstate__(self, state):
 
@@ -1830,7 +1893,9 @@ class DataUnit:
 
         if not hasattr(self, '_containers'):
             return False
-        return any(any(unit is self for unit in container._data.values()) for container in self._containers)
+        return any(
+            any(unit is self for unit in container._data.values()) for container in self._containers
+        )
 
     def _register_container(self, container):
 
@@ -1896,7 +1961,9 @@ class DataUnit:
         info_dict['negrid'] = self.negrid
         info_dict['ntgrid'] = self.ntgrid
 
-        info_dict = OrderedDict([('Property', list(info_dict.keys())), (self.name, list(info_dict.values()))])
+        info_dict = OrderedDict(
+            [('Property', list(info_dict.keys())), (self.name, list(info_dict.values()))]
+        )
 
         return Info.from_dict(info_dict)
 
@@ -1947,7 +2014,9 @@ class DataUnit:
                     row_index = 0
 
                 if row_index is None:
-                    raise ValueError('ii is required when writing grouping to a multi-row SPECTRUM table')
+                    raise ValueError(
+                        'ii is required when writing grouping to a multi-row SPECTRUM table'
+                    )
 
                 if 'GROUPING' in spec_data.names:
                     src_grpg_array = np.asarray(spec_data['GROUPING'], dtype=int)
@@ -1968,7 +2037,9 @@ class DataUnit:
                 format=src_grpg_form,
             )
 
-            spec_cols = [src_grpg_col if col.name.upper() == 'GROUPING' else col for col in spec_ext.columns]
+            spec_cols = [
+                src_grpg_col if col.name.upper() == 'GROUPING' else col for col in spec_ext.columns
+            ]
             if not any(col is src_grpg_col for col in spec_cols):
                 spec_cols.append(src_grpg_col)
 
@@ -2065,7 +2136,9 @@ class DataUnit:
     def _group_drm(drm, slices):
         """Sum response matrix columns across grouped channel slices."""
 
-        drm_cumsum = np.hstack([np.zeros((drm.shape[0], 1), dtype=float), np.cumsum(drm, axis=1, dtype=float)])
+        drm_cumsum = np.hstack(
+            [np.zeros((drm.shape[0], 1), dtype=float), np.cumsum(drm, axis=1, dtype=float)]
+        )
         starts, stops = slices.T
 
         return drm_cumsum[:, stops] - drm_cumsum[:, starts]
@@ -2324,7 +2397,12 @@ class DataUnit:
         N = np.sum(self.src_counts)
         B = np.sum(self.bkg_counts) * self.alpha
 
-        return special.gammaincinv(N + 1, cl * special.gammaincc(N + 1, B) + special.gammainc(N + 1, B)) - B
+        return (
+            special.gammaincinv(
+                N + 1, cl * special.gammaincc(N + 1, B) + special.gammainc(N + 1, B)
+            )
+            - B
+        )
 
     def net_ctsrate_upperlimit(self, cl=0.9):
         """Return the net-count-rate upper limit at confidence ``cl``."""
@@ -2380,7 +2458,12 @@ class DataUnit:
                 supported Poisson-source statistic.
         """
 
-        if isinstance(sig, (bool, np.bool_)) or not isinstance(sig, Real) or not np.isfinite(sig) or sig <= 0:
+        if (
+            isinstance(sig, (bool, np.bool_))
+            or not isinstance(sig, Real)
+            or not np.isfinite(sig)
+            or sig <= 0
+        ):
             raise ValueError('sig must be positive and finite')
 
         try:

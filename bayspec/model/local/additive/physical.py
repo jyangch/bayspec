@@ -18,7 +18,13 @@ import toml
 
 from ....util.param import Cfg, Par
 from ....util.prior import unif
-from ....util.tools import build_energy_time_grid, cached_property, match_energy_time, parse_time, validate_scalar
+from ....util.tools import (
+    build_energy_time_grid,
+    cached_property,
+    match_energy_time,
+    parse_time,
+    validate_scalar,
+)
 from ...model import Additive
 from ...physics.radiation import (
     MIN_N_EATS,
@@ -363,9 +369,13 @@ class uzsync(_SynchrotronAdditive):
             'r_start': validate_scalar('r_start', self.config['r_start'].value, float, gt=0.0),
             'gamma_max': 10.0**log_gmax,
             'adiabatic': validate_scalar('adiabatic', self.config['adiabatic'].value, bool),
-            'n_gamma': validate_scalar('n_gamma', self.config['n_gamma'].value, int, ge=MIN_N_GAMMA),
+            'n_gamma': validate_scalar(
+                'n_gamma', self.config['n_gamma'].value, int, ge=MIN_N_GAMMA
+            ),
             'n_quad': validate_scalar('n_quad', self.config['n_quad'].value, int, ge=MIN_N_QUAD),
-            'n_energy': validate_scalar('n_energy', self.config['n_energy'].value, int, ge=MIN_N_ENERGY),
+            'n_energy': validate_scalar(
+                'n_energy', self.config['n_energy'].value, int, ge=MIN_N_ENERGY
+            ),
         }
 
     def _get_source_pars(self):
@@ -587,7 +597,10 @@ class eatssync(_SynchrotronAdditive):
         """Resolve observer elapsed time ``t_hat = T - t_0`` matching ``E_arr``."""
 
         return self._calc_observer_t_hat(
-            E_arr, T, 'T is required for eatssync.', 'T contains None; eatssync requires numeric observer times.'
+            E_arr,
+            T,
+            'T is required for eatssync.',
+            'T contains None; eatssync requires numeric observer times.',
         )
 
     def _is_valid_time_interval(self, t1, t2):
@@ -610,11 +623,17 @@ class eatssync(_SynchrotronAdditive):
             ),
             'adiabatic': validate_scalar('adiabatic', self.config['adiabatic'].value, bool),
             'norm_mode': norm_mode,
-            'n_gamma': validate_scalar('n_gamma', self.config['n_gamma'].value, int, ge=MIN_N_GAMMA),
+            'n_gamma': validate_scalar(
+                'n_gamma', self.config['n_gamma'].value, int, ge=MIN_N_GAMMA
+            ),
             'n_quad': validate_scalar('n_quad', self.config['n_quad'].value, int, ge=MIN_N_QUAD),
-            'n_radius': validate_scalar('n_radius', self.config['n_radius'].value, int, ge=MIN_N_RADIUS),
+            'n_radius': validate_scalar(
+                'n_radius', self.config['n_radius'].value, int, ge=MIN_N_RADIUS
+            ),
             'n_eats': validate_scalar('n_eats', self.config['n_eats'].value, int, ge=MIN_N_EATS),
-            'n_energy': validate_scalar('n_energy', self.config['n_energy'].value, int, ge=MIN_N_ENERGY),
+            'n_energy': validate_scalar(
+                'n_energy', self.config['n_energy'].value, int, ge=MIN_N_ENERGY
+            ),
         }
 
     def func(self, E, T=None, O=None):  # noqa: E741
@@ -731,7 +750,9 @@ class eatssync(_SynchrotronAdditive):
         mid = 0.5 * (lo + hi)
 
         # Match epochs inside [lo, hi] first (distance 0), breaking ties by midpoint distance.
-        dist_edge = np.maximum(0.0, np.maximum(lo[None, :] - t_obs_arr[:, None], t_obs_arr[:, None] - hi[None, :]))
+        dist_edge = np.maximum(
+            0.0, np.maximum(lo[None, :] - t_obs_arr[:, None], t_obs_arr[:, None] - hi[None, :])
+        )
         dist_mid = np.abs(t_obs_arr[:, None] - mid[None, :])
         idx = np.lexsort((dist_mid.T, dist_edge.T), axis=0)[0]
 
@@ -869,7 +890,9 @@ class zxhsync(_SynchrotronAdditive):
             E_str = ' '.join([str(Ei) for Ei in E[idx]])
             cmd = self._build_kernel_cmd(str(Ti), str(len(E[idx])), '0', E_str)
 
-            process = sp.Popen(cmd, shell=True, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True)
+            process = sp.Popen(
+                cmd, shell=True, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True
+            )
             (out, err) = process.communicate()
             Fd_str = out.split()
             if out == '' or len(Fd_str) != len(E[idx]):
@@ -881,7 +904,9 @@ class zxhsync(_SynchrotronAdditive):
                 raise RuntimeError('ZXHSYNC model execution failed')
             Fd = np.array([float(Fdi) for Fdi in Fd_str])  # in unit of mJy
             # NOTE: zxhsync keeps its own 1.6022e-9 erg/keV (not _ERG_PER_KEV) on purpose so its output is unchanged
-            Fv = Fd / (E[idx] * 1.6022e-9) / (6.62607e-34 * 6.2415e15) / 1.0e26  # in unit of photons/s/cm^2/keV
+            Fv = (
+                Fd / (E[idx] * 1.6022e-9) / (6.62607e-34 * 6.2415e15) / 1.0e26
+            )  # in unit of photons/s/cm^2/keV
             phtspec[idx] = Fv
 
         return phtspec[0] if scalar else phtspec
@@ -913,7 +938,9 @@ class zxhsync(_SynchrotronAdditive):
 
             cmd = self._build_kernel_cmd('1.0', '0', str(ielec))
 
-            process = sp.Popen(cmd, shell=True, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True)
+            process = sp.Popen(
+                cmd, shell=True, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True
+            )
             (out, err) = process.communicate()
             ge_str = out.split()[::2]
             Ne_str = out.split()[1::2]
@@ -1027,7 +1054,9 @@ class katu(Additive):
             sed_split_list = []
             for E_split, T_split in zip(E_split_list, T_split_list, strict=False):
                 cmd = [self.mo_dir, 'prompt.toml', '--energy', *E_split, '--time', *T_split]
-                process = sp.Popen(cmd, shell=False, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True)
+                process = sp.Popen(
+                    cmd, shell=False, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True
+                )
                 (out, err) = process.communicate()
                 if out == '':
                     print('+++++ Error Message +++++')

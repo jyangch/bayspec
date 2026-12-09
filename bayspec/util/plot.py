@@ -236,7 +236,9 @@ class Plot:
 
         elif ploter == 'matplotlib':
             fig, ax = _create_mpl_axes()
-            ax.errorbar(x, y, yerr=y_e, fmt='-', lw=1.0, color=Plot.colors[0], elinewidth=1.0, capsize=0)
+            ax.errorbar(
+                x, y, yerr=y_e, fmt='-', lw=1.0, color=Plot.colors[0], elinewidth=1.0, capsize=0
+            )
             ax.set_yscale('log')
             ax.set_xlabel('Channel')
             ax.set_ylabel('Counts')
@@ -576,7 +578,9 @@ class Plot:
                     label=name,
                 )
 
-            fig_data[name] = {'obs': {'x': x[i], 'y': y[i], 'x_le': x_le[i], 'x_he': x_he[i], 'y_e': y_e[i]}}
+            fig_data[name] = {
+                'obs': {'x': x[i], 'y': y[i], 'x_le': x_le[i], 'x_he': x_he[i], 'y_e': y_e[i]}
+            }
 
         if ploter == 'plotly':
             fig.update_xaxes(title_text='Energy (keV)', type='log')
@@ -724,7 +728,9 @@ class Plot:
                         thickness=1.5,
                         width=0,
                     ),
-                    error_y=dict(type='data', array=y_e[i].astype(float), color=color, thickness=1.5, width=0),
+                    error_y=dict(
+                        type='data', array=y_e[i].astype(float), color=color, thickness=1.5, width=0
+                    ),
                     marker=dict(symbol='cross-thin', size=0, color=color),
                 )
                 mo = go.Scatter(
@@ -741,7 +747,9 @@ class Plot:
                     name=name,
                     showlegend=False,
                     mode='markers',
-                    marker=dict(symbol='cross-thin', size=10, color=color, line=dict(width=1.5, color=color)),
+                    marker=dict(
+                        symbol='cross-thin', size=10, color=color, line=dict(width=1.5, color=color)
+                    ),
                 )
 
                 fig.add_trace(obs, row=1, col=1)
@@ -773,7 +781,9 @@ class Plot:
         if ploter == 'plotly':
             fig.update_xaxes(title_text='', row=1, col=1, type='log')
             fig.update_xaxes(title_text='Energy (keV)', row=2, col=1, type='log')
-            fig.update_yaxes(title_text=ylabel, row=1, col=1, type='log', range=[np.log10(ymin), np.log10(ymax)])
+            fig.update_yaxes(
+                title_text=ylabel, row=1, col=1, type='log', range=[np.log10(ymin), np.log10(ymax)]
+            )
             fig.update_yaxes(title_text='Sigma', showgrid=False, range=[-3.5, 3.5], row=2, col=1)
             _apply_plotly_layout(fig, height=700)
 
@@ -810,7 +820,9 @@ class Plot:
         """
 
         if not isinstance(cls, (BayesInfer, Posterior)):
-            raise TypeError('cls is not BayesInfer or Posterior type, cannot call emcee_walker method')
+            raise TypeError(
+                'cls is not BayesInfer or Posterior type, cannot call emcee_walker method'
+            )
 
         params_sample = getattr(cls, 'mcmc_chain', None)
         if params_sample is None:
@@ -820,7 +832,9 @@ class Plot:
             )
         params_sample = np.asarray(params_sample)
         if params_sample.ndim != 3:
-            raise ValueError(f'mcmc_chain must be 3D (nstep, nwalkers, nparams), got shape {params_sample.shape}')
+            raise ValueError(
+                f'mcmc_chain must be 3D (nstep, nwalkers, nparams), got shape {params_sample.shape}'
+            )
 
         nparams = params_sample.shape[2]
         fig, axes = plt.subplots(nparams, figsize=(10, 2 * nparams), sharex='all')
@@ -939,7 +953,9 @@ class Plot:
         """
 
         if not isinstance(cls, (Posterior, Bootstrap)):
-            raise TypeError('cls is not Posterior or Bootstrap type, cannot call post_corner method')
+            raise TypeError(
+                'cls is not Posterior or Bootstrap type, cannot call post_corner method'
+            )
         _check_ploter(ploter, ('plotly', 'getdist', 'cornerpy'))
 
         data = cls.param_sample
@@ -973,7 +989,9 @@ class Plot:
         levels = 1.0 - np.exp(-0.5 * np.array([1, 2]) ** 2)
 
         if ploter == 'plotly':
-            fig = corner_plotly(data, bins=30, weights=weights, smooth1d=2, smooth=2, labels=plabels, levels=levels)
+            fig = corner_plotly(
+                data, bins=30, weights=weights, smooth1d=2, smooth=2, labels=plabels, levels=levels
+            )
 
             for i in range(cls.free_nparams):
                 fig.add_trace(
@@ -1000,8 +1018,12 @@ class Plot:
 
             for yi in range(cls.free_nparams):
                 for xi in range(yi):
-                    fig.add_vline(truth[xi], line_width=1, line_color='#FF0092', row=yi + 1, col=xi + 1)
-                    fig.add_hline(truth[yi], line_width=1, line_color='#FF0092', row=yi + 1, col=xi + 1)
+                    fig.add_vline(
+                        truth[xi], line_width=1, line_color='#FF0092', row=yi + 1, col=xi + 1
+                    )
+                    fig.add_hline(
+                        truth[yi], line_width=1, line_color='#FF0092', row=yi + 1, col=xi + 1
+                    )
                     fig.add_trace(
                         go.Scatter(
                             x=[truth[xi]],
@@ -1026,7 +1048,9 @@ class Plot:
             mcsample.updateSettings({'contours': [0.6827, 0.9545, 0.9973]})
 
             fig.triangle_plot(mcsample, plabels, shaded=True)
-            Plot._overlay_mpl(fig.subplots, median, error, truth, y_mark=0.05, lw=0.7, size=10, zorder=10)
+            Plot._overlay_mpl(
+                fig.subplots, median, error, truth, y_mark=0.05, lw=0.7, size=10, zorder=10
+            )
 
         elif ploter == 'cornerpy':
             apply_plt_rcparams()
@@ -1079,9 +1103,17 @@ class Plot:
 
         for i in range(ndim):
             ax = axes[i, i]
-            ax.set_title(title_fmt % (median[i], error[i][0], error[i][1], truth[i]), math_fontfamily='stix')
+            ax.set_title(
+                title_fmt % (median[i], error[i][0], error[i][1], truth[i]), math_fontfamily='stix'
+            )
             ax.errorbar(
-                median[i], y_mark, xerr=[[error[i][0]], [error[i][1]]], fmt='or', ms=2, ecolor='r', elinewidth=lw
+                median[i],
+                y_mark,
+                xerr=[[error[i][0]], [error[i][1]]],
+                fmt='or',
+                ms=2,
+                ecolor='r',
+                elinewidth=lw,
             )
 
         for yi in range(ndim):
@@ -1089,7 +1121,9 @@ class Plot:
                 ax = axes[yi, xi]
                 ax.axvline(truth[xi], color='r', lw=lw, ls='-')
                 ax.axhline(truth[yi], color='r', lw=lw, ls='-')
-                ax.scatter(truth[xi], truth[yi], marker='s', color='r', s=size, linewidths=0, **lift)
+                ax.scatter(
+                    truth[xi], truth[yi], marker='s', color='r', s=size, linewidths=0, **lift
+                )
 
         if lift:
             for ax in axes[np.tril_indices(ndim)]:
@@ -1292,9 +1326,13 @@ class ModelPlot:
 
             if self.ymax is not None and self.ymax * 1e-6 > self.ymin:
                 yaxis_min = max(self.ymax * 1e-6, np.nextafter(0.0, 1.0))
-                yaxis_max = self.ymax * 2 if self.ymax <= np.finfo(float).max / 2 else np.finfo(float).max
+                yaxis_max = (
+                    self.ymax * 2 if self.ymax <= np.finfo(float).max / 2 else np.finfo(float).max
+                )
                 if self.ploter == 'plotly':
-                    self.fig.update_yaxes(range=[np.log10(yaxis_min), np.log10(yaxis_max)], autorange=False)
+                    self.fig.update_yaxes(
+                        range=[np.log10(yaxis_min), np.log10(yaxis_max)], autorange=False
+                    )
                 elif self.ploter == 'matplotlib':
                     self.ax.set_ylim(yaxis_min, yaxis_max)
 

@@ -151,7 +151,9 @@ def build_optimal_grouping(rsp_fwhm, src_cts, valid=None):
 
     zeros = np.zeros(len(src_cts))
 
-    return build_optimal_threshold_grouping(rsp_fwhm, src_cts, zeros, zeros, 1.0, 1.0, 1.0, 1.0, valid=valid)
+    return build_optimal_threshold_grouping(
+        rsp_fwhm, src_cts, zeros, zeros, 1.0, 1.0, 1.0, 1.0, valid=valid
+    )
 
 
 def _calc_grouping_significance(src, bkg, bkg_err, alpha, stat):
@@ -326,7 +328,9 @@ def build_optimal_threshold_grouping(
             if stop - start + 1 > max_bin:
                 raise ValueError('max_bin cannot be smaller than the optimal bin width')
 
-            while not thresholds_met(start, stop) and stop < seg_stop and stop - start + 1 < max_bin:
+            while (
+                not thresholds_met(start, stop) and stop < seg_stop and stop - start + 1 < max_bin
+            ):
                 stop += 1
 
             seg_bins.append((start, stop))

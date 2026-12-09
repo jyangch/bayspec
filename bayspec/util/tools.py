@@ -320,7 +320,9 @@ def memoized():
 
             bound = signature.bind(self, *args, **kwargs)
             bound.apply_defaults()
-            fingerprint = tuple((name, get_fingerprint(value)) for name, value in tuple(bound.arguments.items())[1:])
+            fingerprint = tuple(
+                (name, get_fingerprint(value)) for name, value in tuple(bound.arguments.items())[1:]
+            )
 
             cache = getattr(self, cache_attr, None)
             if cache is None:
@@ -749,7 +751,9 @@ def _describe_ic_diagnostics(result, criterion, npoint):
             reasons.append('Nearly constant channels used raw weights; no Pareto tail was fitted.')
         if masks['psis_failed'].any():
             has_warning = True
-            reasons.append('PSIS failed on nonconstant channels; raw-weight fallback is unreliable.')
+            reasons.append(
+                'PSIS failed on nonconstant channels; raw-weight fallback is unreliable.'
+            )
 
         try:
             pareto_k = np.asarray(result.get('pareto_k'), dtype=float)
@@ -805,7 +809,11 @@ def _parse_ic_float(value, message, *, gt=None, ge=None):
         value = float(value)
     except (TypeError, ValueError) as exc:
         raise ValueError(message) from exc
-    if not np.isfinite(value) or (gt is not None and value <= gt) or (ge is not None and value < ge):
+    if (
+        not np.isfinite(value)
+        or (gt is not None and value <= gt)
+        or (ge is not None and value < ge)
+    ):
         raise ValueError(message)
 
     return value
@@ -901,7 +909,9 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
         if common_metadata is None:
             common_metadata = metadata
         elif metadata != common_metadata:
-            raise ValueError(f'{model}: n_data_points, higher_is_better or scale differs between models')
+            raise ValueError(
+                f'{model}: n_data_points, higher_is_better or scale differs between models'
+            )
 
         models[model] = {
             'value': value,
@@ -915,7 +925,9 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
         if scale != expected_scale:
             raise ValueError(f'{criterion}: default threshold requires {expected_scale} scale')
         if higher_is_better != (criterion == 'lnZ'):
-            raise ValueError(f'{criterion}: higher_is_better is incompatible with its default threshold')
+            raise ValueError(
+                f'{criterion}: higher_is_better is incompatible with its default threshold'
+            )
 
     pointwise = {}
     evidence_errors = {}
@@ -929,7 +941,9 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
             except (TypeError, ValueError) as exc:
                 raise ValueError(f'{model}: invalid {criterion} pointwise values') from exc
             if values.shape != (n_data_points,) or not np.isfinite(values).all():
-                raise ValueError(f'{model}: {criterion} pointwise values must be finite and aligned')
+                raise ValueError(
+                    f'{model}: {criterion} pointwise values must be finite and aligned'
+                )
             if not np.isclose(values.sum(), record['value'], rtol=1e-10, atol=1e-10):
                 raise ValueError(f'{model}: {criterion} pointwise sum differs from its value')
             pointwise[model] = values
@@ -978,7 +992,9 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
                 elif criterion == 'lnZ':
                     error = 0.0
                     if model != reference_model:
-                        error = float(np.hypot(evidence_errors[model], evidence_errors[reference_model]))
+                        error = float(
+                            np.hypot(evidence_errors[model], evidence_errors[reference_model])
+                        )
             if error is not None and not np.isfinite(error):
                 raise ValueError(f'{model}: {criterion} difference error is nonfinite')
             delta = reference['score'] - record['score']
@@ -1001,7 +1017,9 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
         if delta < threshold or (error is not None and delta <= sigma * error):
             candidates.append(model)
 
-    best_model = min(candidates, key=lambda model: (models[model]['n_params'], -models[model]['score'], model))
+    best_model = min(
+        candidates, key=lambda model: (models[model]['n_params'], -models[model]['score'], model)
+    )
     best_comparisons = comparisons_to(best_model)
 
     return {

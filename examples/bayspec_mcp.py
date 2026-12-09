@@ -84,13 +84,17 @@ STATE: dict[str, dict[str, Any]] = {
 
 def _get(kind: str, name: str) -> Any:
     if name not in STATE[kind]:
-        raise ValueError(f"No {kind[:-1]} registered under name '{name}'. Available: {sorted(STATE[kind])}")
+        raise ValueError(
+            f"No {kind[:-1]} registered under name '{name}'. Available: {sorted(STATE[kind])}"
+        )
     return STATE[kind][name]
 
 
 def _register(kind: str, name: str, obj: Any, overwrite: bool) -> None:
     if (not overwrite) and (name in STATE[kind]):
-        raise ValueError(f"{kind[:-1]} '{name}' already registered. Pass overwrite=True to replace it.")
+        raise ValueError(
+            f"{kind[:-1]} '{name}' already registered. Pass overwrite=True to replace it."
+        )
     STATE[kind][name] = obj
 
 
@@ -645,7 +649,9 @@ def compose_model(
     referenced = _referenced_names(expr)
     missing = referenced - set(STATE['models'])
     if missing:
-        raise ValueError(f'unknown model name(s) in expr: {sorted(missing)}. Registered: {sorted(STATE["models"])}')
+        raise ValueError(
+            f'unknown model name(s) in expr: {sorted(missing)}. Registered: {sorted(STATE["models"])}'
+        )
     namespace = {n: STATE['models'][n] for n in referenced}
     composite = _eval_model_expr(expr, namespace)
     if not isinstance(composite, Model):
@@ -947,7 +953,9 @@ def setup_infer(
             'free_nparams': infer.free_nparams,
         },
         after='setup_infer',
-        hint=('Call describe_infer to confirm the free-parameter set, then suggest_sampler before running.'),
+        hint=(
+            'Call describe_infer to confirm the free-parameter set, then suggest_sampler before running.'
+        ),
     )
 
 

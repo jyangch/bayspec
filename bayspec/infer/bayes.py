@@ -81,7 +81,8 @@ class BayesInfer(Infer):
             return
 
         has_custom_logprior = (
-            getattr(self, '_logprior_func', None) is not None or type(self).calc_logprior is not Infer.calc_logprior
+            getattr(self, '_logprior_func', None) is not None
+            or type(self).calc_logprior is not Infer.calc_logprior
         )
         has_custom_ppf = (
             getattr(self, '_prior_transform_func', None) is not None

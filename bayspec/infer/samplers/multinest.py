@@ -115,7 +115,9 @@ def _make_multinest_callbacks(infer, comm=None, rank=0, size=1, abort_on_mpi_err
             callback_info[0] = (rank, stage, type(error).__name__, str(error))
             local_exc[0] = error
         if abort_on_mpi_error and comm is not None and size > 1 and hasattr(comm, 'Abort'):
-            sys.stderr.write(f'MultiNest {stage} callback failed on MPI rank {rank}: {type(error).__name__}: {error}\n')
+            sys.stderr.write(
+                f'MultiNest {stage} callback failed on MPI rank {rank}: {type(error).__name__}: {error}\n'
+            )
             traceback.print_exception(type(error), error, error.__traceback__, file=sys.stderr)
             sys.stderr.flush()
             comm.Abort(1)
@@ -174,7 +176,9 @@ def run_multinest(
 
     savepath_prefix = os.path.join(savepath, '1-')
     if resume:
-        run_on_root_and_sync(comm, rank, lambda: _check_resume_ndim(savepath_prefix, infer.free_nparams))
+        run_on_root_and_sync(
+            comm, rank, lambda: _check_resume_ndim(savepath_prefix, infer.free_nparams)
+        )
 
     infer._begin_sampler_run('nested')
 
@@ -263,7 +267,9 @@ def run_multinest(
         run_on_root_and_sync(comm, rank, _write_cap_warning)
 
     def _analyze_and_write_outputs():
-        multinest_analyzer = pymultinest.Analyzer(outputfiles_basename=savepath_prefix, n_params=infer.free_nparams)
+        multinest_analyzer = pymultinest.Analyzer(
+            outputfiles_basename=savepath_prefix, n_params=infer.free_nparams
+        )
 
         try:
             posterior_stats = multinest_analyzer.get_stats()
@@ -329,6 +335,8 @@ def run_multinest(
     infer.logevidence_err = logz_err
     infer.posterior_sample = posterior_sample
 
-    precomputed = precompute_posterior(infer, infer.posterior_sample, comm=comm, rank=rank, size=size)
+    precomputed = precompute_posterior(
+        infer, infer.posterior_sample, comm=comm, rank=rank, size=size
+    )
 
     return publish_posterior(infer, precomputed)

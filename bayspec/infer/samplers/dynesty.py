@@ -126,7 +126,9 @@ def _extract_dynesty_bound_name(sampler, inner, fallback_bound):
     return type(fallback_bound).__name__
 
 
-def _inspect_dynesty_config(sampler, results, dynamic, fallback_nlive, fallback_bound, fallback_sample):
+def _inspect_dynesty_config(
+    sampler, results, dynamic, fallback_nlive, fallback_bound, fallback_sample
+):
     """Inspect the active sampler/results for the true ``(nlive, bound, sample)``."""
 
     if dynamic:
@@ -244,13 +246,20 @@ def run_dynesty(
                 **sampler_opts,
             )
         if not resumed_finished:
-            sampler.run_nested(print_progress=verbose, checkpoint_file=checkpoint_file, resume=restoring, **run_opts)
+            sampler.run_nested(
+                print_progress=verbose,
+                checkpoint_file=checkpoint_file,
+                resume=restoring,
+                **run_opts,
+            )
 
         results = sampler.results
         log_weights = np.asarray(results.logwt, dtype=float)
         logz = float(results.logz[-1])
         logz_err = float(results.logzerr[-1])
-        posterior_sample, ess = resample_equal_weighted(results.samples, log_weights, rng=resample_rng)
+        posterior_sample, ess = resample_equal_weighted(
+            results.samples, log_weights, rng=resample_rng
+        )
         precomputed = precompute_posterior(infer, posterior_sample, infer_pool)
 
     infer.logevidence = logz

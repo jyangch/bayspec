@@ -69,7 +69,9 @@ def _clone_infer_snapshot(infer):
 
     memo = {}
     for key, val in infer.__dict__.items():
-        if key in ('mcmc_chain', 'posterior_sample', 'bootstrap_sample') or isinstance(val, types.ModuleType):
+        if key in ('mcmc_chain', 'posterior_sample', 'bootstrap_sample') or isinstance(
+            val, types.ModuleType
+        ):
             memo[id(val)] = val
         else:
             _preserve_external_attr(val, memo)
@@ -181,7 +183,12 @@ class SampleAnalyzer(Infer):
         old_pars = list(seen.values())
 
         try:
-            for key in old_bound | {'_npoint_snapshot', '_stat_snapshot', '_max_loglike_snapshot', '_synced_rebn'}:
+            for key in old_bound | {
+                '_npoint_snapshot',
+                '_stat_snapshot',
+                '_max_loglike_snapshot',
+                '_synced_rebn',
+            }:
                 self.__dict__.pop(key, None)
             clear_memoized(self)
 
@@ -228,7 +235,9 @@ class SampleAnalyzer(Infer):
             raise ValueError(f'{self.sample_attribute} is expected to be a 2D array')
 
         if sample.shape[1] != self.free_nparams:
-            raise ValueError(f'{self.sample_attribute} is expected to have {self.free_nparams} columns')
+            raise ValueError(
+                f'{self.sample_attribute} is expected to have {self.free_nparams} columns'
+            )
 
         self.param_sample = sample.copy()
 
@@ -268,11 +277,15 @@ class SampleAnalyzer(Infer):
                     self.pointwise_loglike_sample = self._calc_pointwise_loglike_sample()
                     self.logprior_sample = self._calc_logprior_sample()
                 if custom_ll:
-                    self.loglike_sample = np.asarray([source.calc_loglike(th) for th in self.param_sample], dtype=float)
+                    self.loglike_sample = np.asarray(
+                        [source.calc_loglike(th) for th in self.param_sample], dtype=float
+                    )
                 else:
                     self.loglike_sample = np.sum(self.pointwise_loglike_sample, axis=1)
                 if custom_lp:
-                    self.logprob_sample = np.asarray([source.calc_logprob(th) for th in self.param_sample], dtype=float)
+                    self.logprob_sample = np.asarray(
+                        [source.calc_logprob(th) for th in self.param_sample], dtype=float
+                    )
                 else:
                     self.logprob_sample = self.loglike_sample + self.logprior_sample
             finally:
@@ -287,13 +300,18 @@ class SampleAnalyzer(Infer):
         """Evaluate fitted-channel log-likelihoods for every parameter draw."""
 
         return np.vstack(
-            [np.array(self._infer.calc_pointwise_loglike(theta), dtype=float, copy=True) for theta in self.param_sample]
+            [
+                np.array(self._infer.calc_pointwise_loglike(theta), dtype=float, copy=True)
+                for theta in self.param_sample
+            ]
         )
 
     def _calc_logprior_sample(self):
         """Evaluate the joint log-prior for every parameter draw."""
 
-        return np.asarray([self._infer.calc_logprior(theta) for theta in self.param_sample], dtype=float)
+        return np.asarray(
+            [self._infer.calc_logprior(theta) for theta in self.param_sample], dtype=float
+        )
 
     def _capture_snapshot(self):
         """Detach an isolated evaluation clone from ``self._infer`` and freeze summaries."""
@@ -317,7 +335,9 @@ class SampleAnalyzer(Infer):
         # live Data references, only read by _sync_live_rebin for display rebinning
         self._live_data = list(live_infer.Data)
         self._synced_rebn = {
-            (i, key): unit.rebn for i, data in enumerate(self._live_data) for key, unit in data.data.items()
+            (i, key): unit.rebn
+            for i, data in enumerate(self._live_data)
+            for key, unit in data.data.items()
         }
         self._xspec_snapshot = capture_xspec_state()
 
@@ -360,8 +380,15 @@ class SampleAnalyzer(Infer):
     def _backfill_legacy_state(self):
         """Migrate v0.4.6 analyzer archives into isolated evaluation snapshots."""
 
-        if '_posts' not in self.__dict__ and hasattr(self, 'param_sample') and hasattr(self, '_free_nparams'):
-            self._posts = [Post(self.param_sample[:, i], self._ranking_sample) for i in range(self._free_nparams)]
+        if (
+            '_posts' not in self.__dict__
+            and hasattr(self, 'param_sample')
+            and hasattr(self, '_free_nparams')
+        ):
+            self._posts = [
+                Post(self.param_sample[:, i], self._ranking_sample)
+                for i in range(self._free_nparams)
+            ]
             self._allot_best_ci(q=0.6827)
             if hasattr(self, '_allot_truth'):
                 self._allot_truth()
@@ -468,7 +495,9 @@ class SampleAnalyzer(Infer):
         sort_param_sample = self.param_sample[argsort]
 
         for sample in sort_param_sample:
-            if np.array([(ci[0] <= sample[i] <= ci[1]) for i, ci in enumerate(self.par_interval(q))]).all():
+            if np.array(
+                [(ci[0] <= sample[i] <= ci[1]) for i, ci in enumerate(self.par_interval(q))]
+            ).all():
                 for post, value in zip(self._posts, sample, strict=False):
                     post.best_ci = value
 
@@ -592,7 +621,9 @@ class SampleAnalyzer(Infer):
     def aicc(self):
         """Finite-sample corrected AIC."""
 
-        return self.aic + 2 * self.free_nparams * (self.free_nparams + 1) / (self.npoint - self.free_nparams - 1)
+        return self.aic + 2 * self.free_nparams * (self.free_nparams + 1) / (
+            self.npoint - self.free_nparams - 1
+        )
 
     @property
     def bic(self):
@@ -677,7 +708,9 @@ class SampleAnalyzer(Infer):
         sampler_type = getattr(self, 'sampler_type', 'independent')
         nwalkers = self.mcmc_chain.shape[1] if sampler_type == 'mcmc' else None
         reshaped_param_sample = self._reshape_draws(self.param_sample, sampler_type, nwalkers)
-        reshaped_loglikel_sample = self._reshape_draws(self.pointwise_loglike_sample, sampler_type, nwalkers)
+        reshaped_loglikel_sample = self._reshape_draws(
+            self.pointwise_loglike_sample, sampler_type, nwalkers
+        )
 
         return az.from_dict(
             posterior={'theta': reshaped_param_sample},
@@ -822,7 +855,9 @@ class SampleAnalyzer(Infer):
         free_params['Best'] = self.par_best
         free_params['1sigma Best'] = self.par_best_ci
         free_params['1sigma CI'] = ['[{:.3f}, {:.3f}]'.format(*tuple(ci)) for ci in self.par_Isigma]
-        free_params['90% CI'] = ['[{:.3f}, {:.3f}]'.format(*tuple(ci)) for ci in self.par_ninety_percent]
+        free_params['90% CI'] = [
+            '[{:.3f}, {:.3f}]'.format(*tuple(ci)) for ci in self.par_ninety_percent
+        ]
 
         return Info.from_dict(free_params)
 
@@ -858,7 +893,9 @@ class SampleAnalyzer(Infer):
         if not os.path.exists(savepath):
             os.makedirs(savepath)
 
-        json_dump(self.free_par_info.data_list_dict, savepath + f'/{self.save_prefix}_free_par.json')
+        json_dump(
+            self.free_par_info.data_list_dict, savepath + f'/{self.save_prefix}_free_par.json'
+        )
         json_dump(self.stat_info.data_list_dict, savepath + f'/{self.save_prefix}_stat.json')
         json_dump(self.IC_info.data_list_dict, savepath + f'/{self.save_prefix}_IC.json')
         json_dump(self.ic_criteria, savepath + f'/{self.save_prefix}_ic_criteria.json')

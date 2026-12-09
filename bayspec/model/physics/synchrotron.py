@@ -231,7 +231,9 @@ def _solve_radius_power_adaptive_nb(
         gl_wt,
     )
 
-    return compute_comoving_power(nu_grid, Bj, gamma_grid, dgamma, Ne, log_x_min, inv_dlog_x, log_exp_F_tab)
+    return compute_comoving_power(
+        nu_grid, Bj, gamma_grid, dgamma, Ne, log_x_min, inv_dlog_x, log_exp_F_tab
+    )
 
 
 # -- One-zone decaying-B synchrotron (uzsync) --
@@ -426,7 +428,9 @@ def calc_uzsync_electrons(
     )
     B_targets = float(B0) * (R_targets / float(r_0)) ** (-float(b))
 
-    return _pack_electron_result(gamma_grid, Ne_grid, (R_targets, B_targets, N_below), scalar, return_below)
+    return _pack_electron_result(
+        gamma_grid, Ne_grid, (R_targets, B_targets, N_below), scalar, return_below
+    )
 
 
 def calc_uzsync_phtspec(
@@ -715,7 +719,9 @@ def _scan_eatssync_epoch_bounds_nb(
     need_inj_knot = False
 
     log_R0 = np.log(R_0)
-    c_max_merge = int(np.floor((np.log(y_merge) - log_y_anchor) / dlog_y)) if y_merge > y_cool_floor else -1
+    c_max_merge = (
+        int(np.floor((np.log(y_merge) - log_y_anchor) / dlog_y)) if y_merge > y_cool_floor else -1
+    )
 
     max_ratio = 1.0
     for k in range(n_ep):
@@ -1274,22 +1280,26 @@ def _eval_eatssync_epochs_nb(
 
     # 2. Build anchored comoving frequency grid and radial lattice, then tabulate P'(nu', R_i)
     nu_base = KEV_TO_HZ * (1.0 + redshift) / (Gamma * (1.0 + beta))
-    nu_grid, log_nu_min, inv_dlog_nu = _build_comoving_nu_grid_nb(E_kev, t_idx, valid_ep, nu_base, max_ratio, n_energy)
+    nu_grid, log_nu_min, inv_dlog_nu = _build_comoving_nu_grid_nb(
+        E_kev, t_idx, valid_ep, nu_base, max_ratio, n_energy
+    )
     n_nu = nu_grid.shape[0]
 
-    R_grid, dR_grid, log_dR_grid, y_post_grid, start_idx_ep, end_idx_ep = _build_eatssync_lattice_grid_nb(
-        R_0,
-        dR_inj,
-        lo_ep,
-        hi_ep,
-        valid_ep,
-        dlog_dR,
-        c_lo_ep,
-        c_hi_ep,
-        has_cool_ep,
-        log_y_anchor,
-        dlog_y,
-        need_inj_knot,
+    R_grid, dR_grid, log_dR_grid, y_post_grid, start_idx_ep, end_idx_ep = (
+        _build_eatssync_lattice_grid_nb(
+            R_0,
+            dR_inj,
+            lo_ep,
+            hi_ep,
+            valid_ep,
+            dlog_dR,
+            c_lo_ep,
+            c_hi_ep,
+            has_cool_ep,
+            log_y_anchor,
+            dlog_y,
+            need_inj_knot,
+        )
     )
     n_rad = R_grid.shape[0]
     P_tab = np.zeros((n_rad, n_nu), dtype=np.float64)
@@ -1320,7 +1330,9 @@ def _eval_eatssync_epochs_nb(
         )
 
     # 3. Integrate EATS over [R_min, R_max] for each unique observer epoch
-    eats_pref_base = (1.0 + redshift) * Gamma * (1.0 + beta) * (1.0 + beta) / (8.0 * np.pi * beta * DL * DL)
+    eats_pref_base = (
+        (1.0 + redshift) * Gamma * (1.0 + beta) * (1.0 + beta) / (8.0 * np.pi * beta * DL * DL)
+    )
     dlog_e_lat = _calc_log_step_nb(n_energy / 3.0, 30.0)
     inv_dlog_e_lat = 1.0 / dlog_e_lat
 
@@ -1491,7 +1503,9 @@ def calc_eatssync_electrons(
         R_targets = c_arr.copy()
 
     R_inj_stop = convert_tobs_to_radius(float(t_inj), Gamma_f, float(redshift), R_0_f)
-    R_inj0 = convert_injection_norm(norm_val, norm_mode, 'rate', gamma_m, gamma_max, Gamma_f, float(p))
+    R_inj0 = convert_injection_norm(
+        norm_val, norm_mode, 'rate', gamma_m, gamma_max, Gamma_f, float(p)
+    )
 
     gamma_grid, _, Ne_grid, N_below = solve_electron_distribution(
         R_targets,
@@ -1515,7 +1529,9 @@ def calc_eatssync_electrons(
     B_targets = float(B0) * (R_targets / R_0_f) ** (-float(alpha_B))
     t_src_out = (R_targets - R_0_f) / (beta * C_LIGHT)
 
-    return _pack_electron_result(gamma_grid, Ne_grid, (R_targets, B_targets, t_src_out, N_below), scalar, return_below)
+    return _pack_electron_result(
+        gamma_grid, Ne_grid, (R_targets, B_targets, t_src_out, N_below), scalar, return_below
+    )
 
 
 def calc_eatssync_phtspec(
@@ -1622,7 +1638,9 @@ def calc_eatssync_phtspec(
     ):
         return _build_nan_result(shape, scalar)
 
-    R_inj0 = convert_injection_norm(norm_val, norm_mode, 'rate', gamma_m, gamma_max, float(Gamma), float(p))
+    R_inj0 = convert_injection_norm(
+        norm_val, norm_mode, 'rate', gamma_m, gamma_max, float(Gamma), float(p)
+    )
     if not (np.isfinite(R_inj0) and R_inj0 > 0.0):
         return _build_nan_result(shape, scalar)
 

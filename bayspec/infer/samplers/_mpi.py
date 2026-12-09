@@ -44,7 +44,9 @@ def _is_mpi_active():
 
     if 'mpi4py.MPI' in sys.modules:
         return True
-    return any(var in os.environ for var in _MPI_RANK_ENVS) or any(var in os.environ for var in _MPI_SIZE_ENVS)
+    return any(var in os.environ for var in _MPI_RANK_ENVS) or any(
+        var in os.environ for var in _MPI_SIZE_ENVS
+    )
 
 
 def get_mpi_context():
@@ -63,7 +65,9 @@ def get_mpi_context():
     # multiprocessing jobs); treat it as MPI size only when SLURM_PROCID is also present.
     if env_size is None and 'SLURM_PROCID' in os.environ:
         env_size = _parse_int_env(('SLURM_NTASKS',))
-    multi_rank_env = (env_size is not None and env_size > 1) or (env_rank is not None and env_rank > 0)
+    multi_rank_env = (env_size is not None and env_size > 1) or (
+        env_rank is not None and env_rank > 0
+    )
 
     if not multi_rank_env and not _is_mpi_active():
         return None, 0, 1

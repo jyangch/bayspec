@@ -174,7 +174,10 @@ def func(self, E, T=None, O=None):  # noqa: E741
     """Gather parameters, invoke the XSPEC backend, and rescale the result."""
 
     # xsmodel_plabels holds the XSPEC parameter order, read once from xsp.info in __init__
-    pars = [self.config['redshift'].value if pl == 'Redshift' else self.params[pl].value for pl in self.xsmodel_plabels]
+    pars = [
+        self.config['redshift'].value if pl == 'Redshift' else self.params[pl].value
+        for pl in self.xsmodel_plabels
+    ]
 
     norm = 10 ** self.params['logNorm'].value if self.type == 'add' else 1.0
 

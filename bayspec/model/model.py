@@ -158,7 +158,9 @@ class Model:
             for cl, cg in config.items():
                 cid += 1
 
-                all_config.append({'cfg#': str(cid), 'Component': expr, 'Parameter': cl, 'Value': cg.val})
+                all_config.append(
+                    {'cfg#': str(cid), 'Component': expr, 'Parameter': cl, 'Value': cg.val}
+                )
 
         return all_config
 
@@ -296,7 +298,9 @@ class Model:
         """
 
         if type(self).integ is not Model.integ:
-            return [self.integ(unit.egrid, unit.tgrid, unit.negrid, unit.tweights) for unit in units]
+            return [
+                self.integ(unit.egrid, unit.tgrid, unit.negrid, unit.tweights) for unit in units
+            ]
 
         egrid = np.concatenate([unit.egrid for unit in units])
         tgrid = np.concatenate([unit.tgrid for unit in units])
@@ -331,7 +335,10 @@ class Model:
 
         egrid, tgrid, negrid, tweights, times, has_interval, uniform = grid
         if has_interval:
-            invalid = [isinstance(time, tuple) and not self._is_valid_time_interval(*time) for time in times]
+            invalid = [
+                isinstance(time, tuple) and not self._is_valid_time_interval(*time)
+                for time in times
+            ]
             if any(invalid):
                 units = tuple(data.data.values())
                 phtflux = [np.full(unit.nebin, np.nan, dtype=float) for unit in units]
@@ -344,7 +351,9 @@ class Model:
 
         if uniform:
             flat_phtflux = self.integ(egrid, tgrid, negrid[0], tweights[0])
-            return [flat_phtflux[i:j] for (i, j) in zip(data.ebin_start, data.ebin_stop, strict=False)]
+            return [
+                flat_phtflux[i:j] for (i, j) in zip(data.ebin_start, data.ebin_stop, strict=False)
+            ]
 
         return self._integ_units(tuple(data.data.values()))
 
@@ -486,7 +495,9 @@ class Model:
         chbin_mean = data.rsp_re_chbin_mean if rebin else data.rsp_chbin_mean
 
         specs = []
-        for E, time, tnodes, tweights in zip(chbin_mean, data.times, data.tnodes, data.tweights, strict=False):
+        for E, time, tnodes, tweights in zip(
+            chbin_mean, data.times, data.tnodes, data.tweights, strict=False
+        ):
             E = np.asarray(E, dtype=float)
             nch, ntnode = len(E), len(tnodes)
             if isinstance(time, tuple) and not self._is_valid_time_interval(*time):
@@ -559,7 +570,10 @@ class Model:
     def _calc_spec_ratios(model_spec, conv_spec):
         """Compute per-unit elementwise ratios ``model_spec / conv_spec``."""
 
-        return [Model._divide_nonzero(spec, cts) for (cts, spec) in zip(conv_spec, model_spec, strict=False)]
+        return [
+            Model._divide_nonzero(spec, cts)
+            for (cts, spec) in zip(conv_spec, model_spec, strict=False)
+        ]
 
     def _calc_cts_to_spec(self, data, spec_func, *, rebin=False):
         """Compute per-bin counts-to-spectrum factors against an explicit ``data``.
@@ -635,7 +649,9 @@ class Model:
 
         ctsrate = [np.sum(cr) for cr in self.fit_to.net_ctsrate]
 
-        return [flux / rate for (flux, rate) in zip(self._calc_band_ergflux(), ctsrate, strict=False)]
+        return [
+            flux / rate for (flux, rate) in zip(self._calc_band_ergflux(), ctsrate, strict=False)
+        ]
 
     @property
     def conv_rate_to_flux(self):
@@ -643,7 +659,9 @@ class Model:
 
         ctsrate = [np.sum(cr) for cr in self.conv_ctsrate]
 
-        return [flux / rate for (flux, rate) in zip(self._calc_band_ergflux(), ctsrate, strict=False)]
+        return [
+            flux / rate for (flux, rate) in zip(self._calc_band_ergflux(), ctsrate, strict=False)
+        ]
 
     def _calc_fluxdensity(self, E, T, unit):
         """Flux density at ``(E, T)`` in the requested unit.
@@ -825,7 +843,9 @@ class Model:
 
         pars = self.par.values()
         if len(theta) != len(pars):
-            raise ValueError(f'theta should have {len(pars)} values (one per parameter), got {len(theta)}')
+            raise ValueError(
+                f'theta should have {len(pars)} values (one per parameter), got {len(theta)}'
+            )
 
         for par, thi in zip(pars, theta, strict=True):
             par.val = thi
@@ -970,19 +990,27 @@ class Model:
 
     def mean_phtflux(self, emin, emax, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_mean, lambda: self.phtflux(emin, emax, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_mean, lambda: self.phtflux(emin, emax, negrid, time, ntgrid)
+        )
 
     def median_phtflux(self, emin, emax, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_median, lambda: self.phtflux(emin, emax, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_median, lambda: self.phtflux(emin, emax, negrid, time, ntgrid)
+        )
 
     def best_phtflux(self, emin, emax, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_best, lambda: self.phtflux(emin, emax, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_best, lambda: self.phtflux(emin, emax, negrid, time, ntgrid)
+        )
 
     def best_ci_phtflux(self, emin, emax, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_best_ci, lambda: self.phtflux(emin, emax, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_best_ci, lambda: self.phtflux(emin, emax, negrid, time, ntgrid)
+        )
 
     def truth_phtflux(self, emin, emax, negrid, time=None, ntgrid=5):
 
@@ -990,19 +1018,27 @@ class Model:
 
     def mean_ergflux(self, emin, emax, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_mean, lambda: self.ergflux(emin, emax, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_mean, lambda: self.ergflux(emin, emax, negrid, time, ntgrid)
+        )
 
     def median_ergflux(self, emin, emax, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_median, lambda: self.ergflux(emin, emax, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_median, lambda: self.ergflux(emin, emax, negrid, time, ntgrid)
+        )
 
     def best_ergflux(self, emin, emax, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_best, lambda: self.ergflux(emin, emax, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_best, lambda: self.ergflux(emin, emax, negrid, time, ntgrid)
+        )
 
     def best_ci_ergflux(self, emin, emax, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_par(self.par_best_ci, lambda: self.ergflux(emin, emax, negrid, time, ntgrid))
+        return self._eval_at_par(
+            self.par_best_ci, lambda: self.ergflux(emin, emax, negrid, time, ntgrid)
+        )
 
     def truth_ergflux(self, emin, emax, negrid, time=None, ntgrid=5):
 
@@ -1014,63 +1050,77 @@ class Model:
 
         (emin1, emax1), (emin2, emax2) = erange1, erange2
 
-        return flux_func(emin1, emax1, negrid, time, ntgrid) / flux_func(emin2, emax2, negrid, time, ntgrid)
+        return flux_func(emin1, emax1, negrid, time, ntgrid) / flux_func(
+            emin2, emax2, negrid, time, ntgrid
+        )
 
     def mean_phtflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
         return self._eval_at_par(
-            self.par_mean, lambda: self._calc_flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid)
+            self.par_mean,
+            lambda: self._calc_flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid),
         )
 
     def median_phtflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
         return self._eval_at_par(
-            self.par_median, lambda: self._calc_flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid)
+            self.par_median,
+            lambda: self._calc_flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid),
         )
 
     def best_phtflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
         return self._eval_at_par(
-            self.par_best, lambda: self._calc_flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid)
+            self.par_best,
+            lambda: self._calc_flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid),
         )
 
     def best_ci_phtflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
         return self._eval_at_par(
-            self.par_best_ci, lambda: self._calc_flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid)
+            self.par_best_ci,
+            lambda: self._calc_flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid),
         )
 
     def truth_phtflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_truth(lambda: self._calc_flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid))
+        return self._eval_at_truth(
+            lambda: self._calc_flux_ratio(self.phtflux, erange1, erange2, negrid, time, ntgrid)
+        )
 
     def mean_ergflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
         return self._eval_at_par(
-            self.par_mean, lambda: self._calc_flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid)
+            self.par_mean,
+            lambda: self._calc_flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid),
         )
 
     def median_ergflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
         return self._eval_at_par(
-            self.par_median, lambda: self._calc_flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid)
+            self.par_median,
+            lambda: self._calc_flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid),
         )
 
     def best_ergflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
         return self._eval_at_par(
-            self.par_best, lambda: self._calc_flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid)
+            self.par_best,
+            lambda: self._calc_flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid),
         )
 
     def best_ci_ergflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
         return self._eval_at_par(
-            self.par_best_ci, lambda: self._calc_flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid)
+            self.par_best_ci,
+            lambda: self._calc_flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid),
         )
 
     def truth_ergflux_ratio(self, erange1, erange2, negrid, time=None, ntgrid=5):
 
-        return self._eval_at_truth(lambda: self._calc_flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid))
+        return self._eval_at_truth(
+            lambda: self._calc_flux_ratio(self.ergflux, erange1, erange2, negrid, time, ntgrid)
+        )
 
     @property
     def posterior_nsample(self):
@@ -1500,7 +1550,9 @@ class CompositeModel(Model):
         type1, type2 = self.m1.type, self.m2.type
         for mtype in (type1, type2):
             if mtype not in self._ALLOWED_TYPES:
-                raise TypeError(f'unsupported model.type: {mtype}, expected one of {self._ALLOWED_TYPES}')
+                raise TypeError(
+                    f'unsupported model.type: {mtype}, expected one of {self._ALLOWED_TYPES}'
+                )
 
         type_op = f'{type1}({type2})' if self.op == '()' else f'{type1}{self.op}{type2}'
         ctype = self.tdict.get(type_op, False)

@@ -254,14 +254,32 @@ class redden(Multiplicative):
         uv_curvature_b = np.zeros_like(uv_inverse_micron)
         far_uv_curvature = uv_inverse_micron >= 5.9
         uv_curvature_offset = uv_inverse_micron[far_uv_curvature] - 5.9
-        uv_curvature_a[far_uv_curvature] = -0.04473 * uv_curvature_offset**2 - 0.009779 * uv_curvature_offset**3
-        uv_curvature_b[far_uv_curvature] = 0.2130 * uv_curvature_offset**2 + 0.1207 * uv_curvature_offset**3
-        a[uv] = 1.752 - 0.316 * uv_inverse_micron - 0.104 / ((uv_inverse_micron - 4.67) ** 2 + 0.341) + uv_curvature_a
-        b[uv] = -3.090 + 1.825 * uv_inverse_micron + 1.206 / ((uv_inverse_micron - 4.62) ** 2 + 0.263) + uv_curvature_b
+        uv_curvature_a[far_uv_curvature] = (
+            -0.04473 * uv_curvature_offset**2 - 0.009779 * uv_curvature_offset**3
+        )
+        uv_curvature_b[far_uv_curvature] = (
+            0.2130 * uv_curvature_offset**2 + 0.1207 * uv_curvature_offset**3
+        )
+        a[uv] = (
+            1.752
+            - 0.316 * uv_inverse_micron
+            - 0.104 / ((uv_inverse_micron - 4.67) ** 2 + 0.341)
+            + uv_curvature_a
+        )
+        b[uv] = (
+            -3.090
+            + 1.825 * uv_inverse_micron
+            + 1.206 / ((uv_inverse_micron - 4.62) ** 2 + 0.263)
+            + uv_curvature_b
+        )
 
         far_uv_offset = inverse_micron[far_uv] - 8.0
-        a[far_uv] = -1.073 - 0.628 * far_uv_offset + 0.137 * far_uv_offset**2 - 0.070 * far_uv_offset**3
-        b[far_uv] = 13.670 + 4.257 * far_uv_offset - 0.420 * far_uv_offset**2 + 0.374 * far_uv_offset**3
+        a[far_uv] = (
+            -1.073 - 0.628 * far_uv_offset + 0.137 * far_uv_offset**2 - 0.070 * far_uv_offset**3
+        )
+        b[far_uv] = (
+            13.670 + 4.257 * far_uv_offset - 0.420 * far_uv_offset**2 + 0.374 * far_uv_offset**3
+        )
 
         return a, b
 

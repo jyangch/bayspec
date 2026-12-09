@@ -88,7 +88,9 @@ class MaxLikeFit(Infer):
         """
 
         starts = []
-        for pl, pv, (low, high) in zip(self.clean_free_plabels, self.free_pvalues, ranges, strict=False):
+        for pl, pv, (low, high) in zip(
+            self.clean_free_plabels, self.free_pvalues, ranges, strict=False
+        ):
             width = high - low
             step = margin * width if np.isfinite(width) else margin
             new_pv = min(max(pv, low + step), high - step)
@@ -99,7 +101,9 @@ class MaxLikeFit(Infer):
 
         return starts
 
-    def _make_bootstrap_sample(self, values, covar=None, errors=None, nsample=1000, random_seed=450001):
+    def _make_bootstrap_sample(
+        self, values, covar=None, errors=None, nsample=1000, random_seed=450001
+    ):
         """Draw a covariance-respecting bootstrap parameter sample.
 
         Falls back to a diagonal covariance built from ``errors`` when
@@ -186,7 +190,9 @@ class MaxLikeFit(Infer):
 
         from .analyzer import Bootstrap
 
-        self._make_bootstrap_sample(maxlike_res['values'], covar=maxlike_res['covar'], errors=maxlike_res['errors'])
+        self._make_bootstrap_sample(
+            maxlike_res['values'], covar=maxlike_res['covar'], errors=maxlike_res['errors']
+        )
 
         if savepath is not None:
             os.makedirs(savepath, exist_ok=True)
@@ -309,7 +315,9 @@ class MaxLikeFit(Infer):
         values = np.array([lmfit_result.params[key].value for key in lmfit_keys])
         errors = np.array(
             [
-                np.nan if lmfit_result.params[key].stderr is None else lmfit_result.params[key].stderr
+                np.nan
+                if lmfit_result.params[key].stderr is None
+                else lmfit_result.params[key].stderr
                 for key in lmfit_keys
             ]
         )
@@ -369,7 +377,12 @@ class MaxLikeFit(Infer):
         errors = np.array([par.error for par in minuit.params])
         minos_errors = np.array([par.merror for par in minuit.params])
         covar = None if minuit.covariance is None else np.asarray(minuit.covariance)
-        maxlike_res = {'values': values, 'errors': errors, 'minos_errors': minos_errors, 'covar': covar}
+        maxlike_res = {
+            'values': values,
+            'errors': errors,
+            'minos_errors': minos_errors,
+            'covar': covar,
+        }
 
         return self._finish_fit(maxlike_res, savepath)
 

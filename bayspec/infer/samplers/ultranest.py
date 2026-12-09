@@ -73,7 +73,9 @@ def _is_comm_supported(sampler_cls):
         sig = inspect.signature(sampler_cls.__init__)
     except (TypeError, ValueError):
         return False
-    return 'comm' in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    return 'comm' in sig.parameters or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+    )
 
 
 def run_ultranest(
@@ -128,7 +130,9 @@ def run_ultranest(
     infer._begin_sampler_run('nested')
 
     ndim = infer.free_nparams
-    param_names = list(getattr(infer, 'clean_free_indexed_plabels', None) or [f'p{i}' for i in range(ndim)])
+    param_names = list(
+        getattr(infer, 'clean_free_indexed_plabels', None) or [f'p{i}' for i in range(ndim)]
+    )
 
     log_dir = None
     savepath_prefix = None
@@ -150,7 +154,9 @@ def run_ultranest(
     with suppress_blas_warnings(), ExitStack() as stack:
         infer_pool = None
         if n_workers > 1:
-            infer_pool = stack.enter_context(InferPool(infer, n_workers, nonfinite_loglike=_ULTRANEST_NONFINITE))
+            infer_pool = stack.enter_context(
+                InferPool(infer, n_workers, nonfinite_loglike=_ULTRANEST_NONFINITE)
+            )
             loglike_batch = infer_pool.eval_loglike_batch
         else:
 
@@ -209,6 +215,8 @@ def run_ultranest(
 
     # pools and multi-rank MPI exclude each other, so at most one of the two precomputes runs
     if precomputed is None:
-        precomputed = precompute_posterior(infer, infer.posterior_sample, comm=comm, rank=rank, size=size)
+        precomputed = precompute_posterior(
+            infer, infer.posterior_sample, comm=comm, rank=rank, size=size
+        )
 
     return publish_posterior(infer, precomputed)

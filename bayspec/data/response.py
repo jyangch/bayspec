@@ -162,7 +162,8 @@ class Response:
 
         arf_phbin = getattr(arf, 'phbin', None)
         if arf_phbin is not None and (
-            phbin.shape != arf_phbin.shape or not np.allclose(phbin, arf_phbin, rtol=1e-5, atol=1e-8)
+            phbin.shape != arf_phbin.shape
+            or not np.allclose(phbin, arf_phbin, rtol=1e-5, atol=1e-8)
         ):
             raise ValueError('rmf and arf photon energy bins do not match')
 
@@ -203,8 +204,16 @@ class Response:
             phbin = np.array(list(zip(mat_data.field(0), mat_data.field(1), strict=False)))
 
             # variable-length (P-form) columns hold an array of channel groups per row
-            fchan = mat_data.field(3) if mat_header['TFORM4'][0] == 'P' else [[fc] for fc in mat_data.field(3)]
-            nchan = mat_data.field(4) if mat_header['TFORM5'][0] == 'P' else [[nc] for nc in mat_data.field(4)]
+            fchan = (
+                mat_data.field(3)
+                if mat_header['TFORM4'][0] == 'P'
+                else [[fc] for fc in mat_data.field(3)]
+            )
+            nchan = (
+                mat_data.field(4)
+                if mat_header['TFORM5'][0] == 'P'
+                else [[nc] for nc in mat_data.field(4)]
+            )
             first_chan = int(mat_header.get('TLMIN4', 1))
 
             matrix = mat_data.field(5)
@@ -312,7 +321,9 @@ class Response:
 
         num_chbin = len(self.chbin)
         num_phbin = len(self.phbin)
-        info_dict = OrderedDict([('Name', [self.name]), ('Channel bins', [num_chbin]), ('Photon bins', [num_phbin])])
+        info_dict = OrderedDict(
+            [('Name', [self.name]), ('Channel bins', [num_chbin]), ('Photon bins', [num_phbin])]
+        )
 
         return Info.from_dict(info_dict)
 
@@ -372,7 +383,9 @@ class DisableMethodsMeta(type):
         """Return a function that raises ``AttributeError`` for ``method_name``."""
 
         def method(*args, **kwargs):
-            raise AttributeError(f"'{args[0].__class__.__name__}' object has no attribute '{method_name}'")
+            raise AttributeError(
+                f"'{args[0].__class__.__name__}' object has no attribute '{method_name}'"
+            )
 
         return method
 
@@ -424,7 +437,9 @@ class BalrogResponse(Response, metaclass=DisableMethodsMeta):
     def phbin(self):
         """Photon bins derived from ``monte_carlo_energies``."""
 
-        return np.vstack([self.balrog_drm.monte_carlo_energies[:-1], self.balrog_drm.monte_carlo_energies[1:]]).T
+        return np.vstack(
+            [self.balrog_drm.monte_carlo_energies[:-1], self.balrog_drm.monte_carlo_energies[1:]]
+        ).T
 
     @cached_property(lambda self: (self.ra.value, self.dec.value))
     def drm(self):

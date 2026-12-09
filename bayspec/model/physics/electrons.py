@@ -303,7 +303,9 @@ def _quad_segment_cdf_surv_nb(
                 lk = l_top
             elif lk > l_bot:
                 lk = l_bot
-            frac = _injected_fraction_nb(want_cdf, lk, inv_ge, S_j, gamma_m, gamma_max, p, alpha, c_adi, inv_norm)
+            frac = _injected_fraction_nb(
+                want_cdf, lk, inv_ge, S_j, gamma_m, gamma_max, p, alpha, c_adi, inv_norm
+            )
             if frac > 0.0:
                 acc += gl_wt[k] * frac
         return acc
@@ -315,7 +317,9 @@ def _quad_segment_cdf_surv_nb(
         for k in range(n_gl):
             u = gl_u[k]
             lk = l_top + dl * u
-            frac = _injected_fraction_nb(want_cdf, lk, inv_ge, S_j, gamma_m, gamma_max, p, alpha, c_adi, inv_norm)
+            frac = _injected_fraction_nb(
+                want_cdf, lk, inv_ge, S_j, gamma_m, gamma_max, p, alpha, c_adi, inv_norm
+            )
             if frac > 0.0:
                 acc += gl_wt[k] * np.exp(z * u) * frac
         return acc * inv_norm_w
@@ -333,7 +337,9 @@ def _quad_segment_cdf_surv_nb(
             if zu < -700.0:
                 continue
             lk = l_top + dl * u
-            frac = _injected_fraction_nb(want_cdf, lk, inv_ge, S_j, gamma_m, gamma_max, p, alpha, c_adi, inv_norm)
+            frac = _injected_fraction_nb(
+                want_cdf, lk, inv_ge, S_j, gamma_m, gamma_max, p, alpha, c_adi, inv_norm
+            )
             if frac > 0.0:
                 acc += du_sub * gl_wt[k] * np.exp(zu) * frac
 
@@ -393,7 +399,9 @@ def _fill_dual_electron_cells_nb(
         l_bot_prev = l_bot
         dl = l_bot - l_top
 
-        w_seg = _integrate_injected_l(l_top, l_bot, Rj, 1.0, r_B, beta, Gamma, q) if dl > 0.0 else 0.0
+        w_seg = (
+            _integrate_injected_l(l_top, l_bot, Rj, 1.0, r_B, beta, Gamma, q) if dl > 0.0 else 0.0
+        )
 
         # CDF from below until it passes half the total, survival from above afterwards
         if j_mid > n_gamma:
@@ -644,7 +652,11 @@ def _solve_electron_distribution_nb(
 def _is_valid_grid_count(val, min_n):
     """Return True when ``val`` is a non-boolean integer ``>= min_n``."""
 
-    return not isinstance(val, (bool, np.bool_)) and isinstance(val, (int, np.integer)) and int(val) >= min_n
+    return (
+        not isinstance(val, (bool, np.bool_))
+        and isinstance(val, (int, np.integer))
+        and int(val) >= min_n
+    )
 
 
 def validate_electron_domain(
@@ -677,9 +689,13 @@ def validate_electron_domain(
     if not (np.isfinite(gamma_min) and gamma_min > 0.0):
         raise ValueError(f'gamma_min must be finite and > 0, got {gamma_min}')
     if not (np.isfinite(gamma_m) and np.isfinite(gamma_max) and 1.0 <= gamma_m < gamma_max):
-        raise ValueError(f'require finite 1 <= gamma_m < gamma_max, got gamma_m={gamma_m}, gamma_max={gamma_max}')
+        raise ValueError(
+            f'require finite 1 <= gamma_m < gamma_max, got gamma_m={gamma_m}, gamma_max={gamma_max}'
+        )
     if not (np.isfinite(r_0) and r_0 > 0.0 and np.isfinite(r_start) and r_start > 0.0):
-        raise ValueError(f'r_0 and r_start must be finite and > 0, got r_0={r_0}, r_start={r_start}')
+        raise ValueError(
+            f'r_0 and r_start must be finite and > 0, got r_0={r_0}, r_start={r_start}'
+        )
     if redshift is not None and not (np.isfinite(redshift) and redshift > 0.0):
         raise ValueError(f'redshift must be finite and > 0, got {redshift}')
     if not _is_valid_grid_count(n_gamma, MIN_N_GAMMA):

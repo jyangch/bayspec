@@ -116,7 +116,9 @@ for name, cls in model_classes.items():
                             min_value = value / 1e5
                         if max_value is None:
                             max_value = value * 1e5
-                        self.params[f'log{pl}'] = Par(np.log10(value), unif(np.log10(min_value), np.log10(max_value)))
+                        self.params[f'log{pl}'] = Par(
+                            np.log10(value), unif(np.log10(min_value), np.log10(max_value))
+                        )
                     else:
                         if min_value is None:
                             min_value = value / 10
