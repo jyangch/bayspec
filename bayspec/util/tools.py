@@ -9,7 +9,7 @@ Sections, top to bottom:
       ``cached_property``.
     - Numerics: ``log_cosh``, energy/time grids, numba trapezoidal
       integrators, and cached Gauss-Legendre nodes.
-    - Validation and time: ``validate_scalar``, ``parse_time``, ``time_quad``.
+    - Validation and time: ``validate_scalar``, ``parse_time``, ``build_time_quadrature``.
     - Posterior summary and model selection: ``sample_statistic`` and
       ``select_model``.
 """
@@ -463,7 +463,7 @@ def match_energy_time(E, T):
     return E, T, False
 
 
-def energy_time_grid(ebin, negrid, tnodes):
+def build_energy_time_grid(ebin, negrid, tnodes):
     """Build the flattened energy and time evaluation grid of binned photon energies.
 
     Each photon bin gets ``negrid`` evenly spaced energies (clipped below at
@@ -661,7 +661,7 @@ def parse_time(time):
     raise ValueError('<time> parameter should be None, int/float, or a (t1, t2) interval')
 
 
-def time_quad(time, ntgrid=5):
+def build_time_quadrature(time, ntgrid=5):
     """Build time evaluation nodes and normalized averaging weights.
 
     Args:

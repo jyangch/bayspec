@@ -111,6 +111,23 @@ class SampleAnalyzer(Infer):
     sample_attribute = None
     analyzer_type = 'Sample Analysis Results'
     save_prefix = 'sample'
+    _REPLAY_EXTRA_VIEWS = frozenset(
+        {
+            'residual',
+            're_residual',
+            'prior_list',
+            'prior',
+            'logprior',
+            'pointwise_loglike',
+            'loglike_list',
+            'loglike',
+            'stat_list',
+            'stat',
+            'pseudo_residual_list',
+            'pseudo_residual',
+            'all_stat',
+        }
+    )
 
     # ---- snapshot & lifecycle ----
 
@@ -761,24 +778,6 @@ class SampleAnalyzer(Infer):
         """Evaluate the pseudo-residual vector at ``theta`` under snapshot replay."""
 
         return self._replay_call('calc_pseudo_residual', theta)
-
-    _REPLAY_EXTRA_VIEWS = frozenset(
-        {
-            'residual',
-            're_residual',
-            'prior_list',
-            'prior',
-            'logprior',
-            'pointwise_loglike',
-            'loglike_list',
-            'loglike',
-            'stat_list',
-            'stat',
-            'pseudo_residual_list',
-            'pseudo_residual',
-            'all_stat',
-        }
-    )
 
     @staticmethod
     def _wrap_replay_property(base_prop):

@@ -26,18 +26,17 @@ from scipy import special
 
 from ..util.group import build_grouping
 from ..util.info import Info
-from ..util.pgstat_marg import pgstat_marg_saturation
 from ..util.significance import pgsig_inv, ppsig_inv
 from ..util.tools import (
     SuperDict,
     WeakRefSet,
+    build_energy_time_grid,
+    build_time_quadrature,
     cached_property,
     clear_cached_property,
-    energy_time_grid,
     get_obj_name,
     json_dump,
     parse_time,
-    time_quad,
     validate_scalar,
 )
 from .response import Auxiliary, BalrogResponse, Redistribution, Response
@@ -572,11 +571,6 @@ class Data:
 
         return [np.asarray(unit.corr_bkg_efficiency, dtype=np.float64) for unit in self.data.values()]
 
-    @property
-    def pgstat_marg_saturation(self):
-
-        return [unit.pgstat_marg_saturation for unit in self.data.values()]
-
     @cached_property(lambda self: self.pvalues)
     def src_ctsrate(self):
 
@@ -945,7 +939,7 @@ class DataUnit:
     """
 
     _UNSET = object()
-    _ALLOWED_STATS = ('gstat', 'chi2', 'pstat', 'ppstat', 'cstat', 'pgstat', 'pgstat_marg')
+    _ALLOWED_STATS = ('gstat', 'chi2', 'pstat', 'ppstat', 'cstat', 'pgstat')
     # load order matters: a zero bkg derives from src, an rmf * arf rsp from rmf and arf
     _INPUT_CLASSES = MappingProxyType(
         {
@@ -965,6 +959,8 @@ class DataUnit:
             'max_bin': None,
         }
     )
+    _BINNING_OPTIONS = ('stat', 'notc', 'grpg', 'rebn')
+    _BINNING_STATE = ('qualifying', 'noticing', 'grouping', 'grouping_slice', 'rebining', 'rebining_slice')
 
     def __init__(
         self,
@@ -991,8 +987,8 @@ class DataUnit:
             arf: Optional auxiliary response.
             rsp: Optional full response; synthesized from ``rmf * arf`` if
                 missing and both are available.
-            stat: Statistic name -- ``'pgstat'``, ``'pgstat_marg'``, ``'pstat'``,
-                ``'ppstat'``, ``'cstat'``, ``'gstat'``, or ``'chi2'``.
+            stat: Statistic name -- ``'pgstat'``, ``'pstat'``, ``'ppstat'``,
+                ``'cstat'``, ``'gstat'``, or ``'chi2'``.
             notc: Optional noticing windows in channel energy.
             grpg: Optional grouping rule dict. The default threshold method
                 accepts ``min_evt``/``min_nevt``/``min_sigma``/``max_bin``.
@@ -1095,6 +1091,21 @@ class DataUnit:
         return not (self.src_ins is None or self.rsp_ins is None)
 
     @staticmethod
+    def _build_zero_background(src_ins, factor=None):
+        """Return a zeroed ``Background`` with the layout of ``src_ins`` and ``factor``."""
+
+        # Background stores its arrays by reference: copy the flags so bkg and src share no buffer
+        return Background(
+            np.zeros_like(src_ins.counts, dtype=float),
+            np.zeros_like(src_ins.errors, dtype=float),
+            src_ins.exposure,
+            copy.copy(src_ins.quality),
+            copy.copy(src_ins.grouping),
+            src_ins.backscale,
+            factor,
+        )
+
+    @staticmethod
     def _load_input(value, input_cls, label):
         """Load one input slot into ``(instance, name, file, index)``."""
 
@@ -1116,21 +1127,6 @@ class DataUnit:
         return input_cls.from_plain(file_obj, index), name, file_obj, index
 
     @staticmethod
-    def _zero_background(src_ins, factor=None):
-        """Return a zeroed ``Background`` with the layout of ``src_ins`` and ``factor``."""
-
-        # Background stores its arrays by reference: copy the flags so bkg and src share no buffer
-        return Background(
-            np.zeros_like(src_ins.counts, dtype=float),
-            np.zeros_like(src_ins.errors, dtype=float),
-            src_ins.exposure,
-            copy.copy(src_ins.quality),
-            copy.copy(src_ins.grouping),
-            src_ins.backscale,
-            factor,
-        )
-
-    @staticmethod
     def _validate_inputs(src_ins, bkg_ins, rsp_ins):
         """Verify channel-count alignment across source, background, and response."""
 
@@ -1144,19 +1140,107 @@ class DataUnit:
             if rsp_nchan != src_nchan:
                 raise ValueError(f'src and rsp channel counts do not match ({src_nchan} vs {rsp_nchan})')
 
-    def _update_params(self, reloaded):
-        """Take the ``Par`` objects of reloaded inputs, keep the existing ones otherwise."""
+    def _plan_input_reload(self, assigned_inputs):
+        """Return the slots to reload, the raw input of every slot, and the zero-bkg factor.
+
+        The slots to reload are the assigned ones plus their derived slots: a zero
+        background follows a new ``src`` and an ``rmf * arf`` response follows a
+        new ``rmf``/``arf``. The zero-bkg factor is the existing ``bf`` Par, kept
+        for a zero background rebuilt without ``bkg`` itself being assigned.
+
+        Raises:
+            ValueError: If the plan would leave a bound unit without a response.
+        """
+
+        raw_inputs = {slot: assigned_inputs.get(slot, getattr(self, f'_{slot}')) for slot in self._INPUT_CLASSES}
+        prev_params = getattr(self, 'params', None) or {}
+        zero_bkg_factor = None if 'bkg' in assigned_inputs else prev_params.get('bf')
+
+        reload_slots = set(assigned_inputs)
+        if raw_inputs['bkg'] is None and 'src' in assigned_inputs:
+            reload_slots.add('bkg')
+        if raw_inputs['rsp'] is None and ('rmf' in assigned_inputs or 'arf' in assigned_inputs):
+            reload_slots.add('rsp')
+
+        lacks_response = raw_inputs['rsp'] is None and (raw_inputs['rmf'] is None or raw_inputs['arf'] is None)
+        if lacks_response and self._has_bound_containers():
+            raise ValueError('cannot make a DataUnit incomplete while it is bound to a Data container')
+
+        return reload_slots, raw_inputs, zero_bkg_factor
+
+    def _load_planned_inputs(self, reload_slots, raw_inputs, zero_bkg_factor):
+        """Load the planned slots into a dict and validate them, leaving ``self`` untouched.
+
+        Returns:
+            dict: ``{slot: (instance, name, file_obj, index)}`` for every reloaded slot.
+        """
+
+        loaded_inputs = {}
+        candidate_ins = {slot: getattr(self, f'{slot}_ins', None) for slot in self._INPUT_CLASSES}
+        for slot, input_cls in self._INPUT_CLASSES.items():
+            if slot not in reload_slots:
+                continue
+            if raw_inputs[slot] is not None or slot == 'src':
+                loaded_inputs[slot] = self._load_input(raw_inputs[slot], input_cls, slot)
+            elif slot == 'bkg':
+                zero_bkg = self._build_zero_background(candidate_ins['src'], zero_bkg_factor)
+                loaded_inputs[slot] = (zero_bkg, None, None, None)
+            elif slot == 'rsp' and candidate_ins['rmf'] is not None and candidate_ins['arf'] is not None:
+                loaded_inputs[slot] = (candidate_ins['rmf'] * candidate_ins['arf'], None, None, None)
+            else:
+                loaded_inputs[slot] = (None, None, None, None)
+            candidate_ins[slot] = loaded_inputs[slot][0]
+        self._validate_inputs(candidate_ins['src'], candidate_ins['bkg'], candidate_ins['rsp'])
+
+        return loaded_inputs
+
+    def _update_params(self, reloaded_slots):
+        """Take the ``Par`` objects of the reloaded slots, keep the existing ones otherwise."""
 
         prev_params = getattr(self, 'params', None)
-        fresh = prev_params is None
-        params = OrderedDict() if fresh else OrderedDict(prev_params)
-        if fresh or 'src' in reloaded:
+        first_load = prev_params is None
+        params = OrderedDict() if first_load else OrderedDict(prev_params)
+        if first_load or 'src' in reloaded_slots:
             params['sf'] = self.src_ins.factor
-        if fresh or 'bkg' in reloaded:
+        if first_load or 'bkg' in reloaded_slots:
             params['bf'] = self.bkg_ins.factor
-        if fresh or 'rsp' in reloaded:
+        if first_load or 'rsp' in reloaded_slots:
             params.update(rf=self.rsp_ins.factor, ra=self.rsp_ins.ra, dec=self.rsp_ins.dec)
         self.params = params
+
+    def _commit_inputs(self, raw_inputs, loaded_inputs):
+        """Write the loaded slots to ``self``, then refresh params and binning.
+
+        An incomplete unit is cleared and warned about instead. A binning failure
+        restores the state from before the commit and re-raises.
+        """
+
+        prev_state = self.__dict__.copy()
+        for slot, (instance, name, file_obj, index) in loaded_inputs.items():
+            setattr(self, f'_{slot}', raw_inputs[slot])
+            setattr(self, f'{slot}_ins', instance)
+            setattr(self, f'{slot}_name', name)
+            setattr(self, f'{slot}_file', file_obj)
+            setattr(self, f'{slot}_ii', index)
+
+        if not self.completeness:
+            clear_cached_property(self)
+            self.qualifying = self.noticing = None
+            self.grouping = self.grouping_slice = None
+            self.rebining = self.rebining_slice = None
+            self.config = self.params = None
+            # stacklevel 3 keeps the frame the warning pointed at before _commit_inputs was split out
+            warnings.warn(f'response is missing for spectrum {self.src_name}', stacklevel=3)
+            return
+
+        self.config = OrderedDict()
+        self._update_params(loaded_inputs)
+        try:
+            self._update_binning()
+        except Exception:
+            self.__dict__.clear()
+            self.__dict__.update(prev_state)
+            raise
 
     def _update_inputs(
         self,
@@ -1176,65 +1260,14 @@ class DataUnit:
         unchanged.
         """
 
-        assigned = {
-            key: value
-            for key, value in zip(self._INPUT_CLASSES, (src, bkg, rmf, arf, rsp), strict=True)
+        assigned_inputs = {
+            slot: value
+            for slot, value in zip(self._INPUT_CLASSES, (src, bkg, rmf, arf, rsp), strict=True)
             if value is not self._UNSET
         }
-        raw = {key: assigned.get(key, getattr(self, f'_{key}')) for key in self._INPUT_CLASSES}
-        # a zero bkg rebuilt for a new src keeps the bf Par unless bkg itself is assigned
-        kept_bf = None if 'bkg' in assigned else (getattr(self, 'params', None) or {}).get('bf')
-        if raw['bkg'] is None and 'src' in assigned:
-            assigned['bkg'] = None
-        if raw['rsp'] is None and ('rmf' in assigned or 'arf' in assigned):
-            assigned['rsp'] = None
-
-        if raw['rsp'] is None and (raw['rmf'] is None or raw['arf'] is None) and self._has_bound_containers():
-            raise ValueError('cannot make a DataUnit incomplete while it is bound to a Data container')
-
-        # ---- load the assigned slots into locals and validate ----
-        loaded = {}
-        ins = {key: getattr(self, f'{key}_ins', None) for key in self._INPUT_CLASSES}
-        for key, input_cls in self._INPUT_CLASSES.items():
-            if key not in assigned:
-                continue
-            if raw[key] is not None or key == 'src':
-                loaded[key] = self._load_input(raw[key], input_cls, key)
-            elif key == 'bkg':
-                loaded[key] = (self._zero_background(ins['src'], kept_bf), None, None, None)
-            elif key == 'rsp' and ins['rmf'] is not None and ins['arf'] is not None:
-                loaded[key] = (ins['rmf'] * ins['arf'], None, None, None)
-            else:
-                loaded[key] = (None, None, None, None)
-            ins[key] = loaded[key][0]
-        self._validate_inputs(ins['src'], ins['bkg'], ins['rsp'])
-
-        # ---- commit; a binning failure restores the previous state ----
-        saved_state = self.__dict__.copy()
-        for key, (instance, name, file_obj, index) in loaded.items():
-            setattr(self, f'_{key}', raw[key])
-            setattr(self, f'{key}_ins', instance)
-            setattr(self, f'{key}_name', name)
-            setattr(self, f'{key}_file', file_obj)
-            setattr(self, f'{key}_ii', index)
-
-        if not self.completeness:
-            clear_cached_property(self)
-            self.qualifying = self.noticing = None
-            self.grouping = self.grouping_slice = None
-            self.rebining = self.rebining_slice = None
-            self.config = self.params = None
-            warnings.warn(f'response is missing for spectrum {self.src_name}', stacklevel=2)
-            return
-
-        self.config = OrderedDict()
-        self._update_params(loaded)
-        try:
-            self._update_binning()
-        except Exception:
-            self.__dict__.clear()
-            self.__dict__.update(saved_state)
-            raise
+        reload_slots, raw_inputs, zero_bkg_factor = self._plan_input_reload(assigned_inputs)
+        loaded_inputs = self._load_planned_inputs(reload_slots, raw_inputs, zero_bkg_factor)
+        self._commit_inputs(raw_inputs, loaded_inputs)
 
     @property
     def stat(self):
@@ -1312,6 +1345,31 @@ class DataUnit:
 
         return [lo_val, hi_val]
 
+    @staticmethod
+    def _merge_intervals(bins):
+        """Merge overlapping intervals, returning them sorted and disjoint.
+
+        Args:
+            bins: Iterable of ``[low, high]`` intervals; may be ``None``.
+
+        Returns:
+            A list of merged ``[low, high]`` intervals.
+        """
+
+        if bins is None or len(bins) == 0:
+            return []
+
+        sorted_bins = sorted(bins, key=lambda x: x[0])
+
+        res = []
+        for current in sorted_bins:
+            if not res or current[0] > res[-1][1]:
+                res.append(list(current[:2]))
+            else:
+                res[-1][1] = max(res[-1][1], current[1])
+
+        return res
+
     @classmethod
     def _parse_notc(cls, value):
 
@@ -1327,13 +1385,17 @@ class DataUnit:
 
         if isinstance(notc[0], (list, tuple, np.ndarray)):
             pairs = [cls._validate_notc_pair(item) for item in notc]
-            return cls._union(pairs)
+            return cls._merge_intervals(pairs)
 
         return [cls._validate_notc_pair(notc)]
 
     @classmethod
-    def _parse_grouping_rule(cls, value, label):
-        """Copy a ``grpg``/``rebn`` rule dict, rejecting unknown keys."""
+    def _parse_grpg(cls, value, label='grpg'):
+        """Copy a ``grpg`` rule dict, rejecting unknown keys.
+
+        ``label`` names the option in error messages; :meth:`_parse_rebn` reuses
+        this parser with ``label='rebn'``.
+        """
 
         if value is None:
             return None
@@ -1349,47 +1411,55 @@ class DataUnit:
 
         return dict(value)
 
+    @classmethod
+    def _parse_rebn(cls, value):
+        """Copy a ``rebn`` rule dict; it takes the same keys as ``grpg``."""
+
+        return cls._parse_grpg(value, label='rebn')
+
     def _resolve_qual(self):
         """Compute per-channel quality flags from the loaded source spectrum."""
 
         return list(np.array(self.src_ins.quality) == 0)
+
+    @staticmethod
+    def _notice(chbin, notc=None):
+        """Return per-channel ``True``/``False`` flags for inclusion in the fit.
+
+        Args:
+            chbin: ``(nchan, 2)`` channel energy bin edges.
+            notc: Parsed noticing windows, a list of ``[low, high]`` pairs as
+                returned by :meth:`_parse_notc`; ``None`` notices everything.
+
+        Returns:
+            A list of booleans aligned with ``chbin`` rows.
+        """
+
+        windows = [[np.min(chbin), np.max(chbin)]] if notc is None else notc
+
+        flag = np.zeros(len(chbin), dtype=bool)
+        for low, upp in windows:
+            flag |= (chbin[:, 0] >= low) & (chbin[:, 1] <= upp)
+
+        return flag.tolist()
 
     def _resolve_notc(self, notc):
         """Compute per-channel noticing flags for the normalised ``notc`` windows."""
 
         return self._notice(self.rsp_ins.chbin, notc)
 
-    def _resolve_grpg(self, grpg, stat, notc, qualifying, noticing):
-        """Build candidate fit grouping flags and slices."""
+    def _build_grouping(self, grpg, stat, qualifying, noticing):
+        """Build fit grouping flags from a ``grpg`` rule dict via ``build_grouping``.
 
-        if not np.any(np.array(qualifying) & np.array(noticing)):
-            raise ValueError(
-                f'no channel is both quality-good and noticed for notc={notc}; '
-                "check the <notc> energy range against this unit's response/PHA quality flags"
-            )
+        :meth:`_build_rebining` reuses it for the ``rebn`` rule.
+        """
 
-        grouping = self.src_ins.grouping if grpg is None else self._build_grouping(grpg, stat, qualifying, noticing)
-        grouping_slice = self._get_grouping_slice(qualifying, noticing, grouping)
-
-        return grouping, grouping_slice
-
-    def _resolve_rebn(self, rebn, stat, qualifying, noticing, grouping):
-        """Build candidate plot rebinning flags and slices."""
-
-        rebining = grouping if rebn is None else self._build_grouping(rebn, stat, qualifying, noticing)
-        rebining_slice = self._get_grouping_slice(qualifying, noticing, rebining)
-
-        return rebining, rebining_slice
-
-    def _build_grouping(self, gr_params, stat, qualifying, noticing):
-        """Run ``build_grouping`` for a ``grpg`` or ``rebn`` parameter dict."""
-
-        params = {**self._GROUPING_DEFAULTS, **gr_params}
+        rule = {**self._GROUPING_DEFAULTS, **grpg}
         if isinstance(getattr(self, 'params', None), dict):
             self._sync_rsp_sky_pars()
 
         if (
-            params['method'] == 'optimal'
+            rule['method'] == 'optimal'
             and isinstance(self.rsp_ins, BalrogResponse)
             and not (self.rsp_ins.ra.frozen and self.rsp_ins.dec.frozen)
         ):
@@ -1408,18 +1478,149 @@ class DataUnit:
             self.bkg_ins.exposure,
             self.src_ins.backscale,
             self.bkg_ins.backscale,
-            method=params['method'],
-            rsp_fwhm=(self.rsp_ins.channel_fwhm if params['method'] == 'optimal' else None),
-            min_evt=params['min_evt'],
-            min_nevt=params['min_nevt'],
-            min_sigma=params['min_sigma'],
-            max_bin=params['max_bin'],
+            method=rule['method'],
+            rsp_fwhm=(self.rsp_ins.channel_fwhm if rule['method'] == 'optimal' else None),
+            min_evt=rule['min_evt'],
+            min_nevt=rule['min_nevt'],
+            min_sigma=rule['min_sigma'],
+            max_bin=rule['max_bin'],
             stat=stat,
             valid=valid_flags,
         )
 
-    def _validate_binning(self, stat, grouping_slice):
-        """Validate candidate binned data quality against the fit statistic.
+    def _build_rebining(self, rebn, stat, qualifying, noticing):
+        """Build plot rebinning flags from a ``rebn`` rule dict; it groups like ``grpg``."""
+
+        return self._build_grouping(rebn, stat, qualifying, noticing)
+
+    @staticmethod
+    def _get_grouping_slice(qualifying, noticing, grouping):
+        """Return the ``[start, stop)`` slices of the groups whose channels are all valid.
+
+        A group starts at a channel flagged ``1`` and runs over the following
+        channels flagged ``-1``. It is kept only if every channel in it is both
+        qualifying and noticed. :meth:`_get_rebining_slice` reuses it for the
+        ``rebining`` flags.
+
+        Args:
+            qualifying: Per-channel qualifying flags.
+            noticing: Per-channel noticing flags.
+            grouping: Per-channel grouping flags.
+
+        Returns:
+            An integer array of shape ``(ngroup, 2)``.
+        """
+
+        valid = np.array(qualifying) & np.array(noticing)
+        group_slices = []
+
+        i = 0
+        while i < len(grouping):
+            if grouping[i] != 1:
+                i += 1
+                continue
+
+            start = i
+            stop = i + 1
+            while stop < len(grouping) and grouping[stop] == -1:
+                stop += 1
+
+            if np.all(valid[start:stop]):
+                group_slices.append([start, stop])
+
+            i = stop
+
+        return np.array(group_slices, dtype=int).reshape(-1, 2)
+
+    @classmethod
+    def _get_rebining_slice(cls, qualifying, noticing, rebining):
+        """Return the ``[start, stop)`` slices of the valid plot rebinning groups."""
+
+        return cls._get_grouping_slice(qualifying, noticing, rebining)
+
+    def _resolve_grpg(self, grpg, stat, notc, qualifying, noticing):
+        """Build candidate fit grouping flags and slices."""
+
+        if not np.any(np.array(qualifying) & np.array(noticing)):
+            raise ValueError(
+                f'no channel is both quality-good and noticed for notc={notc}; '
+                "check the <notc> energy range against this unit's response/PHA quality flags"
+            )
+
+        grouping = self.src_ins.grouping if grpg is None else self._build_grouping(grpg, stat, qualifying, noticing)
+        grouping_slice = self._get_grouping_slice(qualifying, noticing, grouping)
+
+        return grouping, grouping_slice
+
+    def _resolve_rebn(self, rebn, stat, qualifying, noticing, grouping):
+        """Build candidate plot rebinning flags and slices."""
+
+        rebining = grouping if rebn is None else self._build_rebining(rebn, stat, qualifying, noticing)
+        rebining_slice = self._get_rebining_slice(qualifying, noticing, rebining)
+
+        return rebining, rebining_slice
+
+    def _parse_binning_options(self, assigned_options):
+        """Return every binning option parsed, taking the current value where unassigned."""
+
+        parsers = {
+            'stat': self._parse_stat,
+            'notc': self._parse_notc,
+            'grpg': self._parse_grpg,
+            'rebn': self._parse_rebn,
+        }
+
+        return {name: parse(assigned_options.get(name, getattr(self, f'_{name}'))) for name, parse in parsers.items()}
+
+    def _set_binning_options(self, options):
+        """Store the parsed binning options on their backing fields."""
+
+        for name in self._BINNING_OPTIONS:
+            setattr(self, f'_{name}', options[name])
+
+    def _resolve_binning(self, assigned_names, options):
+        """Compute the candidate binning state, recomputing only what the assignment affects.
+
+        With nothing assigned everything is rebuilt. A new ``notc`` redoes the
+        noticing and both groupings; a new ``stat`` redoes each grouping that has a
+        rule, since thresholds such as ``min_sigma`` depend on it; a new fit grouping
+        also redoes a rebining that mirrors it (``rebn=None``).
+        """
+
+        rebuild_all = not assigned_names
+        need_notc = rebuild_all or 'notc' in assigned_names
+        need_grpg = need_notc or 'grpg' in assigned_names or ('stat' in assigned_names and options['grpg'] is not None)
+        need_rebn = (
+            need_notc
+            or 'rebn' in assigned_names
+            or (need_grpg and options['rebn'] is None)
+            or ('stat' in assigned_names and options['rebn'] is not None)
+        )
+
+        qualifying = self._resolve_qual() if rebuild_all else self.qualifying
+        noticing = self._resolve_notc(options['notc']) if need_notc else self.noticing
+        grouping, grouping_slice = (
+            self._resolve_grpg(options['grpg'], options['stat'], options['notc'], qualifying, noticing)
+            if need_grpg
+            else (self.grouping, self.grouping_slice)
+        )
+        rebining, rebining_slice = (
+            self._resolve_rebn(options['rebn'], options['stat'], qualifying, noticing, grouping)
+            if need_rebn
+            else (self.rebining, self.rebining_slice)
+        )
+
+        return {
+            'qualifying': qualifying,
+            'noticing': noticing,
+            'grouping': grouping,
+            'grouping_slice': grouping_slice,
+            'rebining': rebining,
+            'rebining_slice': rebining_slice,
+        }
+
+    def _validate_grouping(self, stat, grouping_slice):
+        """Validate the candidate fit grouping against the fit statistic.
 
         Reads neither cached properties nor the committed binning state.
         """
@@ -1441,85 +1642,53 @@ class DataUnit:
                     'instead.'
                 )
 
-    def _clear_rebin_cache(self):
+    def _commit_binning(self, options, binning_state, rebuild_all):
+        """Write the options and state to ``self``, clear the caches if needed, and notify."""
 
-        cache_names = [
-            key.removeprefix('_cached_')
-            for key in list(vars(self))
-            if key.startswith('_cached_') and not key.startswith('_cached_dep_') and '_re_' in key
-        ]
-        if cache_names:
-            clear_cached_property(self, *cache_names)
-
-    def _update_binning(self, *, stat=_UNSET, notc=_UNSET, grpg=_UNSET, rebn=_UNSET):
-        """Compute and validate candidate binning, then commit atomically."""
-
-        new_stat = self._parse_stat(self._stat if stat is self._UNSET else stat)
-        new_notc = self._parse_notc(self._notc if notc is self._UNSET else notc)
-        new_grpg = self._parse_grouping_rule(self._grpg if grpg is self._UNSET else grpg, 'grpg')
-        new_rebn = self._parse_grouping_rule(self._rebn if rebn is self._UNSET else rebn, 'rebn')
-
-        if not self.completeness:
-            self._stat, self._notc = new_stat, new_notc
-            self._grpg, self._rebn = new_grpg, new_rebn
-            return
-
-        rebuild_all = stat is self._UNSET and notc is self._UNSET and grpg is self._UNSET and rebn is self._UNSET
-        rebin_only = not rebuild_all and stat is self._UNSET and notc is self._UNSET and grpg is self._UNSET
-
-        need_notc = rebuild_all or notc is not self._UNSET
-        need_grpg = (
-            rebuild_all or need_notc or grpg is not self._UNSET or (stat is not self._UNSET and new_grpg is not None)
-        )
-        need_rebn = (
+        # any change clears every cache, so no cache has to declare its dependence on the rebining
+        binning_changed = (
             rebuild_all
-            or need_notc
-            or rebn is not self._UNSET
-            or (need_grpg and new_rebn is None)
-            or (stat is not self._UNSET and new_rebn is not None)
+            or options['stat'] != self._stat
+            or any(
+                getattr(self, name) is None or not np.array_equal(binning_state[name], getattr(self, name))
+                for name in ('grouping_slice', 'rebining_slice')
+            )
         )
 
-        qualifying = self._resolve_qual() if rebuild_all else self.qualifying
-        noticing = self._resolve_notc(new_notc) if need_notc else self.noticing
+        self._set_binning_options(options)
+        for name in self._BINNING_STATE:
+            setattr(self, name, binning_state[name])
 
-        grouping, grouping_slice = (
-            self._resolve_grpg(new_grpg, new_stat, new_notc, qualifying, noticing)
-            if need_grpg
-            else (self.grouping, self.grouping_slice)
-        )
-        rebining, rebining_slice = (
-            self._resolve_rebn(new_rebn, new_stat, qualifying, noticing, grouping)
-            if need_rebn
-            else (self.rebining, self.rebining_slice)
-        )
-
-        if not rebin_only:
-            self._validate_binning(stat=new_stat, grouping_slice=grouping_slice)
-
-        fit_changed = (
-            rebuild_all
-            or new_stat != self._stat
-            or self.grouping_slice is None
-            or not np.array_equal(grouping_slice, self.grouping_slice)
-        )
-        rebin_changed = (
-            fit_changed or self.rebining_slice is None or not np.array_equal(rebining_slice, self.rebining_slice)
-        )
-
-        self._stat, self._notc = new_stat, new_notc
-        self._grpg, self._rebn = new_grpg, new_rebn
-
-        self.qualifying = qualifying
-        self.noticing = noticing
-        self.grouping, self.grouping_slice = grouping, grouping_slice
-        self.rebining, self.rebining_slice = rebining, rebining_slice
-
-        if fit_changed:
+        if binning_changed:
             clear_cached_property(self)
-        elif rebin_changed:
-            self._clear_rebin_cache()
 
         self._notify_containers()
+
+    def _update_binning(self, *, stat=_UNSET, notc=_UNSET, grpg=_UNSET, rebn=_UNSET):
+        """Parse the binning options, compute and validate the candidate state, then commit.
+
+        Binning here is the channel state set jointly by ``stat``, ``notc``,
+        ``grpg`` and ``rebn``: the qualifying and noticing flags, the fit grouping
+        and the plot rebining. Only the parts affected by the assigned options are
+        recomputed; any change clears every cached property. A failure before the
+        commit leaves the unit unchanged.
+        """
+
+        assigned_options = {
+            name: value
+            for name, value in zip(self._BINNING_OPTIONS, (stat, notc, grpg, rebn), strict=True)
+            if value is not self._UNSET
+        }
+        options = self._parse_binning_options(assigned_options)
+        if not self.completeness:
+            self._set_binning_options(options)
+            return
+
+        binning_state = self._resolve_binning(set(assigned_options), options)
+        # a plot-only rebining keeps the fit grouping that was validated before
+        if set(assigned_options) != {'rebn'}:
+            self._validate_grouping(stat=options['stat'], grouping_slice=binning_state['grouping_slice'])
+        self._commit_binning(options, binning_state, rebuild_all=not assigned_options)
 
     @property
     def time(self):
@@ -1607,8 +1776,8 @@ class DataUnit:
 
         self._stat = self._parse_stat(self._stat)
         self._notc = self._parse_notc(self._notc)
-        self._grpg = self._parse_grouping_rule(self._grpg, 'grpg')
-        self._rebn = self._parse_grouping_rule(self._rebn, 'rebn')
+        self._grpg = self._parse_grpg(self._grpg)
+        self._rebn = self._parse_rebn(self._rebn)
         self._time = parse_time(self._time)
         self._negrid = self._parse_negrid(self._negrid)
         self._ntgrid = self._parse_ntgrid(self._ntgrid)
@@ -1798,17 +1967,17 @@ class DataUnit:
     @cached_property()
     def tnodes(self):
 
-        return time_quad(self.time, self.ntgrid)[0]
+        return build_time_quadrature(self.time, self.ntgrid)[0]
 
     @cached_property()
     def tweights(self):
 
-        return time_quad(self.time, self.ntgrid)[1]
+        return build_time_quadrature(self.time, self.ntgrid)[1]
 
     @cached_property()
     def _energy_time_grid(self):
 
-        return energy_time_grid(self.ebin, self.negrid, self.tnodes)
+        return build_energy_time_grid(self.ebin, self.negrid, self.tnodes)
 
     @property
     def egrid(self):
@@ -1834,6 +2003,42 @@ class DataUnit:
     def alpha(self):
 
         return self.src_efficiency / self.bkg_efficiency
+
+    @staticmethod
+    def _group_counts(counts, slices):
+        """Sum per-channel counts across grouped channel slices."""
+
+        cts_cumsum = np.r_[0, np.cumsum(counts)]
+        starts, stops = slices.T
+
+        return cts_cumsum[stops] - cts_cumsum[starts]
+
+    @staticmethod
+    def _group_errors(errors, slices):
+        """Propagate per-channel errors in quadrature across grouped channel slices."""
+
+        err_cumsum = np.r_[0, np.cumsum(errors**2)]
+        starts, stops = slices.T
+
+        return np.sqrt(err_cumsum[stops] - err_cumsum[starts])
+
+    @staticmethod
+    def _group_chbin(chbin, slices):
+        """Combine channel bin edges across grouped channel slices."""
+
+        ch_left = chbin[slices[:, 0], 0]
+        ch_right = chbin[slices[:, 1] - 1, 1]
+
+        return np.column_stack([ch_left, ch_right])
+
+    @staticmethod
+    def _group_drm(drm, slices):
+        """Sum response matrix columns across grouped channel slices."""
+
+        drm_cumsum = np.hstack([np.zeros((drm.shape[0], 1), dtype=float), np.cumsum(drm, axis=1, dtype=float)])
+        starts, stops = slices.T
+
+        return drm_cumsum[:, stops] - drm_cumsum[:, starts]
 
     @cached_property()
     def src_counts(self):
@@ -1946,28 +2151,6 @@ class DataUnit:
     def corr_bkg_efficiency(self):
 
         return self.bkg_efficiency * self.params['bf'].value
-
-    @cached_property(
-        lambda self: tuple(factor.value if factor.frozen else None for factor in (self.params['sf'], self.params['bf']))
-    )
-    def pgstat_marg_saturation(self):
-        """Saturated offset for ``stat='pgstat_marg'``; ``None`` for other statistics.
-
-        Computed once from the current exposures and kept while sf/bf keep their frozen
-        values. A free factor keeps its first value; the statistic then rejects exposures
-        that differ from those used here.
-        """
-
-        if self.stat != 'pgstat_marg':
-            return None
-
-        return pgstat_marg_saturation(
-            self.src_counts,
-            self.bkg_counts,
-            self.corr_src_efficiency,
-            self.corr_bkg_efficiency,
-            self.bkg_errors,
-        )
 
     @cached_property(lambda self: self.pvalues[0])
     def src_ctsrate(self):
@@ -2118,13 +2301,13 @@ class DataUnit:
 
         return self.net_counts_upperlimit(cl) / self.corr_src_efficiency
 
-    def _pp_net_counts_significance_limit(self, sig):
+    def _calc_pp_net_counts_significance_limit(self, sig):
 
         background = np.sum(self.bkg_counts)
 
         return ppsig_inv(sig, background, self.alpha) - self.alpha * background
 
-    def _pg_net_counts_significance_limit(self, sig):
+    def _calc_pg_net_counts_significance_limit(self, sig):
 
         background = np.sum(self.bkg_counts) * self.alpha
         background_error = np.sqrt(np.sum(self.bkg_errors**2)) * self.alpha
@@ -2135,10 +2318,9 @@ class DataUnit:
     def _significance_limit_calculators(self):
         return MappingProxyType(
             {
-                'ppstat': self._pp_net_counts_significance_limit,
-                'cstat': self._pp_net_counts_significance_limit,
-                'pgstat': self._pg_net_counts_significance_limit,
-                'pgstat_marg': self._pg_net_counts_significance_limit,
+                'ppstat': self._calc_pp_net_counts_significance_limit,
+                'cstat': self._calc_pp_net_counts_significance_limit,
+                'pgstat': self._calc_pg_net_counts_significance_limit,
             }
         )
 
@@ -2176,8 +2358,7 @@ class DataUnit:
         except KeyError as exc:
             raise ValueError(
                 'net-count significance limits require a Poisson source statistic '
-                "with a background significance model ('ppstat', 'cstat', 'pgstat' or "
-                "'pgstat_marg')"
+                "with a background significance model ('ppstat', 'cstat' or 'pgstat')"
             ) from exc
 
         return calculator(sig)
@@ -2230,119 +2411,3 @@ class DataUnit:
             f'{self.info.html_table}'
             f'</details>'
         )
-
-    @staticmethod
-    def _union(bins):
-        """Merge overlapping intervals, returning them sorted and disjoint.
-
-        Args:
-            bins: Iterable of ``[low, high]`` intervals; may be ``None``.
-
-        Returns:
-            A list of merged ``[low, high]`` intervals.
-        """
-
-        if bins is None or len(bins) == 0:
-            return []
-
-        sorted_bins = sorted(bins, key=lambda x: x[0])
-
-        res = []
-        for current in sorted_bins:
-            if not res or current[0] > res[-1][1]:
-                res.append(list(current[:2]))
-            else:
-                res[-1][1] = max(res[-1][1], current[1])
-
-        return res
-
-    @staticmethod
-    def _notice(chbin, notc=None):
-        """Return per-channel ``True``/``False`` flags for inclusion in the fit.
-
-        Args:
-            chbin: ``(nchan, 2)`` channel energy bin edges.
-            notc: Parsed noticing windows, a list of ``[low, high]`` pairs as
-                returned by :meth:`_parse_notc`; ``None`` notices everything.
-
-        Returns:
-            A list of booleans aligned with ``chbin`` rows.
-        """
-
-        windows = [[np.min(chbin), np.max(chbin)]] if notc is None else notc
-
-        flag = np.zeros(len(chbin), dtype=bool)
-        for low, upp in windows:
-            flag |= (chbin[:, 0] >= low) & (chbin[:, 1] <= upp)
-
-        return flag.tolist()
-
-    @staticmethod
-    def _get_grouping_slice(qualifying, noticing, grouping):
-        """Get the slice of the grouping array that are qualifying and noticing.
-
-        Args:
-            qualifying: Per-channel qualifying flags.
-            noticing: Per-channel noticing flags.
-            grouping: Per-channel grouping flags.
-
-        Returns:
-            A numpy array of ``[start, stop]`` pair of the grouping array that are qualifying and noticing.
-        """
-
-        valid = np.array(qualifying) & np.array(noticing)
-        slice = []
-
-        i = 0
-        while i < len(grouping):
-            if grouping[i] != 1:
-                i += 1
-                continue
-
-            start = i
-            stop = i + 1
-            while stop < len(grouping) and grouping[stop] == -1:
-                stop += 1
-
-            if np.all(valid[start:stop]):
-                slice.append([start, stop])
-
-            i = stop
-
-        return np.array(slice, dtype=int).reshape(-1, 2)
-
-    @staticmethod
-    def _group_counts(counts, slices):
-        """Sum per-channel counts across grouped channel slices."""
-
-        cts_cumsum = np.r_[0, np.cumsum(counts)]
-        starts, stops = slices.T
-
-        return cts_cumsum[stops] - cts_cumsum[starts]
-
-    @staticmethod
-    def _group_errors(errors, slices):
-        """Propagate per-channel errors in quadrature across grouped channel slices."""
-
-        err_cumsum = np.r_[0, np.cumsum(errors**2)]
-        starts, stops = slices.T
-
-        return np.sqrt(err_cumsum[stops] - err_cumsum[starts])
-
-    @staticmethod
-    def _group_chbin(chbin, slices):
-        """Combine channel bin edges across grouped channel slices."""
-
-        ch_left = chbin[slices[:, 0], 0]
-        ch_right = chbin[slices[:, 1] - 1, 1]
-
-        return np.column_stack([ch_left, ch_right])
-
-    @staticmethod
-    def _group_drm(drm, slices):
-        """Sum response matrix columns across grouped channel slices."""
-
-        drm_cumsum = np.hstack([np.zeros((drm.shape[0], 1), dtype=float), np.cumsum(drm, axis=1, dtype=float)])
-        starts, stops = slices.T
-
-        return drm_cumsum[:, stops] - drm_cumsum[:, starts]

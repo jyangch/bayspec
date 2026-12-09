@@ -52,6 +52,8 @@ class Infer:
             use the built-in implementation.
     """
 
+    _HIDDEN_PAR_COLUMNS = ('Posterior', 'Mates', 'Frozen')
+
     def __init__(self, pairs=None):
         """Build an inference container with the given ``(Data, Model)`` pairs.
 
@@ -457,8 +459,6 @@ class Infer:
         all_config = self.all_config.copy()
 
         return Info.from_list_dict(all_config)
-
-    _HIDDEN_PAR_COLUMNS = ('Posterior', 'Mates', 'Frozen')
 
     @classmethod
     def _par_columns(cls, rows, *extra_hidden):

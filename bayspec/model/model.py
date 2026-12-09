@@ -21,11 +21,11 @@ from ..util.param import Cfg, Par
 from ..util.prior import unif
 from ..util.tools import (
     SuperDict,
-    energy_time_grid,
+    build_energy_time_grid,
+    build_time_quadrature,
     json_dump,
     parse_time,
     sample_statistic,
-    time_quad,
     trapz_1d,
     trapz_2d,
 )
@@ -375,12 +375,12 @@ class Model:
         negrid = DataUnit._parse_negrid(negrid)
 
         parsed_time = parse_time(time)
-        tnodes, tweights = time_quad(parsed_time, ntgrid)
+        tnodes, tweights = build_time_quadrature(parsed_time, ntgrid)
         if isinstance(parsed_time, tuple) and not self._valid_time_interval(*parsed_time):
             nan = np.full(response.drm.shape[1], np.nan, dtype=float)
             return nan, nan.copy()
 
-        egrid, tgrid = energy_time_grid(response.phbin, negrid, tnodes)
+        egrid, tgrid = build_energy_time_grid(response.phbin, negrid, tnodes)
         phtflux = self.integ(egrid, tgrid, negrid, tweights)
         ctsrate = np.dot(phtflux, response.drm)
         ctsspec = ctsrate / response.chbin_width
@@ -754,7 +754,7 @@ class Model:
             raise ValueError(f'emin should be > 0 for the log energy grid, got {emin}')
 
         parsed_time = parse_time(time)
-        tnodes, tweights = time_quad(parsed_time, ntgrid)
+        tnodes, tweights = build_time_quadrature(parsed_time, ntgrid)
         if isinstance(parsed_time, tuple) and not self._valid_time_interval(*parsed_time):
             return np.nan
 

@@ -18,7 +18,7 @@ import toml
 
 from ....util.param import Cfg, Par
 from ....util.prior import unif
-from ....util.tools import cached_property, energy_time_grid, match_energy_time, parse_time, validate_scalar
+from ....util.tools import build_energy_time_grid, cached_property, match_energy_time, parse_time, validate_scalar
 from ...model import Additive
 from ...physics.radiation import (
     MIN_N_EATS,
@@ -745,7 +745,7 @@ class eatssync(_SynchrotronAdditive):
             if not is_valid:
                 continue
             ebin = response_list[j].phbin
-            egrid, tgrid = energy_time_grid(ebin, negrid, (ti,))
+            egrid, tgrid = build_energy_time_grid(ebin, negrid, (ti,))
             egrids.append(egrid)
             tgrids.append(tgrid)
             valid_entries.append((pos, ebin.shape[0], j))
