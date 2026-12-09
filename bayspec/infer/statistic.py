@@ -134,7 +134,7 @@ def _sign(delta):
 
 
 @nb.njit(cache=True, fastmath=True)
-def _gstat_core(S, B, m, ts, tb, sigma_S, sigma_B):
+def _calc_gstat_nb(S, B, m, ts, tb, sigma_S, sigma_B):
     """Numba kernel for pointwise ``Gstat`` likelihood and residual sign."""
 
     n = S.shape[0]
@@ -170,7 +170,7 @@ def _gstat_core(S, B, m, ts, tb, sigma_S, sigma_B):
 
 
 @nb.njit(cache=True, fastmath=True)
-def _pstat_core(S, m, ts):
+def _calc_pstat_nb(S, m, ts):
     """Numba kernel for pointwise pure-Poisson likelihood and residual sign."""
 
     n = S.shape[0]
@@ -191,7 +191,7 @@ def _pstat_core(S, m, ts):
 
 
 @nb.njit(cache=True, fastmath=True)
-def _ppstat_core(S, B, m, ts, tb):
+def _calc_ppstat_nb(S, B, m, ts, tb):
     """Numba kernel for ``PPstat``/``cstat``: Poisson source + Poisson background.
 
     Profiles out the true background rate ``b`` per bin via the standard
@@ -233,7 +233,7 @@ def _ppstat_core(S, B, m, ts, tb):
 
 
 @nb.njit(cache=True, fastmath=True)
-def _pgstat_core(S, B, m, ts, tb, sigma_B):
+def _calc_pgstat_nb(S, B, m, ts, tb, sigma_B):
     """Numba kernel for ``PGstat``: Poisson source + Gaussian background.
 
     Profiles the background rate via the quadratic closed-form used in
@@ -328,7 +328,7 @@ class Statistic:
     def Gstat(**kwargs):
         """Return the pointwise Gaussian statistic result."""
 
-        pointwise_loglike, pointwise_sign = _gstat_core(
+        pointwise_loglike, pointwise_sign = _calc_gstat_nb(
             kwargs['S'],
             kwargs['B'],
             kwargs['m'],
@@ -345,7 +345,7 @@ class Statistic:
     def Pstat(**kwargs):
         """Return the pointwise pure-Poisson statistic result."""
 
-        pointwise_loglike, pointwise_sign = _pstat_core(kwargs['S'], kwargs['m'], kwargs['ts'])
+        pointwise_loglike, pointwise_sign = _calc_pstat_nb(kwargs['S'], kwargs['m'], kwargs['ts'])
 
         return StatisticResult(pointwise_loglike, pointwise_sign)
 
@@ -354,7 +354,7 @@ class Statistic:
     def PPstat(**kwargs):
         """Return the pointwise profiled Poisson-Poisson result."""
 
-        pointwise_loglike, pointwise_sign = _ppstat_core(
+        pointwise_loglike, pointwise_sign = _calc_ppstat_nb(
             kwargs['S'], kwargs['B'], kwargs['m'], kwargs['ts'], kwargs['tb']
         )
         return StatisticResult(pointwise_loglike, pointwise_sign)
@@ -364,7 +364,7 @@ class Statistic:
     def PGstat(**kwargs):
         """Return the pointwise profiled Poisson-Gaussian result."""
 
-        pointwise_loglike, pointwise_sign = _pgstat_core(
+        pointwise_loglike, pointwise_sign = _calc_pgstat_nb(
             kwargs['S'],
             kwargs['B'],
             kwargs['m'],

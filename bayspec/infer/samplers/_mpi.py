@@ -39,7 +39,7 @@ def _parse_int_env(names):
     return None
 
 
-def _mpi_env_active():
+def _is_mpi_active():
     """Return True when the current process appears to run under MPI."""
 
     if 'mpi4py.MPI' in sys.modules:
@@ -65,7 +65,7 @@ def get_mpi_context():
         env_size = _parse_int_env(('SLURM_NTASKS',))
     multi_rank_env = (env_size is not None and env_size > 1) or (env_rank is not None and env_rank > 0)
 
-    if not multi_rank_env and not _mpi_env_active():
+    if not multi_rank_env and not _is_mpi_active():
         return None, 0, 1
 
     try:

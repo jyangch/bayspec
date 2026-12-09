@@ -111,7 +111,7 @@ _AT_PAR = {
 }
 
 
-def _rgba(color, opacity=1.0):
+def _color_to_rgba(color, opacity=1.0):
     """Convert a matplotlib color plus opacity into a Plotly ``rgba`` string."""
 
     rgba = mpl.colors.to_rgba(color)
@@ -127,7 +127,7 @@ def _check_ploter(ploter, supported=('plotly', 'matplotlib')):
         raise ValueError(f'unsupported ploter: {ploter}, expected one of {supported}')
 
 
-def _style_entry(style, supported):
+def _get_style_entry(style, supported):
     """Return ``(quantity, ylabel)`` for ``style``, which must be in ``supported``."""
 
     if style not in supported:
@@ -136,7 +136,7 @@ def _style_entry(style, supported):
     return _STYLE[style]
 
 
-def _range_index(mean, value_range):
+def _find_range_index(mean, value_range):
     """Return indices of ``mean`` inside the closed ``value_range`` (all if ``None``)."""
 
     if value_range is None:
@@ -145,7 +145,7 @@ def _range_index(mean, value_range):
     return np.where((mean >= value_range[0]) & (mean <= value_range[1]))[0]
 
 
-def _mpl_axes():
+def _create_mpl_axes():
     """Create a single-axis matplotlib figure in the shared style; return ``(fig, ax)``."""
 
     apply_plt_rcparams()
@@ -167,7 +167,7 @@ def _style_axes(ax, labelbottom=True):
     ax.tick_params(axis='y', which='both', labelleft=True, labelright=False)
 
 
-def _plotly_layout(fig, height=600):
+def _apply_plotly_layout(fig, height=600):
     """Apply the shared white template, size and legend anchor to ``fig``."""
 
     fig.update_layout(
@@ -193,7 +193,7 @@ class Plot:
     def get_rgb(color, opacity=1.0):
         """Convert a matplotlib color plus opacity into a Plotly ``rgba`` string."""
 
-        return _rgba(color, opacity)
+        return _color_to_rgba(color, opacity)
 
     @staticmethod
     def spectrum(cls, ploter='plotly'):
@@ -232,10 +232,10 @@ class Plot:
 
             fig.update_xaxes(title_text='Channel')
             fig.update_yaxes(title_text='Counts', type='log')
-            _plotly_layout(fig)
+            _apply_plotly_layout(fig)
 
         elif ploter == 'matplotlib':
-            fig, ax = _mpl_axes()
+            fig, ax = _create_mpl_axes()
             ax.errorbar(x, y, yerr=y_e, fmt='-', lw=1.0, color=Plot.colors[0], elinewidth=1.0, capsize=0)
             ax.set_yscale('log')
             ax.set_xlabel('Channel')
@@ -273,8 +273,8 @@ class Plot:
 
         ch_mean = np.mean(cls.chbin, axis=1)
         ph_mean = np.mean(cls.phbin, axis=1)
-        ch_idx = _range_index(ch_mean, ch_range)
-        ph_idx = _range_index(ph_mean, ph_range)
+        ch_idx = _find_range_index(ch_mean, ch_range)
+        ph_idx = _find_range_index(ph_mean, ph_range)
 
         x = ch_mean[ch_idx].astype(float)
         y = ph_mean[ph_idx].astype(float)
@@ -287,10 +287,10 @@ class Plot:
 
             fig.update_xaxes(title_text='Channel energy (keV)', type='log')
             fig.update_yaxes(title_text='Photon energy (keV)', type='log')
-            _plotly_layout(fig)
+            _apply_plotly_layout(fig)
 
         elif ploter == 'matplotlib':
-            fig, ax = _mpl_axes()
+            fig, ax = _create_mpl_axes()
             contour = ax.contourf(*np.meshgrid(x, y), z, cmap='jet')
             ax.set_xscale('log')
             ax.set_yscale('log')
@@ -325,7 +325,7 @@ class Plot:
         _check_ploter(ploter)
 
         ph_mean = np.mean(cls.phbin, axis=1)
-        ph_idx = _range_index(ph_mean, ph_range)
+        ph_idx = _find_range_index(ph_mean, ph_range)
 
         x = ph_mean[ph_idx].astype(float)
 
@@ -341,10 +341,10 @@ class Plot:
 
             fig.update_xaxes(title_text='Photon energy (keV)', type='log')
             fig.update_yaxes(type='log')
-            _plotly_layout(fig)
+            _apply_plotly_layout(fig)
 
         elif ploter == 'matplotlib':
-            fig, ax = _mpl_axes()
+            fig, ax = _create_mpl_axes()
             ax.plot(x, y, lw=1.0, color=Plot.colors[0])
             ax.set_xscale('log')
             ax.set_yscale('log')
@@ -380,7 +380,7 @@ class Plot:
         _check_ploter(ploter)
 
         ch_mean = np.mean(cls.chbin, axis=1)
-        ch_idx = _range_index(ch_mean, ch_range)
+        ch_idx = _find_range_index(ch_mean, ch_range)
 
         x = ch_mean[ch_idx].astype(float)
         y = np.sum(cls.drm[:, ch_idx], axis=0).astype(float)
@@ -392,10 +392,10 @@ class Plot:
 
             fig.update_xaxes(title_text='Channel energy (keV)', type='log')
             fig.update_yaxes(type='log')
-            _plotly_layout(fig)
+            _apply_plotly_layout(fig)
 
         elif ploter == 'matplotlib':
-            fig, ax = _mpl_axes()
+            fig, ax = _create_mpl_axes()
             ax.plot(x, y, lw=1.0, color=Plot.colors[0])
             ax.set_xscale('log')
             ax.set_yscale('log')
@@ -428,7 +428,7 @@ class Plot:
         if not isinstance(cls, DataUnit):
             raise TypeError('cls is not DataUnit type, cannot call dataunit method')
         _check_ploter(ploter)
-        quantity, ylabel = _style_entry(style, _CTS_STYLES)
+        quantity, ylabel = _get_style_entry(style, _CTS_STYLES)
 
         if not cls.completeness:
             raise AttributeError('failed for completeness check')
@@ -473,10 +473,10 @@ class Plot:
 
             fig.update_xaxes(title_text='Energy (keV)', type='log')
             fig.update_yaxes(title_text=ylabel, type='log')
-            _plotly_layout(fig)
+            _apply_plotly_layout(fig)
 
         elif ploter == 'matplotlib':
-            fig, ax = _mpl_axes()
+            fig, ax = _create_mpl_axes()
             for i, (label, part) in enumerate(parts):
                 ax.errorbar(
                     x,
@@ -518,7 +518,7 @@ class Plot:
         if not isinstance(cls, Data):
             raise TypeError('cls is not Data type, cannot call data method')
         _check_ploter(ploter)
-        quantity, ylabel = _style_entry(style, _CTS_STYLES)
+        quantity, ylabel = _get_style_entry(style, _CTS_STYLES)
 
         x = cls.rsp_chbin_mean
         x_le = [chw / 2 for chw in cls.rsp_chbin_width]
@@ -530,7 +530,7 @@ class Plot:
             fig = go.Figure()
 
         elif ploter == 'matplotlib':
-            fig, ax = _mpl_axes()
+            fig, ax = _create_mpl_axes()
 
         fig_data = {}
 
@@ -581,7 +581,7 @@ class Plot:
         if ploter == 'plotly':
             fig.update_xaxes(title_text='Energy (keV)', type='log')
             fig.update_yaxes(title_text=ylabel, type='log')
-            _plotly_layout(fig)
+            _apply_plotly_layout(fig)
 
         elif ploter == 'matplotlib':
             ax.set_xscale('log')
@@ -643,7 +643,7 @@ class Plot:
         if not isinstance(cls, Pair):
             raise TypeError('cls is not Pair type, cannot call pair method')
         _check_ploter(ploter)
-        quantity, ylabel = _style_entry(style, _FIT_STYLES)
+        quantity, ylabel = _get_style_entry(style, _FIT_STYLES)
 
         x = cls.data.rsp_chbin_mean
         x_le = [chw / 2 for chw in cls.data.rsp_chbin_width]
@@ -775,7 +775,7 @@ class Plot:
             fig.update_xaxes(title_text='Energy (keV)', row=2, col=1, type='log')
             fig.update_yaxes(title_text=ylabel, row=1, col=1, type='log', range=[np.log10(ymin), np.log10(ymax)])
             fig.update_yaxes(title_text='Sigma', showgrid=False, range=[-3.5, 3.5], row=2, col=1)
-            _plotly_layout(fig, height=700)
+            _apply_plotly_layout(fig, height=700)
 
         elif ploter == 'matplotlib':
             ax1.set_xscale('log')
@@ -840,53 +840,7 @@ class Plot:
         return Figure(fig, fig_data, 'matplotlib')
 
     @staticmethod
-    def infer(cls, ploter='plotly', style='CE', rebin=True, at_par=None):
-        """Plot data vs. inferred model (with residuals) from an ``Infer``.
-
-        Args:
-            cls: ``Infer`` or one of its subclasses (``Posterior``,
-                ``Bootstrap``) to visualize.
-            ploter: Backend -- ``'plotly'`` or ``'matplotlib'``.
-            style: Display style (see :meth:`pair`).
-            rebin: Draw with re-binned channels when ``True``.
-            at_par: Which parameter point to evaluate the model at --
-                ``'best'``, ``'best-ci'``, ``'median'``, ``'mean'``, or
-                ``'truth'``. Defaults to ``'best'`` for ``Posterior`` and
-                ``'truth'`` for ``Bootstrap``.
-
-        Returns:
-            A :class:`Figure` wrapping the plot.
-
-        Raises:
-            TypeError: If ``cls`` is not an ``Infer``.
-            ValueError: If ``ploter``, ``style`` or ``at_par`` is not
-                supported, or if ``at_par='truth'`` but some parameters lack
-                a truth value.
-        """
-
-        if not isinstance(cls, Infer):
-            raise TypeError('cls is not Infer type, cannot call infer method')
-        _check_ploter(ploter)
-        quantity, ylabel = _style_entry(style, _FIT_STYLES)
-
-        replay_ctx = nullcontext()
-        if isinstance(cls, (Posterior, Bootstrap)):
-            replay_ctx = cls._replay_state(Plot._at_par_theta(cls, at_par))
-
-        re_prefix = 're_' if rebin else ''
-        with replay_ctx:
-            x = getattr(cls, f'data_{re_prefix}chbin_mean')
-            x_le = [chw / 2 for chw in getattr(cls, f'data_{re_prefix}chbin_width')]
-            x_he = [chw / 2 for chw in getattr(cls, f'data_{re_prefix}chbin_width')]
-            y = getattr(cls, f'data_{re_prefix}{quantity}')
-            y_e = getattr(cls, f'data_{re_prefix}{quantity}_error')
-            mo_y = getattr(cls, f'model_{re_prefix}{quantity}')
-            res_y = getattr(cls, f'{re_prefix}residual')
-
-        return Plot._fit_figure(cls.data_names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter)
-
-    @staticmethod
-    def _at_par_theta(cls, at_par):
+    def _resolve_at_par_theta(cls, at_par):
         """Return the parameter point named by ``at_par`` from an analyzer.
 
         Args:
@@ -914,6 +868,52 @@ class Plot:
             raise ValueError('no truth value for some parameters')
 
         return theta
+
+    @staticmethod
+    def infer(cls, ploter='plotly', style='CE', rebin=True, at_par=None):
+        """Plot data vs. inferred model (with residuals) from an ``Infer``.
+
+        Args:
+            cls: ``Infer`` or one of its subclasses (``Posterior``,
+                ``Bootstrap``) to visualize.
+            ploter: Backend -- ``'plotly'`` or ``'matplotlib'``.
+            style: Display style (see :meth:`pair`).
+            rebin: Draw with re-binned channels when ``True``.
+            at_par: Which parameter point to evaluate the model at --
+                ``'best'``, ``'best-ci'``, ``'median'``, ``'mean'``, or
+                ``'truth'``. Defaults to ``'best'`` for ``Posterior`` and
+                ``'truth'`` for ``Bootstrap``.
+
+        Returns:
+            A :class:`Figure` wrapping the plot.
+
+        Raises:
+            TypeError: If ``cls`` is not an ``Infer``.
+            ValueError: If ``ploter``, ``style`` or ``at_par`` is not
+                supported, or if ``at_par='truth'`` but some parameters lack
+                a truth value.
+        """
+
+        if not isinstance(cls, Infer):
+            raise TypeError('cls is not Infer type, cannot call infer method')
+        _check_ploter(ploter)
+        quantity, ylabel = _get_style_entry(style, _FIT_STYLES)
+
+        replay_ctx = nullcontext()
+        if isinstance(cls, (Posterior, Bootstrap)):
+            replay_ctx = cls._replay_state(Plot._resolve_at_par_theta(cls, at_par))
+
+        re_prefix = 're_' if rebin else ''
+        with replay_ctx:
+            x = getattr(cls, f'data_{re_prefix}chbin_mean')
+            x_le = [chw / 2 for chw in getattr(cls, f'data_{re_prefix}chbin_width')]
+            x_he = [chw / 2 for chw in getattr(cls, f'data_{re_prefix}chbin_width')]
+            y = getattr(cls, f'data_{re_prefix}{quantity}')
+            y_e = getattr(cls, f'data_{re_prefix}{quantity}_error')
+            mo_y = getattr(cls, f'model_{re_prefix}{quantity}')
+            res_y = getattr(cls, f'{re_prefix}residual')
+
+        return Plot._fit_figure(cls.data_names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter)
 
     @staticmethod
     def post_corner(cls, ploter='plotly', at_par=None):
@@ -965,7 +965,7 @@ class Plot:
             return Figure(fig, None, 'matplotlib')
 
         plabels = cls.free_indexed_plabels
-        truth = Plot._at_par_theta(cls, at_par)
+        truth = Plot._resolve_at_par_theta(cls, at_par)
 
         median = cls.par_median
         error = cls.par_error(median)
@@ -1134,7 +1134,7 @@ class ModelPlot:
         """
 
         _check_ploter(ploter)
-        _, ylabel = _style_entry(style, _MODEL_STYLES)
+        _, ylabel = _get_style_entry(style, _MODEL_STYLES)
 
         self.ploter = ploter
         self.style = style
@@ -1150,10 +1150,10 @@ class ModelPlot:
             self.fig.update_yaxes(title_text=ylabel, type='log')
             if yrange is not None:
                 self.fig.update_yaxes(range=[np.log10(yrange[0]), np.log10(yrange[1])])
-            _plotly_layout(self.fig)
+            _apply_plotly_layout(self.fig)
 
         elif self.ploter == 'matplotlib':
-            self.fig, self.ax = _mpl_axes()
+            self.fig, self.ax = _create_mpl_axes()
             self.ax.set_xscale('log')
             self.ax.set_yscale('log')
             self.ax.set_xlabel('Energy (keV)')
@@ -1170,7 +1170,7 @@ class ModelPlot:
     def get_rgb(color, opacity=1.0):
         """Convert a matplotlib color plus opacity into a Plotly ``rgba`` string."""
 
-        return _rgba(color, opacity)
+        return _color_to_rgba(color, opacity)
 
     def add_model(self, model, E, T=None, post=None, at_par=None):
         """Draw ``model`` at energies ``E`` onto the accumulating figure.
@@ -1257,7 +1257,7 @@ class ModelPlot:
                     name=f'{model.expr} CI',
                     fill='tonexty',
                     line_color='rgba(0,0,0,0)',
-                    fillcolor=_rgba(color, 0.5),
+                    fillcolor=_color_to_rgba(color, 0.5),
                     showlegend=True,
                 )
                 self.fig.add_trace(upp)

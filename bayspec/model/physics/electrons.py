@@ -234,7 +234,7 @@ def convert_tobs_to_radius(t_obs, Gamma, redshift, r_start):
 
 
 @nb.njit(cache=True)
-def _cooling_coefficients_nb(Gamma, b, adiabatic):
+def _calc_cooling_coefficients_nb(Gamma, b, adiabatic):
     """Return ``(beta, eta, syn_const, alpha)`` of the cooling characteristics."""
 
     beta = np.sqrt(1.0 - 1.0 / (Gamma * Gamma))
@@ -485,7 +485,7 @@ def _solve_electrons_on_support_nb(
     if dR_start <= 0.0 or dR_inj_stop <= 0.0:
         return no_cells, no_cells, no_cells, 0.0
 
-    beta, eta, syn_const, alpha = _cooling_coefficients_nb(Gamma, b, adiabatic)
+    beta, eta, syn_const, alpha = _calc_cooling_coefficients_nb(Gamma, b, adiabatic)
     c_adi = (2.0 / 3.0) * eta
 
     # Cancellation-free log ratios for both ultra-early onset and thin post-injection layers
@@ -575,7 +575,7 @@ def _solve_electron_distribution_nb(
 ):
     """Solve exact analytic-split conservative electron cooling across ``R_targets``."""
 
-    beta, eta, syn_const, alpha = _cooling_coefficients_nb(Gamma, b, adiabatic)
+    beta, eta, syn_const, alpha = _calc_cooling_coefficients_nb(Gamma, b, adiabatic)
 
     # Equal-log Lorentz factor grid and finite-volume cell edges
     gamma_grid = np.empty(n_gamma, dtype=np.float64)
@@ -641,7 +641,7 @@ def _solve_electron_distribution_nb(
     return gamma_grid, dgamma, Ne_out, N_below
 
 
-def _valid_grid_count(val, min_n):
+def _is_valid_grid_count(val, min_n):
     """Return True when ``val`` is a non-boolean integer ``>= min_n``."""
 
     return not isinstance(val, (bool, np.bool_)) and isinstance(val, (int, np.integer)) and int(val) >= min_n
@@ -682,9 +682,9 @@ def validate_electron_domain(
         raise ValueError(f'r_0 and r_start must be finite and > 0, got r_0={r_0}, r_start={r_start}')
     if redshift is not None and not (np.isfinite(redshift) and redshift > 0.0):
         raise ValueError(f'redshift must be finite and > 0, got {redshift}')
-    if not _valid_grid_count(n_gamma, MIN_N_GAMMA):
+    if not _is_valid_grid_count(n_gamma, MIN_N_GAMMA):
         raise ValueError(f'n_gamma must be an integer >= {MIN_N_GAMMA}, got {n_gamma!r}')
-    if not _valid_grid_count(n_quad, MIN_N_QUAD):
+    if not _is_valid_grid_count(n_quad, MIN_N_QUAD):
         raise ValueError(f'n_quad must be an integer >= {MIN_N_QUAD}, got {n_quad!r}')
 
 

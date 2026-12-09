@@ -778,7 +778,7 @@ class Data:
                 prefix = 're_' if rebin else ''
                 factors = getattr(model, f'{prefix}cts_to_{kind}')
             else:
-                factors = model._cts_to_spec(self, getattr(model, f'{kind}spec'), rebin=rebin)
+                factors = model._calc_cts_to_spec(self, getattr(model, f'{kind}spec'), rebin=rebin)
 
         return [factor * cts for (factor, cts) in zip(factors, ctsspec, strict=True)]
 

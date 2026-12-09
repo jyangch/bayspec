@@ -66,7 +66,7 @@ def _attach_step_sampler(sampler, step_sampler, ndim):
     sampler.stepsampler = step_sampler
 
 
-def _sampler_accepts_comm(sampler_cls):
+def _is_comm_supported(sampler_cls):
     """Return True when ``ReactiveNestedSampler.__init__`` accepts ``comm=``."""
 
     try:
@@ -120,7 +120,7 @@ def run_ultranest(
         comm, rank, size = get_mpi_context()
         # UltraNest <= 4.5 discovers MPI.COMM_WORLD automatically and rejects comm=;
         # only forward comm when running multi-rank MPI and supported by the installed version.
-        if comm is not None and size > 1 and _sampler_accepts_comm(ultranest.ReactiveNestedSampler):
+        if comm is not None and size > 1 and _is_comm_supported(ultranest.ReactiveNestedSampler):
             sampler_opts['comm'] = comm
 
     check_mpi_worker_conflict(n_workers, size, 'ultranest')

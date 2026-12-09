@@ -61,10 +61,10 @@ class _PeakModeAdditive(Additive):
     """Private base for additive models whose parameter table switches on ``vfv_peak``.
 
     Subclasses build fresh parameter tables for both modes in
-    :meth:`_mode_par_table`; this base exposes the active one as ``params``.
+    :meth:`_build_mode_par_table`; this base exposes the active one as ``params``.
     """
 
-    def _mode_par_table(self):
+    def _build_mode_par_table(self):
         """Return ``{True: peak-mode params, False: break-mode params}``."""
 
         raise NotImplementedError
@@ -72,7 +72,7 @@ class _PeakModeAdditive(Additive):
     def _init_mode_pars(self):
         """Build both parameter tables, keeping the active table of a legacy pickle."""
 
-        self._mode_pars = self._mode_par_table()
+        self._mode_pars = self._build_mode_par_table()
 
         # pickles saved before _mode_pars existed only hold the active table in the params cache
         legacy_mode = self.__dict__.get('_cached_dep_params')
@@ -107,7 +107,7 @@ class cpl(_PeakModeAdditive):
         self.config['vfv_peak'] = Cfg(True)
         self._init_mode_pars()
 
-    def _mode_par_table(self):
+    def _build_mode_par_table(self):
 
         return {
             True: OrderedDict(
@@ -180,7 +180,7 @@ class sbpl(_PeakModeAdditive):
         self.config['smoothness'] = Cfg(0.3)
         self._init_mode_pars()
 
-    def _mode_par_table(self):
+    def _build_mode_par_table(self):
 
         return {
             True: OrderedDict(
@@ -327,7 +327,7 @@ class csbpl(_PeakModeAdditive):
         self.config['smoothness'] = Cfg(0.3)
         self._init_mode_pars()
 
-    def _mode_par_table(self):
+    def _build_mode_par_table(self):
 
         return {
             True: OrderedDict(
@@ -533,7 +533,7 @@ class dsbpl(_PeakModeAdditive):
         self.config['smoothness2'] = Cfg(0.3)
         self._init_mode_pars()
 
-    def _mode_par_table(self):
+    def _build_mode_par_table(self):
 
         return {
             True: OrderedDict(
@@ -910,7 +910,7 @@ class sb2pl(_PeakModeAdditive):
         self.config['smoothness'] = Cfg(2.0)
         self._init_mode_pars()
 
-    def _mode_par_table(self):
+    def _build_mode_par_table(self):
 
         return {
             True: OrderedDict(
@@ -1006,7 +1006,7 @@ class csb2pl(_PeakModeAdditive):
         self.config['smoothness'] = Cfg(2.0)
         self._init_mode_pars()
 
-    def _mode_par_table(self):
+    def _build_mode_par_table(self):
 
         return {
             True: OrderedDict(
@@ -1497,7 +1497,7 @@ class hlecpl(Additive):
 
         return float(phtspec[0]) if scalar else phtspec
 
-    def _valid_time_interval(self, t1, t2):
+    def _is_valid_time_interval(self, t1, t2):
 
         t0 = self.params[r'$t_0$'].value
         tc = self.params[r'$t_c$'].value
@@ -1565,7 +1565,7 @@ class hleband(Additive):
 
         return float(phtspec[0]) if scalar else phtspec
 
-    def _valid_time_interval(self, t1, t2):
+    def _is_valid_time_interval(self, t1, t2):
 
         t0 = self.params[r'$t_0$'].value
         tc = self.params[r'$t_c$'].value

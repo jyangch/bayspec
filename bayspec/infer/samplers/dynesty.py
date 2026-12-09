@@ -73,7 +73,7 @@ def _extract_dynesty_sample_name(sampler, inner, fallback_sample):
     return str(fallback_sample)
 
 
-def _dynesty_is_finished(sampler, dynamic):
+def _is_dynesty_finished(sampler, dynamic):
     """Return True when a restored dynesty sampler already completed its run."""
 
     if dynamic:
@@ -126,7 +126,7 @@ def _extract_dynesty_bound_name(sampler, inner, fallback_bound):
     return type(fallback_bound).__name__
 
 
-def _actual_dynesty_config(sampler, results, dynamic, fallback_nlive, fallback_bound, fallback_sample):
+def _inspect_dynesty_config(sampler, results, dynamic, fallback_nlive, fallback_bound, fallback_sample):
     """Inspect the active sampler/results for the true ``(nlive, bound, sample)``."""
 
     if dynamic:
@@ -229,7 +229,7 @@ def run_dynesty(
                     f'match current free_nparams ({ndim}); set resume=False or use a new savepath'
                 )
             _sync_restored_queue_size(sampler, pool, queue_size)
-            resumed_finished = _dynesty_is_finished(sampler, dynamic)
+            resumed_finished = _is_dynesty_finished(sampler, dynamic)
         else:
             sampler = sampler_cls(
                 worker_loglike,
@@ -259,7 +259,7 @@ def run_dynesty(
 
     if savepath_prefix is not None:
         np.savetxt(savepath_prefix + 'posterior_sample.txt', infer.posterior_sample)
-        actual_nlive, actual_bound, actual_sample = _actual_dynesty_config(
+        actual_nlive, actual_bound, actual_sample = _inspect_dynesty_config(
             sampler, results, dynamic, nlive, bound, sample
         )
         existing_stats = _read_existing_stats(stats_path) if resumed_finished else None

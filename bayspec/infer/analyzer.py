@@ -204,6 +204,13 @@ class SampleAnalyzer(Infer):
                 pr.post = post
             raise
 
+    def _has_source_override(self, *names):
+        """Return True when the source Infer's class overrides any ``Infer`` member in ``names``."""
+
+        source_cls = type(self._infer)
+
+        return any(getattr(source_cls, name) is not getattr(Infer, name) for name in names)
+
     def _check_sample(self):
         """Load parameter draws and eagerly evaluate their probability terms."""
 
@@ -230,7 +237,7 @@ class SampleAnalyzer(Infer):
         source.__dict__.pop('_precomputed_posterior_eval', None)
 
         expected_npoint = None
-        if self.Pair or self._source_overrides('npoint'):
+        if self.Pair or self._has_source_override('npoint'):
             expected_npoint = int(source.npoint)
 
         use_precomputed = False
@@ -252,8 +259,8 @@ class SampleAnalyzer(Infer):
                 self.logprior_sample = cached_logprior.copy()
                 use_precomputed = True
 
-        custom_ll = self._source_overrides('calc_loglike')
-        custom_lp = self._source_overrides('calc_logprob')
+        custom_ll = self._has_source_override('calc_loglike')
+        custom_lp = self._has_source_override('calc_logprob')
         if not use_precomputed or custom_ll or custom_lp:
             par_now = [par.val for par in source.free_par.values()]
             try:
@@ -314,33 +321,16 @@ class SampleAnalyzer(Infer):
         }
         self._xspec_snapshot = capture_xspec_state()
 
-    def _source_overrides(self, *names):
-        """Return True when the source Infer's class overrides any ``Infer`` member in ``names``."""
-
-        source_cls = type(self._infer)
-
-        return any(getattr(source_cls, name) is not getattr(Infer, name) for name in names)
-
-    def _uses_custom_likelihood(self):
+    def _has_custom_likelihood(self):
         """Return True when a likelihood callback or override applies, or no pair exists."""
 
         return (
             self._loglike_func is not None
-            or self._source_overrides('calc_pointwise_loglike', 'calc_loglike')
+            or self._has_source_override('calc_pointwise_loglike', 'calc_loglike')
             or not self.Pair
         )
 
-    def _capture_stat_snapshot(self):
-        """Freeze the fit-statistic table without evaluating custom likelihoods."""
-
-        if self._uses_custom_likelihood():
-            self._stat_snapshot = self._custom_stat_snapshot()
-            return
-
-        with self._replay_state(theta=self.par_best):
-            self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
-
-    def _custom_stat_snapshot(self):
+    def _build_custom_stat_snapshot(self):
         """Build a summary stat table when a custom likelihood callback is active."""
 
         best_stat = -2.0 * float(self.max_loglike)
@@ -356,6 +346,16 @@ class SampleAnalyzer(Infer):
                 ('Bins', [npt, npt]),
             ]
         )
+
+    def _capture_stat_snapshot(self):
+        """Freeze the fit-statistic table without evaluating custom likelihoods."""
+
+        if self._has_custom_likelihood():
+            self._stat_snapshot = self._build_custom_stat_snapshot()
+            return
+
+        with self._replay_state(theta=self.par_best):
+            self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
 
     def _backfill_legacy_state(self):
         """Migrate v0.4.6 analyzer archives into isolated evaluation snapshots."""
@@ -427,7 +427,7 @@ class SampleAnalyzer(Infer):
 
         return
 
-    def _you_free(self):
+    def _rebuild_free_caches(self):
         """Completed analyzers preserve their snapshot and never rebind free parameters."""
 
         return
@@ -812,7 +812,7 @@ class SampleAnalyzer(Infer):
     def free_par_info(self):
         """Tabular :class:`Info` of free parameters with posterior summaries."""
 
-        free_params = self._par_columns(self.free_params, 'Prior', 'Value')
+        free_params = self._build_par_columns(self.free_params, 'Prior', 'Value')
 
         if None not in self.par_truth:
             free_params['Truth'] = self.par_truth
@@ -1199,8 +1199,8 @@ class Bootstrap(SampleAnalyzer):
     def _capture_stat_snapshot(self):
         """Freeze the fit-statistic table at the fitted point ``par_truth``."""
 
-        if self._source_overrides('calc_stat', 'calc_pseudo_residual') or not self.Pair:
-            self._stat_snapshot = self._custom_stat_snapshot()
+        if self._has_source_override('calc_stat', 'calc_pseudo_residual') or not self.Pair:
+            self._stat_snapshot = self._build_custom_stat_snapshot()
             return
 
         try:
@@ -1210,7 +1210,7 @@ class Bootstrap(SampleAnalyzer):
             # same built-in statistic fallback as in _allot_post
             if self._loglike_func is None:
                 raise
-            self._stat_snapshot = self._custom_stat_snapshot()
+            self._stat_snapshot = self._build_custom_stat_snapshot()
 
     @property
     def _ranking_sample(self):
@@ -1224,9 +1224,9 @@ class Bootstrap(SampleAnalyzer):
         super()._allot_post()
         self._allot_truth()
         self.at_par(self.par_truth)
-        if self._source_overrides('calc_stat'):
+        if self._has_source_override('calc_stat'):
             self._max_loglike_snapshot = -0.5 * float(self._infer.calc_stat(self.par_truth))
-        elif self._source_overrides('calc_pseudo_residual'):
+        elif self._has_source_override('calc_pseudo_residual'):
             resid = np.asarray(self._infer.calc_pseudo_residual(self.par_truth), dtype=float)
             self._max_loglike_snapshot = -0.5 * float(np.sum(resid * resid))
         elif self.Pair:

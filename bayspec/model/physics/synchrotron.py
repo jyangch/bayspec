@@ -10,8 +10,8 @@ import numba as nb
 import numpy as np
 
 from .electrons import (
+    _is_valid_grid_count,
     _solve_electrons_on_support_nb,
-    _valid_grid_count,
     convert_injection_norm,
     convert_tobs_to_radius,
     solve_electron_distribution,
@@ -56,7 +56,7 @@ def _flatten_epoch_inputs(E, t_obs):
     return E_flat, t_flat, valid, E_b.shape, E_arr.ndim == 0 and t_arr.ndim == 0
 
 
-def _nan_result(shape, scalar):
+def _build_nan_result(shape, scalar):
     """Return NaN shaped like the broadcast inputs (a float for scalar inputs)."""
 
     return np.nan if scalar else np.full(shape, np.nan, dtype=np.float64)
@@ -87,7 +87,7 @@ def _eval_valid_epochs(kernel, E_flat, t_flat, valid, shape, scalar, *kernel_arg
 
 
 @nb.njit(cache=True)
-def _log_step_nb(pts_per_dec, min_pts_per_dec):
+def _calc_log_step_nb(pts_per_dec, min_pts_per_dec):
     """Return the ln step of a lattice with ``max(pts_per_dec, min_pts_per_dec)`` per decade."""
 
     if pts_per_dec < min_pts_per_dec:
@@ -97,7 +97,7 @@ def _log_step_nb(pts_per_dec, min_pts_per_dec):
 
 
 @nb.njit(cache=True)
-def _unique_epoch_energies_nb(E_kev, t_idx, k):
+def _get_unique_epoch_energies_nb(E_kev, t_idx, k):
     """Return sorted unique energies and per-point inverse indices for epoch ``k``."""
 
     cnt = 0
@@ -130,7 +130,7 @@ def _unique_epoch_energies_nb(E_kev, t_idx, k):
 
 
 @nb.njit(cache=True)
-def _epoch_energy_grid_nb(E_uniq, dlog_e_lat, inv_dlog_e_lat):
+def _build_epoch_energy_grid_nb(E_uniq, dlog_e_lat, inv_dlog_e_lat):
     """Choose direct evaluation or an anchored log-energy lattice for one epoch.
 
     Returns ``(direct, E_eval, log_E_lo)``: ``E_eval`` is ``E_uniq`` itself when
@@ -273,7 +273,7 @@ def _eval_uzsync_epochs_nb(
     dr_per_s = beta * (1.0 + beta) * Gamma * Gamma * C_LIGHT / (1.0 + redshift)
     flux_pref = (1.0 + redshift) * Gamma / (4.0 * np.pi * DL * DL)
     nu_prime_per_kev = KEV_TO_HZ * (1.0 + redshift) / Gamma
-    dlog_e_lat = _log_step_nb(n_energy / 3.0, 30.0)
+    dlog_e_lat = _calc_log_step_nb(n_energy / 3.0, 30.0)
     inv_dlog_e_lat = 1.0 / dlog_e_lat
 
     for k in range(n_ep):
@@ -284,11 +284,11 @@ def _eval_uzsync_epochs_nb(
                     out[i] = np.nan
             continue
 
-        E_uniq, E_inv = _unique_epoch_energies_nb(E_kev, t_idx, k)
+        E_uniq, E_inv = _get_unique_epoch_energies_nb(E_kev, t_idx, k)
         if E_uniq.shape[0] == 0:
             continue
 
-        direct, E_eval, log_E_lo = _epoch_energy_grid_nb(E_uniq, dlog_e_lat, inv_dlog_e_lat)
+        direct, E_eval, log_E_lo = _build_epoch_energy_grid_nb(E_uniq, dlog_e_lat, inv_dlog_e_lat)
         dRk = dr_per_s * tk
         P_eval = _solve_radius_power_adaptive_nb(
             r_start + dRk,
@@ -510,13 +510,13 @@ def calc_uzsync_phtspec(
         or not (1.0 <= gamma_m < gamma_max)
         or not isinstance(adiabatic, (bool, np.bool_))
         or not (
-            _valid_grid_count(n_gamma, MIN_N_GAMMA)
-            and _valid_grid_count(n_quad, MIN_N_QUAD)
-            and _valid_grid_count(n_energy, MIN_N_ENERGY)
+            _is_valid_grid_count(n_gamma, MIN_N_GAMMA)
+            and _is_valid_grid_count(n_quad, MIN_N_QUAD)
+            and _is_valid_grid_count(n_energy, MIN_N_ENERGY)
         )
         or not np.any(valid)
     ):
-        return _nan_result(shape, scalar)
+        return _build_nan_result(shape, scalar)
 
     gl_u, gl_wt = get_gauss_legendre_unit(n_quad)
     log_x_min, inv_dlog_x, log_exp_F_tab = get_synchrotron_F_table()
@@ -829,7 +829,7 @@ def _build_comoving_nu_grid_nb(E_kev, t_idx, valid_ep, nu_base, max_ratio, n_ene
     # or changing the batch energy bandpass never shifts any node of nu_grid.
     nu_p_min = nu_base * E_min_all * 0.99
     nu_p_max = nu_base * E_max_all * max_ratio * 1.01
-    dlog_nu = _log_step_nb(0.25 * n_energy, 30.0)
+    dlog_nu = _calc_log_step_nb(0.25 * n_energy, 30.0)
     inv_dlog_nu = 1.0 / dlog_nu
     m_nu_lo = int(np.floor(np.log(nu_p_min) * inv_dlog_nu))
     m_nu_hi = int(np.ceil(np.log(nu_p_max) * inv_dlog_nu))
@@ -1236,8 +1236,8 @@ def _eval_eatssync_epochs_nb(
     sin_half = np.sin(0.5 * theta_eff)
     delta_th = 2.0 * beta * Gamma * Gamma * (1.0 + beta) * sin_half * sin_half
 
-    dlog_dR = _log_step_nb(n_radius / 3.0, 8.0)
-    dlog_y = _log_step_nb(n_radius / 6.0, 8.0)
+    dlog_dR = _calc_log_step_nb(n_radius / 3.0, 8.0)
+    dlog_y = _calc_log_step_nb(n_radius / 6.0, 8.0)
 
     # 1. Scan radial bounds and lattice intervals across observer epochs
     (
@@ -1321,7 +1321,7 @@ def _eval_eatssync_epochs_nb(
 
     # 3. Integrate EATS over [R_min, R_max] for each unique observer epoch
     eats_pref_base = (1.0 + redshift) * Gamma * (1.0 + beta) * (1.0 + beta) / (8.0 * np.pi * beta * DL * DL)
-    dlog_e_lat = _log_step_nb(n_energy / 3.0, 30.0)
+    dlog_e_lat = _calc_log_step_nb(n_energy / 3.0, 30.0)
     inv_dlog_e_lat = 1.0 / dlog_e_lat
 
     for k in range(n_ep):
@@ -1331,11 +1331,11 @@ def _eval_eatssync_epochs_nb(
                     out[i] = np.nan
             continue
 
-        E_uniq, E_inv = _unique_epoch_energies_nb(E_kev, t_idx, k)
+        E_uniq, E_inv = _get_unique_epoch_energies_nb(E_kev, t_idx, k)
         if E_uniq.shape[0] == 0:
             continue
 
-        direct, E_eval, log_E_lo = _epoch_energy_grid_nb(E_uniq, dlog_e_lat, inv_dlog_e_lat)
+        direct, E_eval, log_E_lo = _build_epoch_energy_grid_nb(E_uniq, dlog_e_lat, inv_dlog_e_lat)
         dRk = dR_max_ep[k]
         dR_lo_k = dR_min_ep[k]
         R_hi_k = R_max_ep[k]
@@ -1612,19 +1612,19 @@ def calc_eatssync_phtspec(
         or (theta_j is not None and not (0.0 < theta_val <= np.pi))
         or not isinstance(adiabatic, (bool, np.bool_))
         or not (
-            _valid_grid_count(n_gamma, MIN_N_GAMMA)
-            and _valid_grid_count(n_quad, MIN_N_QUAD)
-            and _valid_grid_count(n_radius, MIN_N_RADIUS)
-            and _valid_grid_count(n_eats, MIN_N_EATS)
-            and _valid_grid_count(n_energy, MIN_N_ENERGY)
+            _is_valid_grid_count(n_gamma, MIN_N_GAMMA)
+            and _is_valid_grid_count(n_quad, MIN_N_QUAD)
+            and _is_valid_grid_count(n_radius, MIN_N_RADIUS)
+            and _is_valid_grid_count(n_eats, MIN_N_EATS)
+            and _is_valid_grid_count(n_energy, MIN_N_ENERGY)
         )
         or not np.any(valid)
     ):
-        return _nan_result(shape, scalar)
+        return _build_nan_result(shape, scalar)
 
     R_inj0 = convert_injection_norm(norm_val, norm_mode, 'rate', gamma_m, gamma_max, float(Gamma), float(p))
     if not (np.isfinite(R_inj0) and R_inj0 > 0.0):
-        return _nan_result(shape, scalar)
+        return _build_nan_result(shape, scalar)
 
     gl_u, gl_wt = get_gauss_legendre_unit(n_quad)
     eats_u, eats_wt = get_gauss_legendre_unit(n_eats)

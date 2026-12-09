@@ -289,7 +289,7 @@ def _solve_inverse_scalar(forward, sig, zero_point, negative_upper=None):
     return root, (lower, None)
 
 
-def _integer_inverse(forward, sig, root, branch):
+def _find_integer_inverse(forward, sig, root, branch):
     """Return the first integer count reaching ``sig`` on ``branch``."""
 
     lower, upper = branch
@@ -313,7 +313,7 @@ def _integer_inverse(forward, sig, root, branch):
     return candidate
 
 
-def _inverse_elementwise(function, sig, parameters, integer):
+def _invert_elementwise(function, sig, parameters, integer):
     """Broadcast inverse inputs and evaluate ``function`` element by element."""
 
     if not isinstance(integer, (bool, np.bool_)):
@@ -347,7 +347,7 @@ def _pgsig_inv_scalar(sig, b, sigma, integer):
 
     root, branch = _solve_inverse_scalar(forward, sig, zero_point=b)
 
-    return _integer_inverse(forward, sig, root, branch) if integer else root
+    return _find_integer_inverse(forward, sig, root, branch) if integer else root
 
 
 def pgsig_inv(sig, b, sigma, integer=False):
@@ -370,7 +370,7 @@ def pgsig_inv(sig, b, sigma, integer=False):
         ValueError: If inputs are invalid or the target is unreachable.
     """
 
-    return _inverse_elementwise(_pgsig_inv_scalar, sig, (b, sigma), integer)
+    return _invert_elementwise(_pgsig_inv_scalar, sig, (b, sigma), integer)
 
 
 def _ppsig_inv_scalar(sig, b, alpha, sigma, k, integer):
@@ -400,7 +400,7 @@ def _ppsig_inv_scalar(sig, b, alpha, sigma, k, integer):
         negative_upper=negative_upper,
     )
 
-    return _integer_inverse(forward, sig, root, branch) if integer else root
+    return _find_integer_inverse(forward, sig, root, branch) if integer else root
 
 
 def ppsig_inv(sig, b, alpha, sigma=0, k=0, integer=False):
@@ -430,7 +430,7 @@ def ppsig_inv(sig, b, alpha, sigma=0, k=0, integer=False):
             selected branch.
     """
 
-    return _inverse_elementwise(
+    return _invert_elementwise(
         _ppsig_inv_scalar,
         sig,
         (b, alpha, sigma, k),

@@ -70,35 +70,7 @@ class Infer:
 
         self.inference_type = 'Inference'
 
-    @property
-    def pairs(self):
-
-        return self._pairs
-
-    @pairs.setter
-    def pairs(self, new_pairs):
-        """Replace all pairs from a list of tuples, then :meth:`_extract`.
-
-        Raises:
-            ValueError: If ``new_pairs`` is not ``None`` or a list.
-        """
-
-        self._pairs = list()
-
-        if new_pairs is None:
-            pass
-
-        elif isinstance(new_pairs, list):
-            for pair in new_pairs:
-                if isinstance(pair, (tuple, list)):
-                    self._addpair(*pair)
-
-            self._extract()
-
-        else:
-            raise ValueError('unsupported pair type')
-
-    def _addpair(self, *pair):
+    def _add_pair(self, *pair):
 
         p1, p2 = pair
 
@@ -121,6 +93,34 @@ class Infer:
 
         self._pairs.append((data, model))
 
+    @property
+    def pairs(self):
+
+        return self._pairs
+
+    @pairs.setter
+    def pairs(self, new_pairs):
+        """Replace all pairs from a list of tuples, then :meth:`_extract`.
+
+        Raises:
+            ValueError: If ``new_pairs`` is not ``None`` or a list.
+        """
+
+        self._pairs = list()
+
+        if new_pairs is None:
+            pass
+
+        elif isinstance(new_pairs, list):
+            for pair in new_pairs:
+                if isinstance(pair, (tuple, list)):
+                    self._add_pair(*pair)
+
+            self._extract()
+
+        else:
+            raise ValueError('unsupported pair type')
+
     def append(self, *pair):
         """Append a ``(Data, Model)`` or ``(Model, Data)`` pair and re-extract.
 
@@ -129,8 +129,64 @@ class Infer:
                 in either order.
         """
 
-        self._addpair(*pair)
+        self._add_pair(*pair)
         self._extract()
+
+    def _get_struct_state(self):
+        """Return lightweight signature of bound configs and parameter structure."""
+
+        cfgs = tuple(
+            (id(cg), getattr(cg, 'version', 0))
+            for md in (self.Model + self.Data)
+            for config in md.cdicts.values()
+            for cg in config.values()
+        )
+        pars = tuple(
+            (id(pr), getattr(pr, 'struct_version', 0))
+            for md in (self.Model + self.Data)
+            for params in md.pdicts.values()
+            for pr in params.values()
+        )
+
+        return (cfgs, pars)
+
+    def _rebuild_free_caches(self):
+        """Rebuild the ``free_*`` caches by walking ``all_params`` once.
+
+        A parameter component is frozen if any active slot in its linked
+        connected component is ``frozen``, regardless of model ordering.
+        Otherwise, the first slot in each unfrozen component claims the
+        free-parameter representative.
+        """
+
+        all_params = self.all_params
+        par_map = self.par
+
+        frozen_pids = set()
+        for param in all_params:
+            if param['Frozen']:
+                frozen_pids.add(param['par#'])
+                frozen_pids.update(param['Mates'])
+
+        claimed = set(frozen_pids)
+        self._free_par = SuperDict()
+        self._free_params = list()
+
+        for param in all_params:
+            pid = param['par#']
+            if pid not in claimed:
+                self._free_par[pid] = par_map[pid]
+                self._free_params.append(param)
+                claimed.add(pid)
+                claimed.update(param['Mates'])
+
+        self._free_plabels = [param['Parameter'] for param in self._free_params]
+        self._free_pvalues = [param['Value'] for param in self._free_params]
+        self._free_pranges = [par.range for par in self._free_par.values()]
+        self._free_nparams = len(self._free_plabels)
+
+        if hasattr(self, 'Model') and hasattr(self, 'Data'):
+            self._struct_snapshot = self._get_struct_state()
 
     def _extract(self):
 
@@ -142,7 +198,7 @@ class Infer:
 
         self.model_exprs = [model.expr for model in self.Model]
 
-        self._you_free()
+        self._rebuild_free_caches()
 
     @property
     def data_names(self):
@@ -291,72 +347,26 @@ class Infer:
 
         return all_params
 
-    def _struct_state(self):
-        """Return lightweight signature of bound configs and parameter structure."""
-
-        cfgs = tuple(
-            (id(cg), getattr(cg, 'version', 0))
-            for md in (self.Model + self.Data)
-            for config in md.cdicts.values()
-            for cg in config.values()
-        )
-        pars = tuple(
-            (id(pr), getattr(pr, 'struct_version', 0))
-            for md in (self.Model + self.Data)
-            for params in md.pdicts.values()
-            for pr in params.values()
-        )
-
-        return (cfgs, pars)
-
     def _sync_free(self):
         """Refresh cached ``free_*`` views if any bound config, freeze, or link changed."""
 
         if not hasattr(self, '_struct_snapshot'):
             if '_EXTRACT' in self.__dict__ and hasattr(self, 'Model') and hasattr(self, 'Data'):
-                self._you_free()
+                self._rebuild_free_caches()
             return
 
-        if self._struct_state() != self._struct_snapshot:
-            self._you_free()
+        if self._get_struct_state() != self._struct_snapshot:
+            self._rebuild_free_caches()
 
-    def _you_free(self):
-        """Rebuild the ``free_*`` caches by walking ``all_params`` once.
+    def _call_par_pairwise(self, pids, method):
+        """Call ``Par.<method>`` on every distinct pair of slots in ``pids``, then rebind."""
 
-        A parameter component is frozen if any active slot in its linked
-        connected component is ``frozen``, regardless of model ordering.
-        Otherwise, the first slot in each unfrozen component claims the
-        free-parameter representative.
-        """
+        par = self.par
+        for ip, jp in combinations(pids, 2):
+            if par[ip] is not par[jp]:
+                getattr(par[ip], method)(par[jp])
 
-        all_params = self.all_params
-        par_map = self.par
-
-        frozen_pids = set()
-        for param in all_params:
-            if param['Frozen']:
-                frozen_pids.add(param['par#'])
-                frozen_pids.update(param['Mates'])
-
-        claimed = set(frozen_pids)
-        self._free_par = SuperDict()
-        self._free_params = list()
-
-        for param in all_params:
-            pid = param['par#']
-            if pid not in claimed:
-                self._free_par[pid] = par_map[pid]
-                self._free_params.append(param)
-                claimed.add(pid)
-                claimed.update(param['Mates'])
-
-        self._free_plabels = [param['Parameter'] for param in self._free_params]
-        self._free_pvalues = [param['Value'] for param in self._free_params]
-        self._free_pranges = [par.range for par in self._free_par.values()]
-        self._free_nparams = len(self._free_plabels)
-
-        if hasattr(self, 'Model') and hasattr(self, 'Data'):
-            self._struct_snapshot = self._struct_state()
+        self._rebuild_free_caches()
 
     def link(self, pids):
         """Link every :class:`Par` in ``pids`` so they share value/prior/posterior.
@@ -365,7 +375,7 @@ class Infer:
             pids: Iterable of ``par#`` indices (as strings or ints).
         """
 
-        self._pairwise_par_call(pids, 'link')
+        self._call_par_pairwise(pids, 'link')
 
     def unlink(self, pids):
         """Undo any linking between every pair drawn from ``pids``.
@@ -374,17 +384,7 @@ class Infer:
             pids: Iterable of ``par#`` indices.
         """
 
-        self._pairwise_par_call(pids, 'unlink')
-
-    def _pairwise_par_call(self, pids, method):
-        """Call ``Par.<method>`` on every distinct pair of slots in ``pids``, then rebind."""
-
-        par = self.par
-        for ip, jp in combinations(pids, 2):
-            if par[ip] is not par[jp]:
-                getattr(par[ip], method)(par[jp])
-
-        self._you_free()
+        self._call_par_pairwise(pids, 'unlink')
 
     @property
     def free_par(self):
@@ -461,7 +461,7 @@ class Infer:
         return Info.from_list_dict(all_config)
 
     @classmethod
-    def _par_columns(cls, rows, *extra_hidden):
+    def _build_par_columns(cls, rows, *extra_hidden):
         """Turn parameter rows into display columns, dropping internal bookkeeping."""
 
         columns = Info.list_dict_to_dict(rows)
@@ -473,7 +473,7 @@ class Infer:
     def _display_par_rows(self, hide_frozen_data=False):
         """Return ``all_params`` rows with free slots starred and other priors resolved."""
 
-        self._you_free()
+        self._rebuild_free_caches()
 
         rows = []
         for par in self.all_params:
@@ -493,21 +493,21 @@ class Infer:
     def par_info(self):
         """Tabular parameter view tagging free slots with ``*`` and resolving linked aliases."""
 
-        return Info.from_dict(self._par_columns(self._display_par_rows()))
+        return Info.from_dict(self._build_par_columns(self._display_par_rows()))
 
     @property
     def notable_par_info(self):
         """Parameter view like :attr:`par_info` but hides frozen data-level rows."""
 
-        return Info.from_dict(self._par_columns(self._display_par_rows(hide_frozen_data=True)))
+        return Info.from_dict(self._build_par_columns(self._display_par_rows(hide_frozen_data=True)))
 
     @property
     def free_par_info(self):
         """Tabular :class:`Info` view restricted to the free parameters."""
 
-        self._you_free()
+        self._rebuild_free_caches()
 
-        return Info.from_dict(self._par_columns(self.free_params))
+        return Info.from_dict(self._build_par_columns(self.free_params))
 
     def save(self, savepath):
         """Dump config and parameter tables under ``savepath``.

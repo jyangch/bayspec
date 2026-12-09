@@ -716,7 +716,7 @@ def sample_statistic(sample):
     return statistic
 
 
-def _ic_diagnostics(result, criterion, npoint):
+def _describe_ic_diagnostics(result, criterion, npoint):
     """Describe available predictive diagnostics without asserting convergence."""
 
     diagnostic = {'status': 'not_assessed', 'reasons': []}
@@ -783,7 +783,7 @@ def _ic_diagnostics(result, criterion, npoint):
     return diagnostic
 
 
-def _ic_float(value, message, *, gt=None, ge=None):
+def _parse_ic_float(value, message, *, gt=None, ge=None):
     """Convert an IC input to a finite float, rejecting booleans.
 
     Args:
@@ -871,8 +871,8 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
             raise ValueError(f'{criterion}: threshold must be provided explicitly')
         threshold = defaults[criterion]
 
-    threshold = _ic_float(threshold, 'threshold must be positive and finite', gt=0)
-    sigma = _ic_float(sigma, 'sigma must be positive and finite', gt=0)
+    threshold = _parse_ic_float(threshold, 'threshold must be positive and finite', gt=0)
+    sigma = _parse_ic_float(sigma, 'sigma must be positive and finite', gt=0)
 
     models = {}
     common_metadata = None
@@ -895,7 +895,7 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
             if isinstance(count, bool) or not isinstance(count, Integral) or count < 0:
                 raise ValueError(f'{model}: {key} must be a nonnegative integer')
 
-        value = _ic_float(value, f'{model}: {criterion} value must be finite')
+        value = _parse_ic_float(value, f'{model}: {criterion} value must be finite')
 
         metadata = (n_data_points, higher_is_better, scale)
         if common_metadata is None:
@@ -936,14 +936,14 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
     elif criterion == 'lnZ':
         for model in models:
             result = ic_by_model[model]['criteria'][criterion]
-            evidence_errors[model] = _ic_float(
+            evidence_errors[model] = _parse_ic_float(
                 result.get('error'), f'{model}: lnZ error must be finite and nonnegative', ge=0
             )
 
     selection_status = 'selected'
     for model, record in models.items():
         result = ic_by_model[model]['criteria'][criterion]
-        diagnostic = _ic_diagnostics(result, criterion, n_data_points)
+        diagnostic = _describe_ic_diagnostics(result, criterion, n_data_points)
         if result.get('warning', False) or diagnostic['status'] in ('warning', 'insufficient'):
             selection_status = 'provisional'
             warnings.warn(

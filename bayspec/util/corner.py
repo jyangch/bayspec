@@ -152,6 +152,20 @@ def corner_plotly(
     return fig
 
 
+def _calc_padded_centers(edges):
+    """Return bin centers of ``edges`` extended by two equal steps on each side."""
+
+    centers = 0.5 * (edges[1:] + edges[:-1])
+
+    return np.concatenate(
+        [
+            centers[0] + np.array([-2, -1]) * np.diff(centers[:2]),
+            centers,
+            centers[-1] + np.array([1, 2]) * np.diff(centers[-2:]),
+        ]
+    )
+
+
 def plot_hist2d(x, y, bins, ranges, weights, smooth, labels, levels, fig, subfig_idx):
     """Add a smoothed 2D histogram with contour levels to ``fig``.
 
@@ -208,7 +222,7 @@ def plot_hist2d(x, y, bins, ranges, weights, smooth, labels, levels, fig, subfig
     # pad H by one edge row/column and one row/column at its minimum, so contours close
     H_edge = np.pad(H, pad_width=1, mode='edge')
     H2 = np.pad(H_edge, pad_width=1, mode='constant', constant_values=H.min())
-    X2, Y2 = _padded_centers(X), _padded_centers(Y)
+    X2, Y2 = _calc_padded_centers(X), _calc_padded_centers(Y)
 
     fig.add_trace(
         go.Contour(
@@ -228,20 +242,6 @@ def plot_hist2d(x, y, bins, ranges, weights, smooth, labels, levels, fig, subfig
     )
 
     return fig
-
-
-def _padded_centers(edges):
-    """Return bin centers of ``edges`` extended by two equal steps on each side."""
-
-    centers = 0.5 * (edges[1:] + edges[:-1])
-
-    return np.concatenate(
-        [
-            centers[0] + np.array([-2, -1]) * np.diff(centers[:2]),
-            centers,
-            centers[-1] + np.array([1, 2]) * np.diff(centers[-2:]),
-        ]
-    )
 
 
 def quantile(x, q, weights=None):

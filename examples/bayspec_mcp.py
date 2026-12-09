@@ -781,7 +781,7 @@ def describe_infer(name: str) -> dict[str, Any]:
     canonical order MultiNest/emcee will see.
     """
     inf = _get('infers', name)
-    inf._you_free()
+    inf._rebuild_free_caches()
     n_free = inf.free_nparams
     return _decorate(
         {
@@ -847,7 +847,7 @@ def set_infer_param(
     label = _param_label(inf, par_id)
     warnings = _sanity_check_prior(label, prior) if prior is not None else []
     _apply_param_changes(par, val, frozen, prior)
-    inf._you_free()
+    inf._rebuild_free_caches()
     return _decorate(
         {
             'infer': infer,
@@ -1114,7 +1114,7 @@ def load_posterior(
     if not sample_path.exists():
         raise FileNotFoundError(f'No posterior sample at {sample_path}')
     inf.sampler_type = sampler
-    inf._you_free()
+    inf._rebuild_free_caches()
     inf.posterior_sample = np.loadtxt(sample_path, ndmin=2)
     if sampler == 'mcmc':
         with np.load(Path(savepath) / '1-.npz') as archive:

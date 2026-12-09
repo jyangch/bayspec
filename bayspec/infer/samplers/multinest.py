@@ -45,7 +45,7 @@ def get_multinest_evidence_from_plain(stats_file):
         return None
 
 
-def _ins_evidence(posterior_stats):
+def _get_ins_evidence(posterior_stats):
     """Return the INS ``(logz, logz_err)`` from MultiNest statistics, or ``None`` if not finite."""
 
     logz = posterior_stats.get('nested importance sampling global log-evidence')
@@ -59,7 +59,7 @@ def _ins_evidence(posterior_stats):
 def get_multinest_evidence_from_stats(posterior_stats, ins):
     """Return matching log-evidence and error from MultiNest statistics."""
 
-    ins_evidence = _ins_evidence(posterior_stats) if ins else None
+    ins_evidence = _get_ins_evidence(posterior_stats) if ins else None
     if ins_evidence is not None:
         return ins_evidence
 
@@ -293,7 +293,7 @@ def run_multinest(
             )
         else:
             logz, logz_err = get_multinest_evidence_from_stats(posterior_stats, ins)
-            if ins and _ins_evidence(posterior_stats) is None:
+            if ins and _get_ins_evidence(posterior_stats) is None:
                 # INS entry was parseable but non-finite (e.g. NaN); avoid writing NaN JSON.
                 posterior_stats = None
 

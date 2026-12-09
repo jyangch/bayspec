@@ -71,7 +71,7 @@ class BayesInfer(Infer):
 
         self._clear_sampler_outputs()
         self.sampler_type = sampler_type
-        self._you_free()
+        self._rebuild_free_caches()
 
     def _validate_free_priors(self, *, need_transform=True):
         """Ensure every free parameter has a prior when default prior hooks are used."""

@@ -279,7 +279,7 @@ class MaxLikeFit(Infer):
 
         import lmfit
 
-        self._you_free()
+        self._rebuild_free_caches()
 
         if self.prior_penalty:
             for pl, par in zip(self.clean_free_plabels, self.free_par.values(), strict=False):
@@ -346,7 +346,7 @@ class MaxLikeFit(Infer):
             A :class:`~bayspec.infer.analyzer.Bootstrap`.
         """
 
-        self._you_free()
+        self._rebuild_free_caches()
 
         ranges = self._get_fit_ranges()
         minuit = self._make_minuit(self._clip_start_values(ranges), ranges)
@@ -399,7 +399,7 @@ class MaxLikeFit(Infer):
             ValueError: If ``label`` is not a free parameter.
         """
 
-        self._you_free()
+        self._rebuild_free_caches()
 
         if label not in self.free_plabels:
             raise ValueError(f'{label} is not a free parameter')

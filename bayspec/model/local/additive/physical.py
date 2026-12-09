@@ -104,30 +104,9 @@ class mbb(Additive):
         self.params[r'$m$'] = Par(0, unif(-2, 2))
         self.params[r'log$A$'] = Par(0, unif(-10, 10))
 
-    def func(self, E, T=None, O=None):  # noqa: E741
-        """Return the multi-colour blackbody via Gauss-Legendre quadrature."""
-
-        redshift = self.config['redshift'].value
-
-        logkTmin = self.params[r'log$kT_{min}$'].value
-        logkTmax = self.params[r'log$kT_{max}$'].value
-        m = self.params[r'$m$'].value
-        logA = self.params[r'log$A$'].value
-
-        Amp = 10**logA
-
-        E = np.asarray(E, dtype=np.float64)
-        scalar = E.ndim == 0
-        if scalar:
-            E = E[np.newaxis]
-
-        phtspec = self._func_nb(E, redshift, logkTmin, logkTmax, m, Amp, self._MBB_GAUSS_NODES, self._MBB_GAUSS_WEIGHTS)
-
-        return phtspec[0] if scalar else phtspec
-
     @staticmethod
     @nb.njit(cache=True)
-    def _func_nb(E, redshift, logkTmin, logkTmax, m, amp, nodes, weights):
+    def _calc_phtspec_nb(E, redshift, logkTmin, logkTmax, m, amp, nodes, weights):
 
         n = E.shape[0]
         phtspec = np.empty(n, dtype=np.float64)
@@ -188,6 +167,29 @@ class mbb(Additive):
 
         return phtspec
 
+    def func(self, E, T=None, O=None):  # noqa: E741
+        """Return the multi-colour blackbody via Gauss-Legendre quadrature."""
+
+        redshift = self.config['redshift'].value
+
+        logkTmin = self.params[r'log$kT_{min}$'].value
+        logkTmax = self.params[r'log$kT_{max}$'].value
+        m = self.params[r'$m$'].value
+        logA = self.params[r'log$A$'].value
+
+        Amp = 10**logA
+
+        E = np.asarray(E, dtype=np.float64)
+        scalar = E.ndim == 0
+        if scalar:
+            E = E[np.newaxis]
+
+        phtspec = self._calc_phtspec_nb(
+            E, redshift, logkTmin, logkTmax, m, Amp, self._MBB_GAUSS_NODES, self._MBB_GAUSS_WEIGHTS
+        )
+
+        return phtspec[0] if scalar else phtspec
+
 
 class _SynchrotronAdditive(Additive):
     """Private base for the synchrotron models: distance and observer-time helpers."""
@@ -202,7 +204,7 @@ class _SynchrotronAdditive(Additive):
 
         return Planck18.luminosity_distance(redshift).to(u.cm).value
 
-    def _observer_t_hat(self, E_arr, T, missing_msg, none_msg):
+    def _calc_observer_t_hat(self, E_arr, T, missing_msg, none_msg):
         """Return the observer elapsed time ``t_hat = T - t_0`` matching ``E_arr``.
 
         Args:
@@ -334,7 +336,7 @@ class uzsync(_SynchrotronAdditive):
 
         params = self.params  # the params getter validates time_dependent
         if self.config['time_dependent'].value:
-            return self._observer_t_hat(
+            return self._calc_observer_t_hat(
                 E_arr,
                 T,
                 'T is required when time_dependent is True; set time_dependent=False to use the t_hat parameter',
@@ -343,7 +345,7 @@ class uzsync(_SynchrotronAdditive):
 
         return float(params[r'$\hat{t}$'].value)
 
-    def _valid_time_interval(self, t1, t2):
+    def _is_valid_time_interval(self, t1, t2):
 
         if bool(self.config['time_dependent'].value):
             return bool(t1 >= self.params[r'$t_0$'].value)
@@ -366,7 +368,7 @@ class uzsync(_SynchrotronAdditive):
             'n_energy': validate_scalar('n_energy', self.config['n_energy'].value, int, ge=MIN_N_ENERGY),
         }
 
-    def _source_pars(self):
+    def _get_source_pars(self):
         """Return ``(B0, b, gamma_m, Gamma, p, q, R_inj0)`` in solver argument order."""
 
         return (
@@ -389,7 +391,7 @@ class uzsync(_SynchrotronAdditive):
         return calc_uzsync_phtspec(
             E_arr,
             t_hat,
-            *self._source_pars(),
+            *self._get_source_pars(),
             cfg['redshift'],
             self.luminosity_distance,
             r_0=cfg['r_0'],
@@ -431,7 +433,7 @@ class uzsync(_SynchrotronAdditive):
 
         gamma_grid, Ne_grid, R_val, B_val, N_below = calc_uzsync_electrons(
             t_hat,
-            *self._source_pars(),
+            *self._get_source_pars(),
             redshift=cfg['redshift'],
             r_0=cfg['r_0'],
             r_start=cfg['r_start'],
@@ -566,7 +568,7 @@ class eatssync(_SynchrotronAdditive):
 
         return 10.0 ** self.params[r'log$Q_0$'].value
 
-    def _source_pars(self):
+    def _get_source_pars(self):
         """Return ``(B0, alpha_B, gamma_m, Gamma, p, q, t_inj, R_0, norm)`` in solver argument order."""
 
         return (
@@ -584,11 +586,11 @@ class eatssync(_SynchrotronAdditive):
     def _resolve_t_hat(self, E_arr, T):
         """Resolve observer elapsed time ``t_hat = T - t_0`` matching ``E_arr``."""
 
-        return self._observer_t_hat(
+        return self._calc_observer_t_hat(
             E_arr, T, 'T is required for eatssync.', 'T contains None; eatssync requires numeric observer times.'
         )
 
-    def _valid_time_interval(self, t1, t2):
+    def _is_valid_time_interval(self, t1, t2):
 
         return bool(t1 >= self.params[r'$t_0$'].value)
 
@@ -625,7 +627,7 @@ class eatssync(_SynchrotronAdditive):
         return calc_eatssync_phtspec(
             E_arr,
             t_hat,
-            *self._source_pars(),
+            *self._get_source_pars(),
             cfg['redshift'],
             self.luminosity_distance,
             norm_mode=cfg['norm_mode'],
@@ -670,7 +672,7 @@ class eatssync(_SynchrotronAdditive):
 
         gamma_grid, Ne_grid, R_val, B_val, t_src_val, N_below = calc_eatssync_electrons(
             coord,
-            *self._source_pars(),
+            *self._get_source_pars(),
             redshift=cfg['redshift'],
             norm_mode=cfg['norm_mode'],
             gamma_max=cfg['gamma_max'],
@@ -796,7 +798,7 @@ class zxhsync(_SynchrotronAdditive):
         self.params[r'log$R_0$'] = Par(15, unif(12, 17))
         self.params[r'log$Q_0$'] = Par(40, unif(30, 50))
 
-    def _source_pars(self):
+    def _get_source_pars(self):
         """Return ``(B0, alpha_B, gamma_min, gamma_max, Gamma, p, t_inj, q, R0, Q0)``, ``Q0`` in s^-1."""
 
         return (
@@ -812,7 +814,7 @@ class zxhsync(_SynchrotronAdditive):
             10 ** self.params[r'log$Q_0$'].value,
         )
 
-    def _kernel_cmd(self, t_obs_str, n_str, ielec_str, E_str=None):
+    def _build_kernel_cmd(self, t_obs_str, n_str, ielec_str, E_str=None):
         """Build the shell command that runs the external kernel.
 
         Args:
@@ -825,7 +827,7 @@ class zxhsync(_SynchrotronAdditive):
             The command string passed to the shell.
         """
 
-        B0, alphaB, gamma_min, gamma_max, Gamma, p, tinj, q, R0, Q0 = self._source_pars()
+        B0, alphaB, gamma_min, gamma_max, Gamma, p, tinj, q, R0, Q0 = self._get_source_pars()
         args = [
             self.mo_dir,
             self.mo_prefix,
@@ -865,7 +867,7 @@ class zxhsync(_SynchrotronAdditive):
         for Ti in set(T):
             idx = np.where(Ti == T)[0]
             E_str = ' '.join([str(Ei) for Ei in E[idx]])
-            cmd = self._kernel_cmd(str(Ti), str(len(E[idx])), '0', E_str)
+            cmd = self._build_kernel_cmd(str(Ti), str(len(E[idx])), '0', E_str)
 
             process = sp.Popen(cmd, shell=True, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True)
             (out, err) = process.communicate()
@@ -909,7 +911,7 @@ class zxhsync(_SynchrotronAdditive):
             Rn = 10 ** (np.log10(R0) + (ielec - 1) * np.log10(Rmax / R0) / 399)
             tn = (Rn - R0) / beta / 3e10
 
-            cmd = self._kernel_cmd('1.0', '0', str(ielec))
+            cmd = self._build_kernel_cmd('1.0', '0', str(ielec))
 
             process = sp.Popen(cmd, shell=True, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True)
             (out, err) = process.communicate()

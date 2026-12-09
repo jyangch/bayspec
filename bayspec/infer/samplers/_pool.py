@@ -192,7 +192,7 @@ def _pin_worker_threads():
 
 
 @contextmanager
-def _pinned_spawn_env():
+def _pin_spawn_env():
     """Pin single-thread env vars across concurrent pool spawns and restore cleanly."""
 
     global _ENV_PIN_COUNT, _ENV_SAVED
@@ -237,7 +237,7 @@ def _init_worker(blob_path, use_dill, nonfinite_loglike, xspec_state=None):
         _WORKER_INIT_ERROR = (type(e).__name__, str(e))
 
 
-def _active_worker_state():
+def _get_worker_state():
     """Return active worker state, preferring thread-local bindings."""
 
     if getattr(_THREAD_STATE, 'active', False):
@@ -248,7 +248,7 @@ def _active_worker_state():
 def _ensure_worker_ready():
     """Return ``(infer, nonfinite)`` or raise cleanly if worker initialisation failed."""
 
-    infer, nonfinite, init_error = _active_worker_state()
+    infer, nonfinite, init_error = _get_worker_state()
     if init_error is not None:
         exc_name, exc_msg = init_error
         raise RuntimeError(f'Worker initialisation failed ({exc_name}): {exc_msg}')
@@ -285,11 +285,11 @@ def bind_worker_infer(infer, nonfinite_loglike=-np.inf):
 # ---- worker entry points ----
 
 
-def _worker_probe(args):
+def _probe_worker(args):
     """Verify worker initialisation and evaluate probe points for consistency check."""
 
     probe_thetas, probe_u, probe_mode = args
-    infer, nonfinite, init_error = _active_worker_state()
+    infer, nonfinite, init_error = _get_worker_state()
     if init_error is not None:
         return ('init_error', init_error)
     if infer is None:
@@ -388,7 +388,7 @@ def _build_probe_inputs(infer, probe_mode, nonfinite_loglike):
     return probe_thetas, probe_u, ref_values, ref_points
 
 
-def _values_match(ref_val, worker_val):
+def _is_value_close(ref_val, worker_val):
     """Return True when two scalar log-likelihood/log-prob values agree."""
 
     if ref_val == worker_val:
@@ -434,7 +434,7 @@ class InferPool:
         payload = (probe_thetas, probe_u, self.probe_mode)
         # Pool silently respawns dead workers, so watch the first ones to fail fast.
         workers = list(getattr(self.pool, '_pool', ()))
-        async_res = self.pool.map_async(_worker_probe, [payload] * self.n_workers)
+        async_res = self.pool.map_async(_probe_worker, [payload] * self.n_workers)
         deadline = time.monotonic() + self.startup_timeout
         while not async_res.ready():
             exit_codes = [proc.exitcode for proc in workers if proc.exitcode is not None]
@@ -466,7 +466,7 @@ class InferPool:
                         'closure arguments or run with n_workers=1.'
                     )
             for ref_val, worker_val in zip(ref_values, worker_values, strict=True):
-                if not _values_match(ref_val, worker_val):
+                if not _is_value_close(ref_val, worker_val):
                     raise RuntimeError(
                         f'Worker {self.probe_mode} ({worker_val}) disagrees with the parent process '
                         f'({ref_val}), likely due to mutable global state not captured across '
@@ -499,7 +499,7 @@ class InferPool:
             # Pin thread env vars only under spawn; forkserver workers pin inside _init_worker
             # without polluting the persistent forkserver daemon for unrelated pools.
             ctx = get_mp_context(self.start_method)
-            pin_ctx = _pinned_spawn_env() if ctx.get_start_method() == 'spawn' else nullcontext()
+            pin_ctx = _pin_spawn_env() if ctx.get_start_method() == 'spawn' else nullcontext()
             with pin_ctx:
                 self.pool = ctx.Pool(
                     self.n_workers,

@@ -116,7 +116,7 @@ def _synchrotron_g_asym(x_val):
     return np.sqrt(0.5 * np.pi * inv_x) * (1.0 + inv_x * (_F_LARGE_C1 + inv_x * (_F_LARGE_C2 + inv_x * _F_LARGE_C3)))
 
 
-def _scaled_k53_panels(log_edges, gl_x, gl_w):
+def _integ_k53_panels(log_edges, gl_x, gl_w):
     r"""Integrate scaled :math:`K_{5/3}` on log panels with Gauss-Legendre nodes.
 
     Returns ``(seg, decay)`` with ``seg[k]`` the integral
@@ -192,17 +192,17 @@ def build_synchrotron_F_table(n_pts=3000, x_min=_F_TABLE_X_MIN, x_max=_F_TABLE_X
             int(np.ceil((_F_ASYM_BUILD - x_top_low) / 10.0)) + 1,
         )
         log_t_tail = np.linspace(float(log_x_low[-1]), np.log(_F_ASYM_BUILD), n_tail, dtype=np.float64)
-        seg_tail, decay_tail = _scaled_k53_panels(log_t_tail, gl_x, gl_w)
+        seg_tail, decay_tail = _integ_k53_panels(log_t_tail, gl_x, gl_w)
         g_asym_top = float(_synchrotron_g_asym(_F_ASYM_BUILD))
         g_tab[n_low - 1] = _accumulate_scaled_tail(seg_tail, decay_tail, g_asym_top)[0]
 
         if n_low > 1:
-            seg, decay = _scaled_k53_panels(log_x_low, gl_x, gl_w)
+            seg, decay = _integ_k53_panels(log_x_low, gl_x, gl_w)
             # Panels wider than dx = 10 are re-split so each sub-panel stays well resolved
             for k in np.flatnonzero(np.diff(x_low) > 10.0):
                 n_sub = max(1, int(np.ceil((x_low[k + 1] - x_low[k]) / 10.0)))
                 log_sub = np.linspace(np.log(x_low[k]), np.log(x_low[k + 1]), n_sub + 1, dtype=np.float64)
-                seg[k] = _accumulate_scaled_tail(*_scaled_k53_panels(log_sub, gl_x, gl_w), 0.0)[0]
+                seg[k] = _accumulate_scaled_tail(*_integ_k53_panels(log_sub, gl_x, gl_w), 0.0)[0]
             g_tab[:n_low] = _accumulate_scaled_tail(seg, decay, g_tab[n_low - 1])
 
     log_exp_F_tab = log_x + np.log(g_tab)

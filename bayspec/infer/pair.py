@@ -44,6 +44,16 @@ class Pair:
         }
     )
 
+    def _bind_pair(self):
+
+        if not isinstance(self.data, Data):
+            raise ValueError('data argument should be Data type')
+
+        if not isinstance(self.model, Model):
+            raise ValueError('model argument should be Model type')
+
+        self.data.fit_with = self.model
+
     def __init__(self, data, model):
         """Pair ``data`` with ``model`` and wire up the ``fit_with`` reference.
 
@@ -58,7 +68,7 @@ class Pair:
         self._data = data
         self._model = model
 
-        self._pair()
+        self._bind_pair()
 
     @property
     def data(self):
@@ -67,11 +77,11 @@ class Pair:
 
     @data.setter
     def data(self, new_data):
-        """Replace the bound ``Data`` and re-run :meth:`_pair` to revalidate."""
+        """Replace the bound ``Data`` and re-run :meth:`_bind_pair` to revalidate."""
 
         self._data = new_data
 
-        self._pair()
+        self._bind_pair()
 
     @property
     def model(self):
@@ -80,21 +90,11 @@ class Pair:
 
     @model.setter
     def model(self, new_model):
-        """Replace the bound ``Model`` and re-run :meth:`_pair` to revalidate."""
+        """Replace the bound ``Model`` and re-run :meth:`_bind_pair` to revalidate."""
 
         self._model = new_model
 
-        self._pair()
-
-    def _pair(self):
-
-        if not isinstance(self.data, Data):
-            raise ValueError('data argument should be Data type')
-
-        if not isinstance(self.model, Model):
-            raise ValueError('model argument should be Model type')
-
-        self.data.fit_with = self.model
+        self._bind_pair()
 
     def _convolve_f64(self):
         """Fold the model through the paired responses; the statistics hot path.
@@ -132,74 +132,74 @@ class Pair:
     def conv_ctsspec(self):
         """Convolved count density: :attr:`conv_ctsrate` divided by bin width."""
 
-        return Model._conv_spec(self.conv_ctsrate, self.data.rsp_chbin_width)
+        return Model._calc_ctsspec(self.conv_ctsrate, self.data.rsp_chbin_width)
 
     @property
     def conv_re_ctsspec(self):
         """Convolved count density on the re-binned response."""
 
-        return Model._conv_spec(self.conv_re_ctsrate, self.data.rsp_re_chbin_width)
+        return Model._calc_ctsspec(self.conv_re_ctsrate, self.data.rsp_re_chbin_width)
 
     @property
     def phtspec_at_rsp(self):
         """Photon spectrum sampled at the response channel midpoints."""
 
-        return self.model._spec_at_rsp(self.model.phtspec, self.data)
+        return self.model._eval_spec_at_rsp(self.model.phtspec, self.data)
 
     @property
     def re_phtspec_at_rsp(self):
 
-        return self.model._spec_at_rsp(self.model.phtspec, self.data, rebin=True)
+        return self.model._eval_spec_at_rsp(self.model.phtspec, self.data, rebin=True)
 
     @property
     def flxspec_at_rsp(self):
 
-        return self.model._spec_at_rsp(self.model.flxspec, self.data)
+        return self.model._eval_spec_at_rsp(self.model.flxspec, self.data)
 
     @property
     def re_flxspec_at_rsp(self):
 
-        return self.model._spec_at_rsp(self.model.flxspec, self.data, rebin=True)
+        return self.model._eval_spec_at_rsp(self.model.flxspec, self.data, rebin=True)
 
     @property
     def ergspec_at_rsp(self):
 
-        return self.model._spec_at_rsp(self.model.ergspec, self.data)
+        return self.model._eval_spec_at_rsp(self.model.ergspec, self.data)
 
     @property
     def re_ergspec_at_rsp(self):
 
-        return self.model._spec_at_rsp(self.model.ergspec, self.data, rebin=True)
+        return self.model._eval_spec_at_rsp(self.model.ergspec, self.data, rebin=True)
 
     @property
     def cts_to_pht(self):
 
-        return Model._spec_ratios(self.phtspec_at_rsp, self.conv_ctsspec)
+        return Model._calc_spec_ratios(self.phtspec_at_rsp, self.conv_ctsspec)
 
     @property
     def re_cts_to_pht(self):
 
-        return Model._spec_ratios(self.re_phtspec_at_rsp, self.conv_re_ctsspec)
+        return Model._calc_spec_ratios(self.re_phtspec_at_rsp, self.conv_re_ctsspec)
 
     @property
     def cts_to_flx(self):
 
-        return Model._spec_ratios(self.flxspec_at_rsp, self.conv_ctsspec)
+        return Model._calc_spec_ratios(self.flxspec_at_rsp, self.conv_ctsspec)
 
     @property
     def re_cts_to_flx(self):
 
-        return Model._spec_ratios(self.re_flxspec_at_rsp, self.conv_re_ctsspec)
+        return Model._calc_spec_ratios(self.re_flxspec_at_rsp, self.conv_re_ctsspec)
 
     @property
     def cts_to_erg(self):
 
-        return Model._spec_ratios(self.ergspec_at_rsp, self.conv_ctsspec)
+        return Model._calc_spec_ratios(self.ergspec_at_rsp, self.conv_ctsspec)
 
     @property
     def re_cts_to_erg(self):
 
-        return Model._spec_ratios(self.re_ergspec_at_rsp, self.conv_re_ctsspec)
+        return Model._calc_spec_ratios(self.re_ergspec_at_rsp, self.conv_re_ctsspec)
 
     @property
     def rate_to_flux(self):
@@ -207,7 +207,7 @@ class Pair:
 
         ctsrate = [np.sum(cr) for cr in self.data.net_ctsrate]
 
-        return [flux / rate for (flux, rate) in zip(self.model._band_ergflux(self.data), ctsrate, strict=False)]
+        return [flux / rate for (flux, rate) in zip(self.model._calc_band_ergflux(self.data), ctsrate, strict=False)]
 
     @property
     def conv_rate_to_flux(self):
@@ -215,7 +215,7 @@ class Pair:
 
         ctsrate = [np.sum(cr) for cr in self.conv_ctsrate]
 
-        return [flux / rate for (flux, rate) in zip(self.model._band_ergflux(self.data), ctsrate, strict=False)]
+        return [flux / rate for (flux, rate) in zip(self.model._calc_band_ergflux(self.data), ctsrate, strict=False)]
 
     def rate_to_fluxdensity(self, E=1, T=None, unit='Fv'):
         """Per-unit conversion from net count rate to flux density at ``(E, T)``.
@@ -234,7 +234,7 @@ class Pair:
         """
 
         ctsrate = [np.sum(cr) for cr in self.data.net_ctsrate]
-        fluxdensity = self.model._fluxdensity(E, T, unit)
+        fluxdensity = self.model._calc_fluxdensity(E, T, unit)
 
         return [fluxdensity / rate for rate in ctsrate]
 
@@ -242,7 +242,7 @@ class Pair:
         """Like :meth:`rate_to_fluxdensity` but using convolved count rates."""
 
         ctsrate = [np.sum(cr) for cr in self.conv_ctsrate]
-        fluxdensity = self.model._fluxdensity(E, T, unit)
+        fluxdensity = self.model._calc_fluxdensity(E, T, unit)
 
         return [fluxdensity / rate for rate in ctsrate]
 
@@ -353,7 +353,7 @@ class Pair:
             sigma_B=sigma_B,
         )
 
-    def _statistic_calculate(self):
+    def _calc_statistic(self):
         """Evaluate every data unit through the shared result interface."""
 
         results = []
@@ -376,7 +376,7 @@ class Pair:
     def statistic_list(self):
         """Per-unit statistic results in data order."""
 
-        return self._statistic_calculate()
+        return self._calc_statistic()
 
     @property
     def weight_list(self):

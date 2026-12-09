@@ -14,7 +14,7 @@ def _round_half_away_from_zero(value):
     return int(np.ceil(value - 0.5))
 
 
-def _energy_bin_index(energy, low, high):
+def _find_energy_bin_index(energy, low, high):
     """Reproduce HEASP's response-energy bin lookup."""
 
     if len(low) == 1:
@@ -46,7 +46,7 @@ def _energy_bin_index(energy, low, high):
     return ihi
 
 
-def _valid_runs(valid):
+def _find_valid_runs(valid):
     """Return ``(start, end)`` index pairs of contiguous valid runs, ``end`` exclusive."""
 
     return np.flatnonzero(np.diff(np.r_[False, valid, False])).reshape(-1, 2)
@@ -87,7 +87,7 @@ def estimate_channel_fwhm(chbin, phbin, drm):
         rsp_fwhm[i] = width
 
     ch_mean = np.mean(chbin, axis=1)
-    idx = [_energy_bin_index(energy, phbin[:, 0], phbin[:, 1]) for energy in ch_mean]
+    idx = [_find_energy_bin_index(energy, phbin[:, 0], phbin[:, 1]) for energy in ch_mean]
 
     return rsp_fwhm[idx]
 
@@ -123,7 +123,7 @@ def calculate_optimal_bin_widths(rsp_fwhm, src_cts, valid=None):
     rounded_counts[valid] = [_round_half_away_from_zero(value) for value in src_cts[valid]]
 
     src_cts_per_res = np.zeros(len(rsp_fwhm), dtype=float)
-    for seg_start, seg_end in _valid_runs(valid):
+    for seg_start, seg_end in _find_valid_runs(valid):
         for i in range(seg_start, seg_end):
             width = rsp_fwhm[i]
             start = max(seg_start, _round_half_away_from_zero(i - width / 2.0))
@@ -154,7 +154,7 @@ def build_optimal_grouping(rsp_fwhm, src_cts, valid=None):
     return build_optimal_threshold_grouping(rsp_fwhm, src_cts, zeros, zeros, 1.0, 1.0, 1.0, 1.0, valid=valid)
 
 
-def _grouping_significance(src, bkg, bkg_err, alpha, stat):
+def _calc_grouping_significance(src, bkg, bkg_err, alpha, stat):
 
     if stat in ['pstat', 'cstat', 'ppstat']:
         if (bkg < 0 or src < 0) and bkg != src:
@@ -234,7 +234,7 @@ def build_threshold_grouping(
         bkg_sum += bkg_cts[i]
         bkg_err_sum = np.sqrt(bkg_err_sum**2 + bkg_err[i] ** 2)
 
-        sigma = _grouping_significance(
+        sigma = _calc_grouping_significance(
             src_sum,
             bkg_sum,
             bkg_err_sum,
@@ -302,7 +302,7 @@ def build_optimal_threshold_grouping(
             return False
         if min_sigma is not None:
             bkg_err_sum = np.sqrt(np.sum(bkg_err[start : stop + 1] ** 2))
-            sigma = _grouping_significance(
+            sigma = _calc_grouping_significance(
                 src_sum,
                 bkg_sum,
                 bkg_err_sum,
@@ -314,7 +314,7 @@ def build_optimal_threshold_grouping(
         return True
 
     bins = []
-    for start, seg_end in _valid_runs(valid):
+    for start, seg_end in _find_valid_runs(valid):
         seg_stop = seg_end - 1
         seg_bins = []
         while start <= seg_stop:
