@@ -204,37 +204,37 @@ class Spectrum:
             spec_ext = hdu['SPECTRUM']
             data, header = spec_ext.data, spec_ext.header
 
-            def column(name, dtype):
+            def read_column(name, dtype):
                 values = data[name] if ii is None else data[name][ii]
 
                 return values.astype(dtype)
 
-            def optional(name, dtype, default=None):
+            def read_optional_column(name, dtype, default=None):
                 try:
-                    return column(name, dtype)
+                    return read_column(name, dtype)
                 except KeyError:
                     return default
 
-            exposure = float(header['EXPOSURE']) if ii is None else column('EXPOSURE', float)
+            exposure = float(header['EXPOSURE']) if ii is None else read_column('EXPOSURE', float)
 
-            counts = optional('COUNTS', float)
+            counts = read_optional_column('COUNTS', float)
             is_rate = counts is None
             if is_rate:
-                counts = column('RATE', float) * exposure
+                counts = read_column('RATE', float) * exposure
 
-            stat_err = optional('STAT_ERR', float)
+            stat_err = read_optional_column('STAT_ERR', float)
             if stat_err is None:
                 stat_err = np.sqrt(counts)
             elif is_rate:
                 stat_err = stat_err * exposure
 
-            sys_err = optional('SYS_ERR', float, default=0)
+            sys_err = read_optional_column('SYS_ERR', float, default=0)
             errors = np.sqrt(stat_err**2 + (counts * sys_err) ** 2)
 
-            quality = optional('QUALITY', int)
-            grouping = optional('GROUPING', int)
+            quality = read_optional_column('QUALITY', int)
+            grouping = read_optional_column('GROUPING', int)
 
-            backscale = optional('BACKSCAL', float)
+            backscale = read_optional_column('BACKSCAL', float)
             if backscale is None:
                 backscale = float(header.get('BACKSCAL', 1.0))
 

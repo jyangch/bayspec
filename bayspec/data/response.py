@@ -33,7 +33,7 @@ class Response:
         factor: Multiplicative ``Par`` applied during convolution.
     """
 
-    _title = 'Response'
+    _repr_title = 'Response'
 
     def __init__(
         self,
@@ -329,7 +329,7 @@ class Response:
 
     def __str__(self):
 
-        return f'*** {self._title} ***\n{self.info.text_table}'
+        return f'*** {self._repr_title} ***\n{self.info.text_table}'
 
     def __repr__(self):
 
@@ -340,7 +340,7 @@ class Response:
         return (
             f'{self.info.html_style}'
             f'<details open>'
-            f'<summary style="margin-bottom: 10px;"><b>{self._title}</b></summary>'
+            f'<summary style="margin-bottom: 10px;"><b>{self._repr_title}</b></summary>'
             f'{self.info.html_table}'
             f'</details>'
         )
@@ -443,7 +443,7 @@ class Redistribution(Response, metaclass=DisableMethodsMeta):
     """Pure redistribution matrix (RMF); combines with :class:`Auxiliary` via ``*``."""
 
     methods_to_disable = ('from_rmf_arf',)
-    _title = 'Redistribution'
+    _repr_title = 'Redistribution'
 
     def __init__(self, chbin, phbin, drm):
         """Build an RMF with the same shape invariants as :class:`Response`."""
@@ -506,7 +506,7 @@ class Auxiliary(Response, metaclass=DisableMethodsMeta):
     """
 
     methods_to_disable = ('from_rsp', 'from_rsp2', 'from_rmf_arf')
-    _title = 'Auxiliary'
+    _repr_title = 'Auxiliary'
 
     def __init__(self, phbin, srp):
         """Build an ARF from photon bins and the effective-area vector.
