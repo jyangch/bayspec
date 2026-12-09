@@ -23,7 +23,7 @@ import warnings
 
 import numpy as np
 
-from ...model._xspec_state import apply_xspec_state, capture_xspec_state
+from ...model import apply_xspec_state, capture_xspec_state
 from ...util.tools import validate_scalar
 
 _WORKER_INFER = None

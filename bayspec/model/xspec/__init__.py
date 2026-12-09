@@ -6,13 +6,14 @@ alias. Additive XSPEC models get a ``logNorm`` parameter on top of the
 XSPEC-native parameter set. Helper functions (``chatter``, ``abund``,
 ``xsect``, ``cosmo``) expose the XSPEC global state through wrappers.
 
-Snapshotting and restoring that global state for worker processes and
-posterior replays lives in :mod:`bayspec.model._xspec_state`
-(``capture_xspec_state``, ``apply_xspec_state``, ``xspec_state_context``),
-which stays importable without XSPEC installed.
+``capture_state``, ``apply_state`` and ``state_context`` snapshot and restore
+that state for worker processes and posterior replays. The inference layer
+reaches them through the thin forwarders in :mod:`bayspec.model`, which stay
+importable without XSPEC installed.
 """
 
 from collections import OrderedDict
+from contextlib import contextmanager
 import threading
 
 import numpy as np
@@ -129,6 +130,47 @@ def cosmo(val=None):
 
 
 __all__.append('cosmo')
+
+
+# NOTE: the state helpers below are left out of __all__ so ``import *`` exposes models only
+def capture_state():
+    """Snapshot the abundance, cross-section, and cosmology settings.
+
+    Returns:
+        ``(abund, xsect, cosmo)``, or ``None`` if the settings cannot be read.
+    """
+
+    try:
+        return (abund(), xsect(), dict(cosmo()))
+    except Exception:  # NOTE: an unreadable state must not block pickling or posterior snapshots
+        return None
+
+
+def apply_state(xspec_state):
+    """Restore the settings in ``xspec_state``, a snapshot from :func:`capture_state`."""
+
+    with _XSPEC_LOCK:
+        ab, xs, co = xspec_state
+        if abund() != ab:
+            abund(ab)
+        if xsect() != xs:
+            xsect(xs)
+        if cosmo() != co:
+            cosmo(co)
+
+
+@contextmanager
+def state_context(xspec_state):
+    """Apply ``xspec_state`` while holding the XSPEC lock, then restore the previous one."""
+
+    with _XSPEC_LOCK:
+        prev = capture_state()
+        apply_state(xspec_state)
+        try:
+            yield
+        finally:
+            if prev is not None:
+                apply_state(prev)
 
 
 def make_init(name):
