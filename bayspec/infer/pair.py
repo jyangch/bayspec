@@ -44,16 +44,6 @@ class Pair:
         }
     )
 
-    def _bind_pair(self):
-
-        if not isinstance(self.data, Data):
-            raise ValueError('data argument should be Data type')
-
-        if not isinstance(self.model, Model):
-            raise ValueError('model argument should be Model type')
-
-        self.data.fit_with = self.model
-
     def __init__(self, data, model):
         """Pair ``data`` with ``model`` and wire up the ``fit_with`` reference.
 
@@ -69,6 +59,16 @@ class Pair:
         self._model = model
 
         self._bind_pair()
+
+    def _bind_pair(self):
+
+        if not isinstance(self.data, Data):
+            raise ValueError('data argument should be Data type')
+
+        if not isinstance(self.model, Model):
+            raise ValueError('model argument should be Model type')
+
+        self.data.fit_with = self.model
 
     @property
     def data(self):

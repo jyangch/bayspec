@@ -11,7 +11,6 @@ multi-component expressions.
 
 from collections import OrderedDict
 import os
-from types import MappingProxyType
 import warnings
 
 import numpy as np
@@ -1388,116 +1387,12 @@ class FrozenConst(Mathematic):
 class CompositeModel(Model):
     """Binary combination of two models under ``+``/``-``/``*``/``/``/``()``.
 
-    The composite's type is looked up in :attr:`tdict`; invalid
+    The composite's type follows the rules of :meth:`_resolve_type`; invalid
     combinations raise ``ValueError``. Duplicate
     component names are made unique with a numeric suffix.
     """
 
-    # lookup table mapping '<t1><op><t2>' strings to the composite type; False marks an illegal combination
-    tdict = MappingProxyType(
-        {
-            'add(add)': False,
-            'add(mul)': False,
-            'add(conv)': False,
-            'add(math)': False,
-            'mul(add)': False,
-            'mul(mul)': False,
-            'mul(conv)': False,
-            'mul(math)': False,
-            'conv(add)': 'add',
-            'conv(mul)': 'mul',
-            'conv(conv)': 'conv',
-            'conv(math)': 'math',
-            'math(add)': False,
-            'math(mul)': False,
-            'math(conv)': False,
-            'math(math)': False,
-            'add+add': 'add',
-            'add+mul': False,
-            'add+conv': False,
-            'add+math': 'add',
-            'mul+add': False,
-            'mul+mul': 'mul',
-            'mul+conv': False,
-            'mul+math': 'mul',
-            'conv+add': False,
-            'conv+mul': False,
-            'conv+conv': False,
-            'conv+math': False,
-            'math+add': 'add',
-            'math+mul': 'mul',
-            'math+conv': False,
-            'math+math': 'math',
-            'add-add': 'add',
-            'add-mul': False,
-            'add-conv': False,
-            'add-math': 'add',
-            'mul-add': False,
-            'mul-mul': 'mul',
-            'mul-conv': False,
-            'mul-math': 'mul',
-            'conv-add': False,
-            'conv-mul': False,
-            'conv-conv': False,
-            'conv-math': False,
-            'math-add': 'add',
-            'math-mul': 'mul',
-            'math-conv': False,
-            'math-math': 'math',
-            'add*add': False,
-            'add*mul': 'add',
-            'add*conv': False,
-            'add*math': 'add',
-            'mul*add': 'add',
-            'mul*mul': 'mul',
-            'mul*conv': False,
-            'mul*math': 'mul',
-            'conv*add': False,
-            'conv*mul': False,
-            'conv*conv': False,
-            'conv*math': False,
-            'math*add': 'add',
-            'math*mul': 'mul',
-            'math*conv': False,
-            'math*math': 'math',
-            'add/add': False,
-            'add/mul': 'add',
-            'add/conv': False,
-            'add/math': 'add',
-            'mul/add': False,
-            'mul/mul': 'mul',
-            'mul/conv': False,
-            'mul/math': 'mul',
-            'conv/add': False,
-            'conv/mul': False,
-            'conv/conv': False,
-            'conv/math': False,
-            'math/add': False,
-            'math/mul': 'mul',
-            'math/conv': False,
-            'math/math': 'math',
-        }
-    )
-
-    @staticmethod
-    def _operand_to_model(operand, op):
-        """Return ``operand`` as a ``Model``, wrapping numeric literals in ``FrozenConst``."""
-
-        if isinstance(operand, Model):
-            return operand
-        if isinstance(operand, (int, float)):
-            return FrozenConst(operand)
-
-        raise ValueError(f'unsupported model type for {op}')
-
-    @staticmethod
-    def _generate_unique_name(name, family, number=2):
-        """Return ``name`` suffixed with the first integer that is not in ``family``."""
-
-        while f'{name}_{number}' in family:
-            number += 1
-
-        return f'{name}_{number}'
+    _TYPE_PRIORITY = ('add', 'mul', 'math')  # a composite takes its higher-priority operand type
 
     def __init__(self, m1, op, m2):
         """Wrap two operands and normalize numeric literals to ``FrozenConst``.
@@ -1526,6 +1421,26 @@ class CompositeModel(Model):
                 family = set(self.m1.mdicts.keys()) | set(self.m2.mdicts.keys())
                 self.m2.mdicts[ex].expr = self._generate_unique_name(ex, family)
 
+    @staticmethod
+    def _operand_to_model(operand, op):
+        """Return ``operand`` as a ``Model``, wrapping numeric literals in ``FrozenConst``."""
+
+        if isinstance(operand, Model):
+            return operand
+        if isinstance(operand, (int, float)):
+            return FrozenConst(operand)
+
+        raise ValueError(f'unsupported model type for {op}')
+
+    @staticmethod
+    def _generate_unique_name(name, family, number=2):
+        """Return ``name`` suffixed with the first integer that is not in ``family``."""
+
+        while f'{name}_{number}' in family:
+            number += 1
+
+        return f'{name}_{number}'
+
     @property
     def expr(self):
         """Parenthesized expression assembled from the two operands."""
@@ -1538,9 +1453,33 @@ class CompositeModel(Model):
         else:
             return f'({self.m1.expr}{self.op}{self.m2.expr})'
 
+    @classmethod
+    def _resolve_type(cls, type1, op, type2):
+        """Return the type of ``type1 op type2``, or ``None`` for an illegal combination.
+
+        ``()`` needs a ``conv`` on the left and keeps the right-hand type. The
+        arithmetic operators reject ``conv``, ``+``/``-`` cannot mix ``add`` with
+        ``mul``, ``*`` cannot multiply two ``add``, and ``/`` cannot divide by
+        ``add``. A legal arithmetic composite takes the higher of the two types in
+        the order ``add`` > ``mul`` > ``math``.
+        """
+
+        if op == '()':
+            return type2 if type1 == 'conv' else None
+        if op not in ('+', '-', '*', '/') or 'conv' in (type1, type2):
+            return None
+        if op in ('+', '-') and {type1, type2} == {'add', 'mul'}:
+            return None
+        if op == '*' and type1 == type2 == 'add':
+            return None
+        if op == '/' and type2 == 'add':
+            return None
+
+        return min(type1, type2, key=cls._TYPE_PRIORITY.index)
+
     @property
     def type(self):
-        """Derived composite type looked up in :attr:`tdict`.
+        """Composite type derived by :meth:`_resolve_type`.
 
         Raises:
             TypeError: If either operand has an unknown type tag.
@@ -1554,9 +1493,8 @@ class CompositeModel(Model):
                     f'unsupported model.type: {mtype}, expected one of {self._ALLOWED_TYPES}'
                 )
 
-        type_op = f'{type1}({type2})' if self.op == '()' else f'{type1}{self.op}{type2}'
-        ctype = self.tdict.get(type_op, False)
-        if not ctype:
+        ctype = self._resolve_type(type1, self.op, type2)
+        if ctype is None:
             raise ValueError(f'unsupported model.type {(type1, type2)} for {self.op}')
 
         return ctype
