@@ -9,7 +9,8 @@ Sections, top to bottom:
       ``cached_property``.
     - Numerics: ``log_cosh``, energy/time grids, numba trapezoidal
       integrators, and cached Gauss-Legendre nodes.
-    - Validation and time: ``validate_scalar``, ``parse_time``, ``build_time_quadrature``.
+    - Validation and time: ``validate_scalar``, ``parse_time``, ``parse_negrid``,
+      ``parse_ntgrid``, ``build_time_quadrature``.
     - Posterior summary and model selection: ``sample_statistic`` and
       ``select_model``.
 """
@@ -663,35 +664,54 @@ def parse_time(time):
     raise ValueError('<time> parameter should be None, int/float, or a (t1, t2) interval')
 
 
+def parse_negrid(negrid):
+    """Validate the number of energy grid points; returns a Python ``int`` (>= 2).
+
+    Raises:
+        ValueError: If ``negrid`` is not an integer or is below 2.
+    """
+
+    return validate_scalar('negrid', negrid, int, ge=2)
+
+
+def parse_ntgrid(ntgrid):
+    """Validate the number of time quadrature nodes; returns a Python ``int`` (>= 1).
+
+    Raises:
+        ValueError: If ``ntgrid`` is not an integer or is below 1.
+    """
+
+    return validate_scalar('ntgrid', ntgrid, int, ge=1)
+
+
 def build_time_quadrature(time, ntgrid=5):
     """Build time evaluation nodes and normalized averaging weights.
 
+    Like :func:`build_energy_time_grid`, this is a pure builder: callers pass
+    inputs already checked by :func:`parse_time` and :func:`parse_ntgrid`.
+
     Args:
-        time: ``None``, a finite scalar time, or a ``(t1, t2)`` interval.
+        time: ``None``, a scalar time, or a ``(t1, t2)`` tuple, as returned by
+            :func:`parse_time`.
         ntgrid: Number of Gauss-Legendre nodes used when ``time`` is an
-            interval (ignored for ``None`` or scalar times).
+            interval (ignored for ``None`` or scalar times), as returned by
+            :func:`parse_ntgrid`.
 
     Returns:
         A ``(tnodes, tweights)`` pair of 1D arrays with ``sum(tweights) == 1``.
-
-    Raises:
-        ValueError: If ``time`` is invalid or ``ntgrid`` is not a positive int.
     """
 
-    ntgrid = validate_scalar('ntgrid', ntgrid, int, ge=1)
-
-    parsed = parse_time(time)
-    if parsed is None:
+    if time is None:
         return np.array([None], dtype=object), np.array([1.0], dtype=float)
 
-    if isinstance(parsed, tuple):
-        t1, t2 = parsed
+    if isinstance(time, tuple):
+        t1, t2 = time
         xi, wi = _leggauss_cached(ntgrid)
         tnodes = 0.5 * ((1.0 - xi) * t1 + (1.0 + xi) * t2)
         tweights = 0.5 * wi
         return tnodes, tweights
 
-    return np.array([float(parsed)], dtype=float), np.array([1.0], dtype=float)
+    return np.array([float(time)], dtype=float), np.array([1.0], dtype=float)
 
 
 # ---- posterior summary and model selection ----

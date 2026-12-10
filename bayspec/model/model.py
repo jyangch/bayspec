@@ -23,6 +23,8 @@ from ..util.tools import (
     build_energy_time_grid,
     build_time_quadrature,
     json_dump,
+    parse_negrid,
+    parse_ntgrid,
     parse_time,
     sample_statistic,
     trapz_1d,
@@ -374,13 +376,12 @@ class Model:
             ValueError: If ``negrid``, ``time`` or ``ntgrid`` is invalid.
         """
 
-        from ..data.data import DataUnit
-
         if self.type != 'add':
             msg = f'convolve_response is invalid for {self.type} type model'
             raise TypeError(msg)
 
-        negrid = DataUnit._parse_negrid(negrid)
+        negrid = parse_negrid(negrid)
+        ntgrid = parse_ntgrid(ntgrid)
 
         parsed_time = parse_time(time)
         tnodes, tweights = build_time_quadrature(parsed_time, ntgrid)
@@ -771,6 +772,9 @@ class Model:
         if not emin > 0:
             raise ValueError(f'emin should be > 0 for the log energy grid, got {emin}')
 
+        negrid = parse_negrid(negrid)
+        ntgrid = parse_ntgrid(ntgrid)
+
         parsed_time = parse_time(time)
         tnodes, tweights = build_time_quadrature(parsed_time, ntgrid)
         if isinstance(parsed_time, tuple) and not self._is_valid_time_interval(*parsed_time):
@@ -798,14 +802,15 @@ class Model:
             emin: Lower energy bound in keV; must be positive because the
                 energy grid is log-spaced.
             emax: Upper energy bound in keV.
-            negrid: Number of log-spaced energy grid points.
+            negrid: Number of log-spaced energy grid points (>= 2).
             time: Optional scalar time or ``(t1, t2)`` interval.
             ntgrid: Number of Gauss-Legendre time nodes when ``time`` is an
                 interval.
 
         Raises:
             TypeError: If the model type is not ``'add'``.
-            ValueError: If ``emin`` is not positive.
+            ValueError: If ``emin`` is not positive, or ``negrid``, ``time`` or
+                ``ntgrid`` is invalid.
         """
 
         if self.type not in ['add']:
@@ -821,7 +826,8 @@ class Model:
 
         Raises:
             TypeError: If the model type is not ``'add'``.
-            ValueError: If ``emin`` is not positive.
+            ValueError: If ``emin`` is not positive, or ``negrid``, ``time`` or
+                ``ntgrid`` is invalid.
         """
 
         if self.type not in ['add']:

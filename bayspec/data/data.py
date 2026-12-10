@@ -36,6 +36,8 @@ from ..util.tools import (
     clear_cached_property,
     get_obj_name,
     json_dump,
+    parse_negrid,
+    parse_ntgrid,
     parse_time,
     validate_scalar,
 )
@@ -1822,16 +1824,6 @@ class DataUnit:
         self._update_meta(weight=new_weight)
 
     @staticmethod
-    def _parse_negrid(value):
-
-        return validate_scalar('negrid', value, int, ge=2)
-
-    @staticmethod
-    def _parse_ntgrid(value):
-
-        return validate_scalar('ntgrid', value, int, ge=1)
-
-    @staticmethod
     def _parse_weight(value):
         """Validate a non-negative weight; ints stay ``int``, ``-0.0`` becomes ``0.0``."""
 
@@ -1846,8 +1838,8 @@ class DataUnit:
         """Parse and commit grid/weight metadata, clear affected grid caches, and notify."""
 
         new_time = self._time if time is self._UNSET else parse_time(time)
-        new_negrid = self._negrid if negrid is self._UNSET else self._parse_negrid(negrid)
-        new_ntgrid = self._ntgrid if ntgrid is self._UNSET else self._parse_ntgrid(ntgrid)
+        new_negrid = self._negrid if negrid is self._UNSET else parse_negrid(negrid)
+        new_ntgrid = self._ntgrid if ntgrid is self._UNSET else parse_ntgrid(ntgrid)
         new_weight = self._weight if weight is self._UNSET else self._parse_weight(weight)
 
         self._time = new_time
@@ -1870,8 +1862,8 @@ class DataUnit:
         self._grpg = self._parse_grpg(self._grpg)
         self._rebn = self._parse_rebn(self._rebn)
         self._time = parse_time(self._time)
-        self._negrid = self._parse_negrid(self._negrid)
-        self._ntgrid = self._parse_ntgrid(self._ntgrid)
+        self._negrid = parse_negrid(self._negrid)
+        self._ntgrid = parse_ntgrid(self._ntgrid)
         self._weight = self._parse_weight(self._weight)
         self._update_inputs(
             src=self._src, bkg=self._bkg, rmf=self._rmf, arf=self._arf, rsp=self._rsp
