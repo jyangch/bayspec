@@ -12,8 +12,8 @@ from scipy.optimize import brentq
 
 from ....util.param import Cfg, Par
 from ....util.prior import unif
-from ....util.tools import cached_property, log_cosh, match_energy_time
-from ...model import Additive
+from ....util.tools import log_cosh, match_energy_time
+from ...model import Additive, _ModeParsMixin
 
 
 class pl(Additive):
@@ -57,38 +57,10 @@ class pl(Additive):
         return phtspec[0] if scalar else phtspec
 
 
-class _PeakModeAdditive(Additive):
-    """Private base for additive models whose parameter table switches on ``vfv_peak``.
+class _PeakModeAdditive(_ModeParsMixin, Additive):
+    """Private base for additive models whose parameter table switches on ``vfv_peak``."""
 
-    Subclasses build fresh parameter tables for both modes in
-    :meth:`_build_par_table`; this base exposes the active one as ``params``.
-    """
-
-    def _build_par_table(self):
-        """Return ``{True: peak-mode params, False: break-mode params}``."""
-
-        raise NotImplementedError
-
-    def _init_pars(self):
-        """Build both parameter tables, keeping the active table of a legacy pickle."""
-
-        self._mode_pars = self._build_par_table()
-
-        legacy_mode = self.__dict__.get('_cached_dep_params')
-        if '_cached_params' in self.__dict__ and isinstance(legacy_mode, (bool, np.bool_)):
-            self._mode_pars[bool(legacy_mode)] = OrderedDict(self.__dict__['_cached_params'])
-
-    @cached_property(lambda self: self.config['vfv_peak'].value)
-    def params(self):
-        """Return the parameter dict chosen by the ``vfv_peak`` config flag."""
-
-        peak = self.config['vfv_peak'].value
-        if not isinstance(peak, (bool, np.bool_)):
-            raise ValueError('Invalid value for vfv_peak config.')
-        if not hasattr(self, '_mode_pars'):
-            self._init_pars()
-
-        return self._mode_pars[bool(peak)]
+    _MODE_KEY = 'vfv_peak'
 
 
 class cpl(_PeakModeAdditive):

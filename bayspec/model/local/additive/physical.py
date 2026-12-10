@@ -25,7 +25,7 @@ from ....util.tools import (
     parse_time,
     validate_scalar,
 )
-from ...model import Additive
+from ...model import Additive, _ModeParsMixin
 from ...physics.radiation import (
     MIN_N_EATS,
     MIN_N_ENERGY,
@@ -246,7 +246,7 @@ class _SynchrotronAdditive(Additive):
         return T_arr - t0
 
 
-class uzsync(_SynchrotronAdditive):
+class uzsync(_ModeParsMixin, _SynchrotronAdditive):
     """Fast-cooling synchrotron emission in a decaying magnetic field.
 
     Implements the single-zone model of Uhm & Zhang (2014, Nature Physics,
@@ -273,6 +273,8 @@ class uzsync(_SynchrotronAdditive):
     ``t_0 <= min(t1)``.
     """
 
+    _MODE_KEY = 'time_dependent'
+
     def __init__(self):
         """Initialise uzsync configs and persistent parameters."""
 
@@ -290,46 +292,23 @@ class uzsync(_SynchrotronAdditive):
         self.config['n_quad'] = Cfg(16)
         self.config['n_energy'] = Cfg(120)
 
-        self._base_pars = OrderedDict()
-        self._base_pars[r'log$B_0$'] = Par(1.5, unif(0, 3))
-        self._base_pars[r'$b$'] = Par(1.0, unif(0, 2.5))
-        self._base_pars[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
-        self._base_pars[r'log$\Gamma$'] = Par(2.5, unif(1, 3.5))
-        self._base_pars[r'$p$'] = Par(2.8, unif(1.5, 6.0))
-        self._base_pars[r'$q$'] = Par(0.0, unif(-2, 5))
-        self._base_pars[r'log$R_{inj,0}$'] = Par(47.0, unif(40, 54))
+        self._init_pars()
 
-        self._time_pars = {
-            True: (r'$t_0$', Par(0.0, unif(-20, 20), frozen=True)),
-            False: (r'$\hat{t}$', Par(1.0, unif(0.01, 20.0))),
+    def _build_par_table(self):
+
+        base = OrderedDict()
+        base[r'log$B_0$'] = Par(1.5, unif(0, 3))
+        base[r'$b$'] = Par(1.0, unif(0, 2.5))
+        base[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
+        base[r'log$\Gamma$'] = Par(2.5, unif(1, 3.5))
+        base[r'$p$'] = Par(2.8, unif(1.5, 6.0))
+        base[r'$q$'] = Par(0.0, unif(-2, 5))
+        base[r'log$R_{inj,0}$'] = Par(47.0, unif(40, 54))
+
+        return {
+            True: OrderedDict([*base.items(), (r'$t_0$', Par(0.0, unif(-20, 20), frozen=True))]),
+            False: OrderedDict([*base.items(), (r'$\hat{t}$', Par(1.0, unif(0.01, 20.0)))]),
         }
-
-    def _sync_active_params(self):
-        """Persist direct ``params`` slot replacements before switching time mode."""
-
-        prev = self.__dict__.get('_cached_params')
-        if not isinstance(prev, dict):
-            return
-        for k in self._base_pars:
-            if k in prev:
-                self._base_pars[k] = prev[k]
-        prev_mode = self.__dict__.get('_cached_dep_params')
-        if isinstance(prev_mode, (bool, np.bool_)):
-            t_key, _ = self._time_pars[bool(prev_mode)]
-            if t_key in prev:
-                self._time_pars[bool(prev_mode)] = (t_key, prev[t_key])
-
-    @cached_property(lambda self: self.config['time_dependent'].value)
-    def params(self):
-        """Return the parameter dict chosen by the ``time_dependent`` config flag."""
-
-        mode = self.config['time_dependent'].value
-        if not isinstance(mode, (bool, np.bool_)):
-            raise ValueError('Invalid value for time_dependent config.')
-
-        self._sync_active_params()
-        key, par = self._time_pars[bool(mode)]
-        return OrderedDict([*self._base_pars.items(), (key, par)])
 
     def _resolve_t_hat(self, E_arr, T):
         """Resolve observer cooling age ``t_hat`` for the configured time mode."""
@@ -467,7 +446,7 @@ class uzsync(_SynchrotronAdditive):
         return phtspec_to_flux_density(E, self.func(E, T), unit=unit)
 
 
-class eatssync(_SynchrotronAdditive):
+class eatssync(_ModeParsMixin, _SynchrotronAdditive):
     r"""Time-evolving spherical-shell synchrotron model with EATS integration.
 
     Implements the expanding-shell fast/moderately-fast-cooling synchrotron
@@ -499,6 +478,9 @@ class eatssync(_SynchrotronAdditive):
     3.3%, and by 0.03% and 0.3% with ``ntgrid=17``.
     """
 
+    _MODE_KEY = 'norm_mode'
+    _MODE_TYPES = (str,)
+
     def __init__(self):
         """Initialise eatssync configs and persistent parameters."""
 
@@ -517,51 +499,31 @@ class eatssync(_SynchrotronAdditive):
         self.config['n_eats'] = Cfg(48)
         self.config['n_energy'] = Cfg(120)
 
-        self._base_pars = OrderedDict()
-        self._base_pars[r'log$B_0$'] = Par(1.5, unif(-1, 4))
-        self._base_pars[r'$\alpha_B$'] = Par(1.5, unif(0, 3))
-        self._base_pars[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
-        self._base_pars[r'log$\Gamma$'] = Par(2.2, unif(1, 3.5))
-        self._base_pars[r'$p$'] = Par(3.0, unif(1.5, 6.0))
-        self._base_pars[r'$t_{inj}$'] = Par(3.0, unif(0.01, 50.0))
-        self._base_pars[r'$q$'] = Par(0.0, unif(-2, 10), frozen=True)
-        self._base_pars[r'log$R_0$'] = Par(15.0, unif(12, 17))
+        self._init_pars()
 
-        self._norm_pars = {
+    def _build_par_table(self):
+
+        base = OrderedDict()
+        base[r'log$B_0$'] = Par(1.5, unif(-1, 4))
+        base[r'$\alpha_B$'] = Par(1.5, unif(0, 3))
+        base[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
+        base[r'log$\Gamma$'] = Par(2.2, unif(1, 3.5))
+        base[r'$p$'] = Par(3.0, unif(1.5, 6.0))
+        base[r'$t_{inj}$'] = Par(3.0, unif(0.01, 50.0))
+        base[r'$q$'] = Par(0.0, unif(-2, 10), frozen=True)
+        base[r'log$R_0$'] = Par(15.0, unif(12, 17))
+        t0 = Par(0.0, unif(-20, 20), frozen=True)
+
+        norm_pars = {
             'rate': (r'log$R_{inj,0}$', Par(48.0, unif(40, 56))),
             'Q0_cm': (r'log$Q_0$', Par(50.0, unif(30, 65))),
             'Q0_s': (r'log$Q_0$', Par(60.0, unif(40, 75))),
         }
-        self._t0_par = Par(0.0, unif(-20, 20), frozen=True)
 
-    def _sync_active_params(self):
-        """Persist direct ``params`` slot replacements before switching norm mode."""
-
-        prev = self.__dict__.get('_cached_params')
-        if not isinstance(prev, dict):
-            return
-        for k in self._base_pars:
-            if k in prev:
-                self._base_pars[k] = prev[k]
-        if r'$t_0$' in prev:
-            self._t0_par = prev[r'$t_0$']
-        prev_mode = self.__dict__.get('_cached_dep_params')
-        if isinstance(prev_mode, str) and prev_mode in self._norm_pars:
-            n_key, _ = self._norm_pars[prev_mode]
-            if n_key in prev:
-                self._norm_pars[prev_mode] = (n_key, prev[n_key])
-
-    @cached_property(lambda self: self.config['norm_mode'].value)
-    def params(self):
-        """Return the parameter dict chosen by the ``norm_mode`` config flag."""
-
-        mode = self.config['norm_mode'].value
-        if not isinstance(mode, str) or mode not in self._norm_pars:
-            raise ValueError("Invalid norm_mode config; expected 'rate', 'Q0_cm', or 'Q0_s'.")
-
-        self._sync_active_params()
-        key, par = self._norm_pars[mode]
-        return OrderedDict([*self._base_pars.items(), (key, par), (r'$t_0$', self._t0_par)])
+        return {
+            mode: OrderedDict([*base.items(), norm_item, (r'$t_0$', t0)])
+            for mode, norm_item in norm_pars.items()
+        }
 
     def _get_norm_value(self):
         """Read the active linear normalization value for the configured ``norm_mode``."""
@@ -606,7 +568,7 @@ class eatssync(_SynchrotronAdditive):
         """Validated static numerical and cosmology configuration dictionary."""
 
         norm_mode = self.config['norm_mode'].value
-        if not isinstance(norm_mode, str) or norm_mode not in self._norm_pars:
+        if not isinstance(norm_mode, str) or norm_mode not in self._mode_pars:
             raise ValueError("Invalid norm_mode config; expected 'rate', 'Q0_cm', or 'Q0_s'.")
         log_gmax = validate_scalar('log_gamma_max', self.config['log_gamma_max'].value, float)
         return {
