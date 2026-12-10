@@ -276,7 +276,7 @@ def run_multinest(
         except ValueError as e:
             # get_stats() chokes when INS writes a subnormal evidence without an
             # exponent marker (e.g. ``0.19...-322``) into stats.dat: a sign the INS
-            # evidence is garbage from a posterior pinned to a prior boundary. The
+            # evidence is garbage from a posterior pinned to a prior boundary. the
             # plain NS evidence is on a separate, well-formed line, so recover that
             # and carry on rather than failing the whole run.
             posterior_stats = None

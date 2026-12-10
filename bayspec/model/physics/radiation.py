@@ -22,28 +22,28 @@ KEV_TO_ERG = 1.602176634e-9
 KEV_TO_HZ = KEV_TO_ERG / H_PLANCK
 ERG_S_CM2_HZ_TO_MJY = 1.0e26
 
-# Derived synchrotron CGS prefactors.
-# Following Yan et al. (2024) Eqs. (2) & (5), single-electron emission uses
+# derived synchrotron CGS prefactors.
+# following Yan et al. (2024) Eqs. (2) & (5), single-electron emission uses
 # sin(alpha_p) = 1 while radiative cooling uses the isotropic pitch-angle
 # average <sin^2(alpha_p)> = 2/3, giving P_emit / P_cool = 3/2.
 SYNCHROTRON_POWER_CONST = np.sqrt(3.0) * Q_ELECTRON**3 / (M_ELECTRON * C_LIGHT**2)
 SYNCHROTRON_NU_C_CONST = 3.0 * Q_ELECTRON / (4.0 * np.pi * M_ELECTRON * C_LIGHT)
 SYNCHROTRON_COOL_CONST = SIGMA_T / (6.0 * np.pi * M_ELECTRON * C_LIGHT**2)
 
-# Minimum numerical grid resolutions shared by physics kernels and model wrappers
+# minimum numerical grid resolutions shared by physics kernels and model wrappers
 MIN_N_GAMMA = 10
 MIN_N_QUAD = 4
 MIN_N_RADIUS = 16
 MIN_N_EATS = 8
 MIN_N_ENERGY = 4
 
-# Small-x asymptotic coefficients for F(x) = x * int_x^inf K_{5/3}(t) dt
+# small-x asymptotic coefficients for F(x) = x * int_x^inf K_{5/3}(t) dt
 _GAMMA_ONE_THIRD = float(scipy_gamma(1.0 / 3.0))
 _F_SMALL_C1 = float(4.0 * np.pi / (np.sqrt(3.0) * _GAMMA_ONE_THIRD) * (0.5 ** (1.0 / 3.0)))
 _F_SMALL_C2 = float(0.5 * _GAMMA_ONE_THIRD * (0.5 ** (2.0 / 3.0)))
 _SQRT_HALF_PI = float(np.sqrt(0.5 * np.pi))
 
-# Large-x asymptotic series coefficients of e^x * int_x^inf K_{5/3}(t) dt in powers of 1/x
+# large-x asymptotic series coefficients of e^x * int_x^inf K_{5/3}(t) dt in powers of 1/x
 _F_LARGE_C1 = 55.0 / 72.0
 _F_LARGE_C2 = -10151.0 / 10368.0
 _F_LARGE_C3 = 5265415.0 / 2239488.0
@@ -189,7 +189,7 @@ def build_synchrotron_F_table(n_pts=3000, x_min=_F_TABLE_X_MIN, x_max=_F_TABLE_X
         x_low = x[:n_low]
         log_x_low = log_x[:n_low]
 
-        # Seed top low-region node by integrating from x[n_low - 1] up to _F_ASYM_BUILD
+        # seed top low-region node by integrating from x[n_low - 1] up to _F_ASYM_BUILD
         x_top_low = float(x_low[-1])
         n_tail = max(
             64,
@@ -205,7 +205,7 @@ def build_synchrotron_F_table(n_pts=3000, x_min=_F_TABLE_X_MIN, x_max=_F_TABLE_X
 
         if n_low > 1:
             seg, decay = _integ_k53_panels(log_x_low, gl_x, gl_w)
-            # Panels wider than dx = 10 are re-split so each sub-panel stays well resolved
+            # panels wider than dx = 10 are re-split so each sub-panel stays well resolved
             for k in np.flatnonzero(np.diff(x_low) > 10.0):
                 n_sub = max(1, int(np.ceil((x_low[k + 1] - x_low[k]) / 10.0)))
                 log_sub = np.linspace(
@@ -268,7 +268,7 @@ def _eval_synchrotron_F_scalar(x, log_x_min, inv_dlog_x, log_exp_F_tab):
 
         return np.exp(val - x)
 
-    # Outside the table: only use asymptotics inside their verified validity domains
+    # outside the table: only use asymptotics inside their verified validity domains
     if x < _F_ASYM_LOW_MAX:
         x_cbrt = x ** (1.0 / 3.0)
         return _F_SMALL_C1 * x_cbrt * (1.0 - _F_SMALL_C2 * x_cbrt * x_cbrt)
@@ -336,7 +336,7 @@ def compute_comoving_power(
     pref = SYNCHROTRON_POWER_CONST * B_prime
     nu_c_base = SYNCHROTRON_NU_C_CONST * B_prime
 
-    # Pre-filter populated electron bins and precompute weights and inverse nu_c
+    # pre-filter populated electron bins and precompute weights and inverse nu_c
     inv_nuc = np.empty(n_g, dtype=np.float64)
     weights = np.empty(n_g, dtype=np.float64)
     n_act = 0

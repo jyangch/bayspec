@@ -23,7 +23,7 @@ from ...util.param import Cfg, Par
 from ...util.prior import unif
 from ..model import Model
 
-# Guard process-global XSPEC tables (abundance/cross-section/cosmology) and C++ model calls.
+# guard process-global XSPEC tables (abundance/cross-section/cosmology) and C++ model calls.
 _XSPEC_LOCK = threading.RLock()
 
 

@@ -80,7 +80,7 @@ class bb(Additive):
         zi = 1 + redshift
         E = E * zi
 
-        # Use the identity 1/(exp(x) - 1) = exp(-x)/(1 - exp(-x)) so the
+        # use the identity 1/(exp(x) - 1) = exp(-x)/(1 - exp(-x)) so the
         # exponential only ever sees a non-positive argument: exp(-x) safely
         # underflows to 0 for large x instead of overflowing, while -expm1(-x)
         # keeps the small-x limit numerically stable.
@@ -131,7 +131,7 @@ class mbb(Additive):
 
         zi = 1.0 + redshift
         log_ratio_T = (logkTmax - logkTmin) * np.log(10.0)
-        # Smoothly evaluates (m + 1) * ln(r) / (r^(m + 1) - 1) across m = -1 (-> 1).
+        # smoothly evaluates (m + 1) * ln(r) / (r^(m + 1) - 1) across m = -1 (-> 1).
         inv_expm1 = 1.0 / expm1_over_x((m + 1.0) * log_ratio_T)
         base_pref = 8.0525 * amp * inv_expm1 * (kTmin ** (-2.0))
 
@@ -148,7 +148,7 @@ class mbb(Additive):
                 continue
 
             if x_max <= 700.0:
-                # Exact cancellation of du / log_ratio_T == 1 down to machine epsilon.
+                # exact cancellation of du / log_ratio_T == 1 down to machine epsilon.
                 half_u = 0.5 * log_ratio_T
                 acc = 0.0
                 for j in range(nodes.shape[0]):
@@ -738,7 +738,7 @@ class eatssync(_SynchrotronAdditive):
         if t_obs_arr.size == 0:
             return []
 
-        # Normalise scalar or (t1, t2) interval entries to (lo, hi) bounds.
+        # normalise scalar or (t1, t2) interval entries to (lo, hi) bounds.
         bounds = []
         for entry in time_list:
             parsed = parse_time(entry)
@@ -749,7 +749,7 @@ class eatssync(_SynchrotronAdditive):
         lo, hi = bounds_arr[:, 0], bounds_arr[:, 1]
         mid = 0.5 * (lo + hi)
 
-        # Match epochs inside [lo, hi] first (distance 0), breaking ties by midpoint distance.
+        # match epochs inside [lo, hi] first (distance 0), breaking ties by midpoint distance.
         dist_edge = np.maximum(
             0.0, np.maximum(lo[None, :] - t_obs_arr[:, None], t_obs_arr[:, None] - hi[None, :])
         )

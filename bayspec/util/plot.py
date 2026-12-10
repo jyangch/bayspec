@@ -961,9 +961,9 @@ class Plot:
         data = cls.param_sample
         weights = np.ones(data.shape[0], dtype=float) / data.shape[0]
 
-        # A non-converged, boundary-pinned posterior can collapse to a near-delta
+        # a non-converged, boundary-pinned posterior can collapse to a near-delta
         # cloud with fewer (distinct) samples than parameters, which corner/getdist
-        # cannot plot (they assert n_samples >= n_dims). Skip with a placeholder so
+        # cannot plot (they assert n_samples >= n_dims). skip with a placeholder so
         # a batch loop survives the bad fit instead of crashing on the plot.
         nsample, ndim = data.shape
         if nsample <= ndim or np.any(np.ptp(data, axis=0) == 0):
@@ -975,7 +975,7 @@ class Plot:
             )
             fig = plt.figure(figsize=(4, 4))
             fig.text(0.5, 0.5, 'degenerate posterior\nno corner plot', ha='center', va='center')
-            # Tag as matplotlib (not the requested backend) so Figure.save uses
+            # tag as matplotlib (not the requested backend) so Figure.save uses
             # fig.savefig: the placeholder is a plain matplotlib figure and has no
             # plotly/getdist export method.
             return Figure(fig, None, 'matplotlib')

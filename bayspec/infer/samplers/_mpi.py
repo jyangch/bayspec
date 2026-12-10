@@ -61,7 +61,7 @@ def get_mpi_context():
 
     env_rank = _parse_int_env(_MPI_RANK_ENVS)
     env_size = _parse_int_env(_MPI_SIZE_ENVS)
-    # Plain SLURM_NTASKS is a batch allocation limit (often set for single-process
+    # plain SLURM_NTASKS is a batch allocation limit (often set for single-process
     # multiprocessing jobs); treat it as MPI size only when SLURM_PROCID is also present.
     if env_size is None and 'SLURM_PROCID' in os.environ:
         env_size = _parse_int_env(('SLURM_NTASKS',))

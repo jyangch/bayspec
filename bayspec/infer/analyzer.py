@@ -470,7 +470,7 @@ class SampleAnalyzer(Infer):
     def _allot_post(self):
         """Attach a :class:`Post` to every free parameter and seed the best-fit CI."""
 
-        # Clear any stale Post on non-free/linked-frozen parameters from earlier fits.
+        # clear any stale Post on non-free/linked-frozen parameters from earlier fits.
         for par in self.par.values():
             par.post = None
 

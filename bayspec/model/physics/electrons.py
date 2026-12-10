@@ -114,7 +114,7 @@ def _eval_injection_cdf(g, gamma_m, gamma_max, p, inv_norm):
     if g >= gamma_max:
         return 1.0
 
-    # Dimensionless shifted form cancels gamma_m**(1-p) and keeps all exponents <= 0.
+    # dimensionless shifted form cancels gamma_m**(1-p) and keeps all exponents <= 0.
     om = 1.0 - p
     lg_lo = np.log(g / gamma_m)
     if om <= 0.0:
@@ -224,7 +224,7 @@ def convert_tobs_to_radius(t_obs, Gamma, redshift, r_start):
     """Map observer elapsed time ``t_obs`` (s) to emission radius ``R`` (cm)."""
 
     beta = np.sqrt(1.0 - 1.0 / (Gamma * Gamma))
-    # Identity: 1 / (1 - beta) = Gamma^2 * (1 + beta) avoids cancellation at large Gamma
+    # identity: 1 / (1 - beta) = Gamma^2 * (1 + beta) avoids cancellation at large Gamma
     dr_per_s = beta * (1.0 + beta) * Gamma * Gamma * C_LIGHT / (1.0 + redshift)
 
     return r_start + dr_per_s * t_obs
@@ -292,7 +292,7 @@ def _quad_segment_cdf_surv_nb(
     n_gl = gl_u.shape[0]
     acc = 0.0
 
-    # For large positive z = (q+1)*dl, both weight and surviving high-energy electrons
+    # for large positive z = (q+1)*dl, both weight and surviving high-energy electrons
     # concentrate near l_bot, so exact exponential importance sampling resolves the boundary layer.
     if z > 1.0:
         inv_qp1 = 1.0 / qp1
@@ -310,7 +310,7 @@ def _quad_segment_cdf_surv_nb(
                 acc += gl_wt[k] * frac
         return acc
 
-    # For z <= 1 (including negative q < -1 where weight peaks at l_top while surviving
+    # for z <= 1 (including negative q < -1 where weight peaks at l_top while surviving
     # high-energy electrons peak at l_bot), uniform-in-l panels resolve both ends without bias.
     inv_norm_w = 1.0 / expm1_over_x(z)
     if z >= -8.0:
@@ -324,7 +324,7 @@ def _quad_segment_cdf_surv_nb(
                 acc += gl_wt[k] * np.exp(z * u) * frac
         return acc * inv_norm_w
 
-    # Extreme negative z < -8: composite uniform-in-l panels keep |z_sub| <= 8 per panel
+    # extreme negative z < -8: composite uniform-in-l panels keep |z_sub| <= 8 per panel
     n_sub = int(np.ceil(-z / 8.0))
     if n_sub > 16:
         n_sub = 16
@@ -496,14 +496,14 @@ def _solve_electrons_on_support_nb(
     beta, eta, syn_const, alpha = _calc_cooling_coefficients_nb(Gamma, b, adiabatic)
     c_adi = (2.0 / 3.0) * eta
 
-    # Cancellation-free log ratios for both ultra-early onset and thin post-injection layers
+    # cancellation-free log ratios for both ultra-early onset and thin post-injection layers
     log_ratio_j = np.log1p(dR_start / r_start)
     l_lo = -log_ratio_j
     l_hi = -np.log1p(y_post / (r_start + dR_inj_stop)) if y_post > 0.0 else 0.0
     Bj = B0 * ((Rj / r_B) ** (-b))
     S_j = syn_const * Bj * Bj * Rj
 
-    # Analytic minimum and maximum Lorentz factors present at Rj
+    # analytic minimum and maximum Lorentz factors present at Rj
     inv_g_lo_act = np.exp(-c_adi * l_lo) / gamma_m + _cooling_shift_K(l_lo, S_j, alpha)
     inv_g_hi_act = np.exp(-c_adi * l_hi) / gamma_max + _cooling_shift_K(l_hi, S_j, alpha)
     g_lo_act = 1.0 / inv_g_lo_act if inv_g_lo_act > 0.0 else gamma_m
@@ -585,7 +585,7 @@ def _solve_electron_distribution_nb(
 
     beta, eta, syn_const, alpha = _calc_cooling_coefficients_nb(Gamma, b, adiabatic)
 
-    # Equal-log Lorentz factor grid and finite-volume cell edges
+    # equal-log Lorentz factor grid and finite-volume cell edges
     gamma_grid = np.empty(n_gamma, dtype=np.float64)
     log_gmin = np.log(gamma_min)
     log_gmax = np.log(gamma_max)

@@ -74,7 +74,7 @@ def eval_prior_batch(infer, u):
     arr = np.asarray(u, dtype=float)
     if arr.ndim == 1:
         return np.array(infer.prior_transform(arr.copy()), dtype=float, copy=True)
-    # Copy each input and output row so in-place or buffer-reusing transforms stay isolated.
+    # copy each input and output row so in-place or buffer-reusing transforms stay isolated.
     return np.vstack(
         [np.array(infer.prior_transform(row.copy()), dtype=float, copy=True) for row in arr]
     )
@@ -183,7 +183,7 @@ def _pin_worker_threads():
 
     numba_loaded = 'numba' in sys.modules
     for var in _THREAD_ENV_VARS:
-        # Never rewrite NUMBA_NUM_THREADS once numba is already imported (e.g. under
+        # never rewrite NUMBA_NUM_THREADS once numba is already imported (e.g. under
         # forkserver), otherwise first-time @njit compilation raises on pool capacity mismatch.
         if var == 'NUMBA_NUM_THREADS' and numba_loaded:
             continue
@@ -235,7 +235,7 @@ def _init_worker(blob_path, use_dill, nonfinite_loglike, xspec_state=None):
         with open(blob_path, 'rb') as f:
             _WORKER_INFER = _deserialize_infer(f.read(), use_dill)
         apply_xspec_state(xspec_state)
-        # Re-apply thread limits in case deserialisation loaded BLAS/OpenMP libs.
+        # re-apply thread limits in case deserialisation loaded BLAS/OpenMP libs.
         _pin_worker_threads()
     except Exception as e:
         _WORKER_INIT_ERROR = (type(e).__name__, str(e))
@@ -440,7 +440,7 @@ class InferPool:
             self.infer, self.probe_mode, self.nonfinite_loglike
         )
         payload = (probe_thetas, probe_u, self.probe_mode)
-        # Pool silently respawns dead workers, so watch the first ones to fail fast.
+        # pool silently respawns dead workers, so watch the first ones to fail fast.
         workers = list(getattr(self.pool, '_pool', ()))
         async_res = self.pool.map_async(_probe_worker, [payload] * self.n_workers)
         deadline = time.monotonic() + self.startup_timeout
@@ -490,7 +490,7 @@ class InferPool:
     def __enter__(self):
         """Start the worker pool, verify worker parity, and return ``self``."""
 
-        # Set while a spawn/forkserver child re-imports the main script, i.e. the script
+        # set while a spawn/forkserver child re-imports the main script, i.e. the script
         # reached this call at top level without a ``__main__`` guard.
         if getattr(mp.current_process(), '_inheriting', False):
             raise RuntimeError(
@@ -505,12 +505,12 @@ class InferPool:
         self._bind_ctx.__enter__()
 
         try:
-            # Hand the blob to workers through a file: a large ``initargs`` payload blocks the
+            # hand the blob to workers through a file: a large ``initargs`` payload blocks the
             # parent inside ``Pool()`` forever when a spawned child dies before reading it.
             fd, self._blob_path = tempfile.mkstemp(prefix='bayspec_infer_', suffix='.pkl')
             with os.fdopen(fd, 'wb') as f:
                 f.write(blob)
-            # Pin thread env vars only under spawn; forkserver workers pin inside _init_worker
+            # pin thread env vars only under spawn; forkserver workers pin inside _init_worker
             # without polluting the persistent forkserver daemon for unrelated pools.
             ctx = get_mp_context(self.start_method)
             pin_ctx = _pin_spawn_env() if ctx.get_start_method() == 'spawn' else nullcontext()
@@ -747,7 +747,7 @@ def resample_equal_weighted(samples, log_weights, rng=None, n_draws=None):
     log_weights = log_weights[finite]
 
     max_log_weight = float(np.max(log_weights))
-    # Avoid float64 overflow in (log_weights - max_log_weight) when values span >1e308:
+    # avoid float64 overflow in (log_weights - max_log_weight) when values span >1e308:
     # if log_weights < 0 < max_log_weight and either magnitude exceeds 750, exp(...) == 0.
     safe_sub = ~(
         (log_weights < 0.0)

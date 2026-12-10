@@ -36,7 +36,7 @@ from ._pool import (
 def _save_autocorr_time(emcee_sampler, savepath_prefix):
     """Write ``1-autocorr_time.json`` when ``tau`` can be estimated."""
 
-    # Short chains routinely raise AutocorrError before reaching ~50 * tau.
+    # short chains routinely raise AutocorrError before reaching ~50 * tau.
     with suppress(Exception):
         json_dump(emcee_sampler.get_autocorr_time(), savepath_prefix + 'autocorr_time.json')
 

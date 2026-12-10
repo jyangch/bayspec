@@ -115,7 +115,7 @@ def pgsig(n, b, sigma):
         b_ - sigma_**2 + np.sqrt(b_**2 - 2 * b_ * sigma_**2 + 4 * n_ * sigma_**2 + sigma_**4)
     )
 
-    # Clip tiny negative values produced by finite-precision arithmetic to zero.
+    # clip tiny negative values produced by finite-precision arithmetic to zero.
     assert np.all(B0_mle > -0.01), 'This is a bug. B0_mle cannot be negative.'
 
     B0_mle = np.clip(B0_mle, 0, None)
@@ -130,7 +130,7 @@ def pgsig(n, b, sigma):
 def _li_and_ma(n_, b_, alpha):
     """Return the Li & Ma (1983) significance for array inputs."""
 
-    # Nudge by 1e-25 to sidestep the 0 * log(0) singularity; negligible downstream.
+    # nudge by 1e-25 to sidestep the 0 * log(0) singularity; negligible downstream.
     n_ += 1e-25
     b_ += 1e-25
 

@@ -214,7 +214,7 @@ def _maybe_inline_image(figwrap: Any, basename: str) -> Image | None:
             figwrap.fig.write_image(png_path, format='png')
         elif figwrap.plotter == 'matplotlib':
             figwrap.fig.savefig(png_path, dpi=150, bbox_inches='tight')
-            # Defense-in-depth: bayspec's Figure.save() already closes the
+            # defense-in-depth: bayspec's Figure.save() already closes the
             # figure on PDF write, but we may have written the PNG first or
             # the caller may skip save(); release the matplotlib resource
             # immediately so the figure doesn't accumulate in pyplot state.
@@ -323,7 +323,7 @@ def _decorate(
     return out
 
 
-# Hardcoded sanity rules keyed on lowercased parameter labels.
+# hardcoded sanity rules keyed on lowercased parameter labels.
 # `physical`: hard outer bounds beyond which the prior is almost certainly wrong.
 # `typical`: looser-than-textbook range that covers >95% of real fits; outside
 #   this we warn but accept.
@@ -397,13 +397,13 @@ def _sanity_check_prior(label: str | None, spec: dict[str, Any]) -> list[str]:
         return []
     low, high = _prior_bounds(spec)
     warnings: list[str] = []
-    # Convert log-space bounds to linear for comparison against physical rules.
+    # convert log-space bounds to linear for comparison against physical rules.
     if is_log and low is not None and high is not None:
         low_lin: float | None = 10**low
         high_lin: float | None = 10**high
     else:
         low_lin, high_lin = low, high
-    # Positivity check: in log space the linear value is always > 0, so skip.
+    # positivity check: in log space the linear value is always > 0, so skip.
     if rules.get('positive') and not is_log and low_lin is not None and low_lin <= 0:
         warnings.append(
             f"prior on '{label}' allows non-positive values (low={low_lin}); this "

@@ -661,7 +661,7 @@ def _merge_int_intervals_nb(lo_arr, hi_arr, mask_arr):
             seg_hi[pos] = hi_arr[k]
             pos += 1
 
-    # Every interval has hi >= lo, so the merged result does not depend on how ties in lo are ordered
+    # every interval has hi >= lo, so the merged result does not depend on how ties in lo are ordered
     order = np.argsort(seg_lo, kind='mergesort')
     seg_lo = seg_lo[order]
     seg_hi = seg_hi[order]
@@ -740,7 +740,7 @@ def _scan_eatssync_epoch_bounds_nb(
         dR_max_ep[k] = dRk
         R_max_ep[k] = Rm
 
-        # Ensure the radial lattice always resolves active injection [R_0, R_inj_stop]
+        # ensure the radial lattice always resolves active injection [R_0, R_inj_stop]
         # even for short flashes (dR_inj << R_0, dRk) and transitions smoothly across t_edge.
         ref_scale = R_0
         if dRk < ref_scale:
@@ -773,7 +773,7 @@ def _scan_eatssync_epoch_bounds_nb(
         lo_ep[k] = lo_k
         hi_ep[k] = hi_k
 
-        # Post-injection cooling sub-lattice on (dR_inj, dR_inj + y_merge]
+        # post-injection cooling sub-lattice on (dR_inj, dR_inj + y_merge]
         y_b_k = dRk - dR_inj
         if y_b_k > 0.0:
             y_a_k = (dR_min_ep[k] - dR_inj) if dR_min_ep[k] > dR_inj else 0.0
@@ -831,7 +831,7 @@ def _build_comoving_nu_grid_nb(E_kev, t_idx, valid_ep, nu_base, max_ratio, n_ene
         if Ei > E_max_all:
             E_max_all = Ei
 
-    # Universally anchored fixed-density comoving frequency lattice: adding other epochs
+    # universally anchored fixed-density comoving frequency lattice: adding other epochs
     # or changing the batch energy bandpass never shifts any node of nu_grid.
     nu_p_min = nu_base * E_min_all * 0.99
     nu_p_max = nu_base * E_max_all * max_ratio * 1.01
@@ -885,7 +885,7 @@ def _build_eatssync_lattice_grid_nb(
     R_inj_stop = R_0 + dR_inj
     tol = 1.0e-12 * dlog_dR
 
-    # Collect regular nodes split cleanly around dR_inj
+    # collect regular nodes split cleanly around dR_inj
     n_reg_tot = 0
     for s in range(n_seg):
         n_reg_tot += m_hi[s] - m_lo[s] + 1
@@ -946,7 +946,7 @@ def _build_eatssync_lattice_grid_nb(
         y_post_grid[idx] = 0.0
         idx += 1
 
-    # Sorted merge of positive post-injection offsets y = R - R_inj_stop
+    # sorted merge of positive post-injection offsets y = R - R_inj_stop
     ia = 0
     ib = 0
     last_y = 0.0
@@ -1008,7 +1008,7 @@ def _build_eats_epoch_quad_nb(
     n_e_gl = eats_u.shape[0]
     n_sub_gl = sub_u.shape[0]
 
-    # Active injection [R_min, min(R_max, R_inj_stop)] is sampled in ln(R);
+    # active injection [R_min, min(R_max, R_inj_stop)] is sampled in ln(R);
     # post-injection [max(R_min, R_inj_stop), R_max] is sampled in w = ln(y + delta_0).
     if has_post:
         y_a = (dR_lo_k - dR_inj) if dR_lo_k > dR_inj else 0.0
@@ -1223,7 +1223,7 @@ def _eval_eatssync_epochs_nb(
     dR_inj = dr_per_s * t_inj
     R_inj_stop = R_0 + dR_inj
 
-    # Physical post-injection cooling scale at R_inj_stop (depends only on model parameters)
+    # physical post-injection cooling scale at R_inj_stop (depends only on model parameters)
     B_stop = B0 * ((R_0 / R_inj_stop) ** alpha_B)
     k_cool_stop = (SYNCHROTRON_COOL_CONST / (beta * Gamma)) * B_stop * B_stop
     dc_max = (1.0 / (k_cool_stop * gamma_max)) if k_cool_stop > 0.0 else 1.0e300
@@ -1236,8 +1236,8 @@ def _eval_eatssync_epochs_nb(
     y_merge = 0.5 * dR_inj
     log_y_anchor = np.log(y_cool_floor)
 
-    # Full-shell default enforces theta <= pi (cos(theta) >= -1) via theta_eff = pi.
-    # Keep delta_th = (theta_denom - 1) explicit so tiny theta_j avoids 1 + eps cancellation.
+    # full-shell default enforces theta <= pi (cos(theta) >= -1) via theta_eff = pi.
+    # keep delta_th = (theta_denom - 1) explicit so tiny theta_j avoids 1 + eps cancellation.
     theta_eff = theta_j if theta_j > 0.0 else np.pi
     sin_half = np.sin(0.5 * theta_eff)
     delta_th = 2.0 * beta * Gamma * Gamma * (1.0 + beta) * sin_half * sin_half
@@ -1245,7 +1245,7 @@ def _eval_eatssync_epochs_nb(
     dlog_dR = _calc_log_step_nb(n_radius / 3.0, 8.0)
     dlog_y = _calc_log_step_nb(n_radius / 6.0, 8.0)
 
-    # 1. Scan radial bounds and lattice intervals across observer epochs
+    # 1. scan radial bounds and lattice intervals across observer epochs
     (
         dR_min_ep,
         dR_max_ep,
@@ -1278,7 +1278,7 @@ def _eval_eatssync_epochs_nb(
             out[i] = np.nan
         return out
 
-    # 2. Build anchored comoving frequency grid and radial lattice, then tabulate P'(nu', R_i)
+    # 2. build anchored comoving frequency grid and radial lattice, then tabulate P'(nu', R_i)
     nu_base = KEV_TO_HZ * (1.0 + redshift) / (Gamma * (1.0 + beta))
     nu_grid, log_nu_min, inv_dlog_nu = _build_comoving_nu_grid_nb(
         E_kev, t_idx, valid_ep, nu_base, max_ratio, n_energy
@@ -1329,7 +1329,7 @@ def _eval_eatssync_epochs_nb(
             log_exp_F_tab,
         )
 
-    # 3. Integrate EATS over [R_min, R_max] for each unique observer epoch
+    # 3. integrate EATS over [R_min, R_max] for each unique observer epoch
     eats_pref_base = (
         (1.0 + redshift) * Gamma * (1.0 + beta) * (1.0 + beta) / (8.0 * np.pi * beta * DL * DL)
     )

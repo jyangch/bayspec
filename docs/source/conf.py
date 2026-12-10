@@ -1,4 +1,4 @@
-# Configuration file for the Sphinx documentation builder.
+# configuration file for the Sphinx documentation builder.
 
 # -- Project information --
 
@@ -25,7 +25,7 @@ extensions = [
     'myst_nb',
 ]
 
-# Page redirects for URLs that used to exist but were removed.
+# page redirects for URLs that used to exist but were removed.
 redirects = {
     'tutorials.videodemo': 'tutorials.html',
 }
