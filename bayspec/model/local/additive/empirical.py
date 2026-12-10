@@ -163,7 +163,52 @@ class cpl(_PeakModeAdditive):
         return phtspec[0] if scalar else phtspec
 
 
-class sbpl(_PeakModeAdditive):
+class _LogCoshMath:
+    r"""Private mixin with the log-cosh multi-break shape of the ``*sbpl`` family.
+
+    Breaks add linearly in ``log10 N`` and in the local slope:
+
+    .. math::
+
+        \log_{10} N = \log_{10} A + b \log_{10}(E/E_{piv})
+        + \sum_i m_i \delta_i [\ln\cosh q_i - \ln\cosh q_{i,piv}],
+        \quad \frac{d\ln N}{d\ln E} = b + \sum_i m_i \tanh q_i,
+
+    with ``b = (alpha_first + alpha_last) / 2``, ``m_i = (alpha_{i+1} - alpha_i) / 2``
+    and ``q_i = log10(E / Eb_i) / delta_i``. Energies are in keV and the
+    smoothness ``delta_i`` is the break half-width in decades of energy.
+    """
+
+    @staticmethod
+    def _logcosh_spec(E, epiv, Amp, alphas, breaks, deltas):
+        """Return the multi-break photon spectrum normalised to ``Amp`` at ``epiv``."""
+
+        b = (alphas[0] + alphas[-1]) / 2
+        shape, shape_piv = 0.0, 0.0
+        for alpha_lo, alpha_hi, Eb, delta in zip(
+            alphas[:-1], alphas[1:], breaks, deltas, strict=True
+        ):
+            m = (alpha_hi - alpha_lo) / 2
+            shape = shape + m * delta * log_cosh(np.log10(E / Eb) / delta)
+            shape_piv = shape_piv + m * delta * log_cosh(np.log10(epiv / Eb) / delta)
+
+        return Amp * (E / epiv) ** b * 10 ** (shape - shape_piv)
+
+    @staticmethod
+    def _logcosh_slope(E, alphas, breaks, deltas):
+        """Return the local slope ``d ln N / d ln E`` of the multi-break shape."""
+
+        slope = (alphas[0] + alphas[-1]) / 2
+        for alpha_lo, alpha_hi, Eb, delta in zip(
+            alphas[:-1], alphas[1:], breaks, deltas, strict=True
+        ):
+            m = (alpha_hi - alpha_lo) / 2
+            slope = slope + m * np.tanh(np.log10(E / Eb) / delta)
+
+        return slope
+
+
+class sbpl(_LogCoshMath, _PeakModeAdditive):
     """Smoothly broken power law (10.1086/505911)."""
 
     def __init__(self):
@@ -200,21 +245,19 @@ class sbpl(_PeakModeAdditive):
             ),
         }
 
-    def func(self, E, T=None, O=None):  # noqa: E741
-        """Return the sbpl photon spectrum joining two power laws at ``Eb``."""
+    def _resolve_shape_pars(self):
+        """Return ``(alphas, breaks, deltas)`` of the active mode.
 
-        redshift = self.config['redshift'].value
-        epiv = self.config['pivot_energy'].value
+        Returns:
+            Tuple of photon indices, break energies (keV) and smoothness
+            widths (decades), or ``None`` when the parameters leave the valid domain.
+        """
+
         peak = self.config['vfv_peak'].value
         delta = self.config['smoothness'].value
 
-        E = np.asarray(E)
-        scalar = E.ndim == 0
-        if scalar:
-            E = E[np.newaxis]
-
         if not (delta > 0):
-            return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+            return None
 
         if peak:
             alpha1 = self.params[r'$\alpha$'].value
@@ -224,7 +267,7 @@ class sbpl(_PeakModeAdditive):
             Ep = 10**logEp
 
             if not (alpha1 > -2 and alpha2 < -2):
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+                return None
 
             Eb = Ep / (10 ** (delta * np.arctanh((alpha1 + alpha2 + 4) / (alpha1 - alpha2))))
 
@@ -234,6 +277,24 @@ class sbpl(_PeakModeAdditive):
 
             logEb = self.params[r'log$E_b$'].value
             Eb = 10**logEb
+
+        return (alpha1, alpha2), (Eb,), (delta,)
+
+    def func(self, E, T=None, O=None):  # noqa: E741
+        """Return the sbpl photon spectrum joining two power laws at ``Eb``."""
+
+        redshift = self.config['redshift'].value
+        epiv = self.config['pivot_energy'].value
+
+        E = np.asarray(E)
+        scalar = E.ndim == 0
+        if scalar:
+            E = E[np.newaxis]
+
+        shape_pars = self._resolve_shape_pars()
+        if shape_pars is None:
+            return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+        alphas, breaks, deltas = shape_pars
 
         logA = self.params[r'log$A$'].value
         Amp = 10**logA
@@ -241,17 +302,7 @@ class sbpl(_PeakModeAdditive):
         zi = 1 + redshift
         E = E * zi
 
-        b = (alpha1 + alpha2) / 2
-        m = (alpha2 - alpha1) / 2
-
-        q = np.log10(E / Eb) / delta
-        qpiv = np.log10(epiv / Eb) / delta
-
-        a = m * delta * log_cosh(q)
-        apiv = m * delta * log_cosh(qpiv)
-
-        shape_term = a - apiv
-        phtspec = Amp * (E / epiv) ** b * 10**shape_term
+        phtspec = self._logcosh_spec(E, epiv, Amp, alphas, breaks, deltas)
 
         return phtspec[0] if scalar else phtspec
 
@@ -259,50 +310,26 @@ class sbpl(_PeakModeAdditive):
         """Return the local spectral slope of the sbpl model at ``E``."""
 
         redshift = self.config['redshift'].value
-        peak = self.config['vfv_peak'].value
-        delta = self.config['smoothness'].value
 
         E = np.asarray(E)
         scalar = E.ndim == 0
         if scalar:
             E = E[np.newaxis]
 
-        if not (delta > 0):
+        shape_pars = self._resolve_shape_pars()
+        if shape_pars is None:
             return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
-
-        if peak:
-            alpha1 = self.params[r'$\alpha$'].value
-            alpha2 = self.params[r'$\beta$'].value
-
-            logEp = self.params[r'log$E_p$'].value
-            Ep = 10**logEp
-
-            if not (alpha1 > -2 and alpha2 < -2):
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
-
-            Eb = Ep / (10 ** (delta * np.arctanh((alpha1 + alpha2 + 4) / (alpha1 - alpha2))))
-
-        else:
-            alpha1 = self.params[r'$\alpha_1$'].value
-            alpha2 = self.params[r'$\alpha_2$'].value
-
-            logEb = self.params[r'log$E_b$'].value
-            Eb = 10**logEb
+        alphas, breaks, deltas = shape_pars
 
         zi = 1 + redshift
         E = E * zi
 
-        b = (alpha1 + alpha2) / 2
-        m = (alpha2 - alpha1) / 2
-
-        q = np.log10(E / Eb) / delta
-
-        slope = b + m * np.tanh(q)
+        slope = self._logcosh_slope(E, alphas, breaks, deltas)
 
         return slope[0] if scalar else slope
 
 
-class csbpl(_PeakModeAdditive):
+class csbpl(_LogCoshMath, _PeakModeAdditive):
     """Smoothly broken power law with an added exponential cutoff.
 
     In peak mode, ``Ep`` is the highest-energy strict maximum of the full
@@ -380,21 +407,19 @@ class csbpl(_PeakModeAdditive):
 
         return True
 
-    def func(self, E, T=None, O=None):  # noqa: E741
-        """Return the csbpl photon spectrum with exponential cutoff."""
+    def _resolve_shape_pars(self):
+        """Return ``(alphas, breaks, deltas, Ec)`` of the active mode.
 
-        redshift = self.config['redshift'].value
-        epiv = self.config['pivot_energy'].value
+        Returns:
+            Tuple of photon indices, break energies (keV), smoothness widths (decades)
+            and cutoff energy (keV), or ``None`` when the parameters leave the valid domain.
+        """
+
         peak = self.config['vfv_peak'].value
         delta = self.config['smoothness'].value
 
-        E = np.asarray(E)
-        scalar = E.ndim == 0
-        if scalar:
-            E = E[np.newaxis]
-
         if not (delta > 0):
-            return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+            return None
 
         alpha1 = self.params[r'$\alpha_1$'].value
         alpha2 = self.params[r'$\alpha_2$'].value
@@ -407,22 +432,40 @@ class csbpl(_PeakModeAdditive):
             Ep = 10**logEp
 
             if not alpha2 > -2:
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+                return None
 
             qp = (logEp - logEb) / delta
             cutoff_factor = 2 + alpha2 + (alpha1 - alpha2) * np.exp(-np.logaddexp(0.0, 2 * qp))
 
             if cutoff_factor <= 0:
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+                return None
 
             if not self._is_high_energy_peak(alpha1, alpha2, qp, delta, cutoff_factor):
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+                return None
 
             Ec = Ep / cutoff_factor
 
         else:
             logEc = self.params[r'log$E_c$'].value
             Ec = 10**logEc
+
+        return (alpha1, alpha2), (Eb,), (delta,), Ec
+
+    def func(self, E, T=None, O=None):  # noqa: E741
+        """Return the csbpl photon spectrum with exponential cutoff."""
+
+        redshift = self.config['redshift'].value
+        epiv = self.config['pivot_energy'].value
+
+        E = np.asarray(E)
+        scalar = E.ndim == 0
+        if scalar:
+            E = E[np.newaxis]
+
+        shape_pars = self._resolve_shape_pars()
+        if shape_pars is None:
+            return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+        alphas, breaks, deltas, Ec = shape_pars
 
         logA = self.params[r'log$A$'].value
         Amp = 10**logA
@@ -430,17 +473,7 @@ class csbpl(_PeakModeAdditive):
         zi = 1 + redshift
         E = E * zi
 
-        b = (alpha1 + alpha2) / 2
-        m = (alpha2 - alpha1) / 2
-
-        q = np.log10(E / Eb) / delta
-        qpiv = np.log10(epiv / Eb) / delta
-
-        a = m * delta * log_cosh(q)
-        apiv = m * delta * log_cosh(qpiv)
-
-        shape_term = a - apiv
-        phtspec = Amp * (E / epiv) ** b * 10**shape_term * np.exp(-E / Ec)
+        phtspec = self._logcosh_spec(E, epiv, Amp, alphas, breaks, deltas) * np.exp(-E / Ec)
 
         return phtspec[0] if scalar else phtspec
 
@@ -448,59 +481,26 @@ class csbpl(_PeakModeAdditive):
         """Return the local spectral slope of the csbpl model at ``E``."""
 
         redshift = self.config['redshift'].value
-        peak = self.config['vfv_peak'].value
-        delta = self.config['smoothness'].value
 
         E = np.asarray(E)
         scalar = E.ndim == 0
         if scalar:
             E = E[np.newaxis]
 
-        if not (delta > 0):
+        shape_pars = self._resolve_shape_pars()
+        if shape_pars is None:
             return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
-
-        alpha1 = self.params[r'$\alpha_1$'].value
-        alpha2 = self.params[r'$\alpha_2$'].value
-
-        logEb = self.params[r'log$E_b$'].value
-        Eb = 10**logEb
-
-        if peak:
-            logEp = self.params[r'log$E_p$'].value
-            Ep = 10**logEp
-
-            if not alpha2 > -2:
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
-
-            qp = (logEp - logEb) / delta
-            cutoff_factor = 2 + alpha2 + (alpha1 - alpha2) * np.exp(-np.logaddexp(0.0, 2 * qp))
-
-            if cutoff_factor <= 0:
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
-
-            if not self._is_high_energy_peak(alpha1, alpha2, qp, delta, cutoff_factor):
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
-
-            Ec = Ep / cutoff_factor
-
-        else:
-            logEc = self.params[r'log$E_c$'].value
-            Ec = 10**logEc
+        alphas, breaks, deltas, Ec = shape_pars
 
         zi = 1 + redshift
         E = E * zi
 
-        b = (alpha1 + alpha2) / 2
-        m = (alpha2 - alpha1) / 2
-
-        q = np.log10(E / Eb) / delta
-
-        slope = b + m * np.tanh(q) - E / Ec
+        slope = self._logcosh_slope(E, alphas, breaks, deltas) - E / Ec
 
         return slope[0] if scalar else slope
 
 
-class dsbpl(_PeakModeAdditive):
+class dsbpl(_LogCoshMath, _PeakModeAdditive):
     """Double smoothly broken power law (three segments, two smooth breaks).
 
     With ``vfv_peak=True`` (default), ``Ep`` is the highest-energy peak of the full
@@ -598,22 +598,20 @@ class dsbpl(_PeakModeAdditive):
 
         return log_positive <= log_negative
 
-    def func(self, E, T=None, O=None):  # noqa: E741
-        """Return the dsbpl photon spectrum, joining three power laws."""
+    def _resolve_shape_pars(self):
+        """Return ``(alphas, breaks, deltas)`` of the active mode.
 
-        redshift = self.config['redshift'].value
-        epiv = self.config['pivot_energy'].value
+        Returns:
+            Tuple of photon indices, break energies (keV) and smoothness
+            widths (decades), or ``None`` when the parameters leave the valid domain.
+        """
+
         peak = self.config['vfv_peak'].value
         delta1 = self.config['smoothness1'].value
         delta2 = self.config['smoothness2'].value
 
-        E = np.asarray(E)
-        scalar = E.ndim == 0
-        if scalar:
-            E = E[np.newaxis]
-
         if not (delta1 > 0 and delta2 > 0):
-            return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+            return None
 
         alpha1 = self.params[r'$\alpha_1$'].value
         alpha2 = self.params[r'$\alpha_2$'].value
@@ -625,7 +623,7 @@ class dsbpl(_PeakModeAdditive):
             logEp = self.params[r'log$E_p$'].value
 
             if not (alpha1 > -2 and alpha2 > -2 > alpha3):
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+                return None
 
             qp1 = (logEp - logEb1) / delta1
             c = (alpha1 - alpha2) * np.exp(-np.logaddexp(0.0, 2.0 * qp1))
@@ -637,13 +635,13 @@ class dsbpl(_PeakModeAdditive):
             denominator = -alpha3 - 2.0 - c
 
             if numerator <= 0 or denominator <= 0:
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+                return None
 
             logEb2 = logEp - 0.5 * delta2 * (np.log(numerator) - np.log(denominator))
             qp2 = 0.5 * (np.log(numerator) - np.log(denominator))
 
             if not self._is_high_energy_peak(alpha1, alpha2, alpha3, qp1, qp2, delta1, delta2):
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+                return None
 
         else:
             alpha3 = self.params[r'$\alpha_3$'].value
@@ -652,6 +650,24 @@ class dsbpl(_PeakModeAdditive):
 
         Eb1 = 10**logEb1
         Eb2 = 10**logEb2
+
+        return (alpha1, alpha2, alpha3), (Eb1, Eb2), (delta1, delta2)
+
+    def func(self, E, T=None, O=None):  # noqa: E741
+        """Return the dsbpl photon spectrum, joining three power laws."""
+
+        redshift = self.config['redshift'].value
+        epiv = self.config['pivot_energy'].value
+
+        E = np.asarray(E)
+        scalar = E.ndim == 0
+        if scalar:
+            E = E[np.newaxis]
+
+        shape_pars = self._resolve_shape_pars()
+        if shape_pars is None:
+            return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+        alphas, breaks, deltas = shape_pars
 
         logA = self.params[r'log$A$'].value
         Amp = 10**logA
@@ -659,24 +675,7 @@ class dsbpl(_PeakModeAdditive):
         zi = 1 + redshift
         E = E * zi
 
-        b = (alpha1 + alpha3) / 2
-        m1 = (alpha2 - alpha1) / 2
-        m2 = (alpha3 - alpha2) / 2
-
-        q1 = np.log10(E / Eb1) / delta1
-        q2 = np.log10(E / Eb2) / delta2
-
-        qpiv1 = np.log10(epiv / Eb1) / delta1
-        qpiv2 = np.log10(epiv / Eb2) / delta2
-
-        a1 = m1 * delta1 * log_cosh(q1)
-        a2 = m2 * delta2 * log_cosh(q2)
-
-        apiv1 = m1 * delta1 * log_cosh(qpiv1)
-        apiv2 = m2 * delta2 * log_cosh(qpiv2)
-
-        shape_term = (a1 + a2) - (apiv1 + apiv2)
-        phtspec = Amp * (E / epiv) ** b * 10**shape_term
+        phtspec = self._logcosh_spec(E, epiv, Amp, alphas, breaks, deltas)
 
         return phtspec[0] if scalar else phtspec
 
@@ -684,72 +683,26 @@ class dsbpl(_PeakModeAdditive):
         """Return the local spectral slope of the dsbpl model at ``E``."""
 
         redshift = self.config['redshift'].value
-        peak = self.config['vfv_peak'].value
-        delta1 = self.config['smoothness1'].value
-        delta2 = self.config['smoothness2'].value
 
         E = np.asarray(E)
         scalar = E.ndim == 0
         if scalar:
             E = E[np.newaxis]
 
-        if not (delta1 > 0 and delta2 > 0):
+        shape_pars = self._resolve_shape_pars()
+        if shape_pars is None:
             return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
-
-        alpha1 = self.params[r'$\alpha_1$'].value
-        alpha2 = self.params[r'$\alpha_2$'].value
-
-        if peak:
-            alpha3 = self.params[r'$\beta$'].value
-
-            logEb1 = self.params[r'log$E_b$'].value
-            logEp = self.params[r'log$E_p$'].value
-
-            if not (alpha1 > -2 and alpha2 > -2 > alpha3):
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
-
-            qp1 = (logEp - logEb1) / delta1
-            c = (alpha1 - alpha2) * np.exp(-np.logaddexp(0.0, 2.0 * qp1))
-            numerator = alpha2 + 2.0 + c
-            if alpha1 < alpha2:
-                numerator = (
-                    alpha1 + 2.0 + (alpha2 - alpha1) * np.exp(-np.logaddexp(0.0, -2.0 * qp1))
-                )
-            denominator = -alpha3 - 2.0 - c
-
-            if numerator <= 0 or denominator <= 0:
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
-
-            logEb2 = logEp - 0.5 * delta2 * (np.log(numerator) - np.log(denominator))
-            qp2 = 0.5 * (np.log(numerator) - np.log(denominator))
-
-            if not self._is_high_energy_peak(alpha1, alpha2, alpha3, qp1, qp2, delta1, delta2):
-                return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
-
-        else:
-            alpha3 = self.params[r'$\alpha_3$'].value
-            logEb1 = self.params[r'log$E_{b1}$'].value
-            logEb2 = self.params[r'log$E_{b2}$'].value
-
-        Eb1 = 10**logEb1
-        Eb2 = 10**logEb2
+        alphas, breaks, deltas = shape_pars
 
         zi = 1 + redshift
         E = E * zi
 
-        b = (alpha1 + alpha3) / 2
-        m1 = (alpha2 - alpha1) / 2
-        m2 = (alpha3 - alpha2) / 2
-
-        q1 = np.log10(E / Eb1) / delta1
-        q2 = np.log10(E / Eb2) / delta2
-
-        slope = b + m1 * np.tanh(q1) + m2 * np.tanh(q2)
+        slope = self._logcosh_slope(E, alphas, breaks, deltas)
 
         return slope[0] if scalar else slope
 
 
-class tsbpl(Additive):
+class tsbpl(_LogCoshMath, Additive):
     """Triple smoothly broken power law (four segments, three smooth breaks)."""
 
     def __init__(self):
@@ -775,22 +728,20 @@ class tsbpl(Additive):
         self.params[r'log$E_{b3}$'] = Par(3, unif(1, 5))
         self.params[r'log$A$'] = Par(0, unif(-10, 10))
 
-    def func(self, E, T=None, O=None):  # noqa: E741
-        """Return the tsbpl photon spectrum, joining four power laws."""
+    def _resolve_shape_pars(self):
+        """Return ``(alphas, breaks, deltas)`` of the active mode.
 
-        redshift = self.config['redshift'].value
-        epiv = self.config['pivot_energy'].value
+        Returns:
+            Tuple of photon indices, break energies (keV) and smoothness
+            widths (decades), or ``None`` when the parameters leave the valid domain.
+        """
+
         delta1 = self.config['smoothness1'].value
         delta2 = self.config['smoothness2'].value
         delta3 = self.config['smoothness3'].value
 
-        E = np.asarray(E)
-        scalar = E.ndim == 0
-        if scalar:
-            E = E[np.newaxis]
-
         if not (delta1 > 0 and delta2 > 0 and delta3 > 0):
-            return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+            return None
 
         alpha1 = self.params[r'$\alpha_1$'].value
         alpha2 = self.params[r'$\alpha_2$'].value
@@ -804,6 +755,24 @@ class tsbpl(Additive):
         Eb1 = 10**logEb1
         Eb2 = 10**logEb2
         Eb3 = 10**logEb3
+
+        return (alpha1, alpha2, alpha3, alpha4), (Eb1, Eb2, Eb3), (delta1, delta2, delta3)
+
+    def func(self, E, T=None, O=None):  # noqa: E741
+        """Return the tsbpl photon spectrum, joining four power laws."""
+
+        redshift = self.config['redshift'].value
+        epiv = self.config['pivot_energy'].value
+
+        E = np.asarray(E)
+        scalar = E.ndim == 0
+        if scalar:
+            E = E[np.newaxis]
+
+        shape_pars = self._resolve_shape_pars()
+        if shape_pars is None:
+            return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+        alphas, breaks, deltas = shape_pars
 
         logA = self.params[r'log$A$'].value
         Amp = 10**logA
@@ -811,29 +780,7 @@ class tsbpl(Additive):
         zi = 1 + redshift
         E = E * zi
 
-        b = (alpha1 + alpha4) / 2
-        m1 = (alpha2 - alpha1) / 2
-        m2 = (alpha3 - alpha2) / 2
-        m3 = (alpha4 - alpha3) / 2
-
-        q1 = np.log10(E / Eb1) / delta1
-        q2 = np.log10(E / Eb2) / delta2
-        q3 = np.log10(E / Eb3) / delta3
-
-        qpiv1 = np.log10(epiv / Eb1) / delta1
-        qpiv2 = np.log10(epiv / Eb2) / delta2
-        qpiv3 = np.log10(epiv / Eb3) / delta3
-
-        a1 = m1 * delta1 * log_cosh(q1)
-        a2 = m2 * delta2 * log_cosh(q2)
-        a3 = m3 * delta3 * log_cosh(q3)
-
-        apiv1 = m1 * delta1 * log_cosh(qpiv1)
-        apiv2 = m2 * delta2 * log_cosh(qpiv2)
-        apiv3 = m3 * delta3 * log_cosh(qpiv3)
-
-        shape_term = (a1 + a2 + a3) - (apiv1 + apiv2 + apiv3)
-        phtspec = Amp * (E / epiv) ** b * 10**shape_term
+        phtspec = self._logcosh_spec(E, epiv, Amp, alphas, breaks, deltas)
 
         return phtspec[0] if scalar else phtspec
 
@@ -841,49 +788,69 @@ class tsbpl(Additive):
         """Return the local spectral slope of the tsbpl model at ``E``."""
 
         redshift = self.config['redshift'].value
-        delta1 = self.config['smoothness1'].value
-        delta2 = self.config['smoothness2'].value
-        delta3 = self.config['smoothness3'].value
 
         E = np.asarray(E)
         scalar = E.ndim == 0
         if scalar:
             E = E[np.newaxis]
 
-        if not (delta1 > 0 and delta2 > 0 and delta3 > 0):
+        shape_pars = self._resolve_shape_pars()
+        if shape_pars is None:
             return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
-
-        alpha1 = self.params[r'$\alpha_1$'].value
-        alpha2 = self.params[r'$\alpha_2$'].value
-        alpha3 = self.params[r'$\alpha_3$'].value
-        alpha4 = self.params[r'$\alpha_4$'].value
-
-        logEb1 = self.params[r'log$E_{b1}$'].value
-        logEb2 = self.params[r'log$E_{b2}$'].value
-        logEb3 = self.params[r'log$E_{b3}$'].value
-
-        Eb1 = 10**logEb1
-        Eb2 = 10**logEb2
-        Eb3 = 10**logEb3
+        alphas, breaks, deltas = shape_pars
 
         zi = 1 + redshift
         E = E * zi
 
-        b = (alpha1 + alpha4) / 2
-        m1 = (alpha2 - alpha1) / 2
-        m2 = (alpha3 - alpha2) / 2
-        m3 = (alpha4 - alpha3) / 2
-
-        q1 = np.log10(E / Eb1) / delta1
-        q2 = np.log10(E / Eb2) / delta2
-        q3 = np.log10(E / Eb3) / delta3
-
-        slope = b + m1 * np.tanh(q1) + m2 * np.tanh(q2) + m3 * np.tanh(q3)
+        slope = self._logcosh_slope(E, alphas, breaks, deltas)
 
         return slope[0] if scalar else slope
 
 
-class sb2pl(_PeakModeAdditive):
+class _ConvexJoinMath:
+    r"""Private mixin with the log-space convex joins of the ``sb*pl`` family.
+
+    Each join returns :math:`\ln N(E)` up to a constant. The smooth minimum
+    ``-logaddexp(-omega * a, -omega * b) / omega`` keeps the lower of ``a`` and
+    ``b`` and sharpens as ``omega`` grows. Segment ``k + 1`` is scaled to meet
+    the ``k``-segment spectrum at its break energy ``Eb_k`` (keV).
+    """
+
+    @staticmethod
+    def _ln_pl(E, alpha, Eb):
+        """Return the natural log of a power law ``(E / Eb) ** alpha``."""
+
+        return alpha * (np.log(E) - np.log(Eb))
+
+    @classmethod
+    def _ln_convex_join(cls, E, alphas, breaks, omegas):
+        """Return the natural log of the convex join of ``len(alphas)`` power laws.
+
+        Args:
+            E: Energy in keV, scalar or array.
+            alphas: Photon indices of the segments, low to high energy.
+            breaks: Break energies in keV, one fewer than ``alphas``.
+            omegas: Smoothness of each break, same length as ``breaks``.
+
+        Returns:
+            ``ln N(E)`` up to a constant. The last segment is scaled to meet the
+            join of the earlier segments at ``breaks[-1]``.
+        """
+
+        if len(alphas) == 2:
+            logF_lo = cls._ln_pl(E, alphas[0], breaks[0])
+            logF_hi = cls._ln_pl(E, alphas[1], breaks[0])
+        else:
+            logF_lo = cls._ln_convex_join(E, alphas[:-1], breaks[:-1], omegas[:-1])
+            logF_hi = cls._ln_pl(E, alphas[-1], breaks[-1])
+            logF_hi += cls._ln_convex_join(breaks[-1], alphas[:-1], breaks[:-1], omegas[:-1])
+
+        omega = omegas[-1]
+
+        return -np.logaddexp(-omega * logF_lo, -omega * logF_hi) / omega
+
+
+class sb2pl(_ConvexJoinMath, _PeakModeAdditive):
     """Smoothly broken power law variant (10.1051/0004-6361/201732245)."""
 
     def __init__(self):
@@ -963,18 +930,15 @@ class sb2pl(_PeakModeAdditive):
         zi = 1 + redshift
         E = E * zi
 
-        logx = np.log(E) - np.log(Eb)
-        logxpiv = np.log(epiv) - np.log(Eb)
-
-        logf = -np.logaddexp(-alpha1 * omega * logx, -alpha2 * omega * logx) / omega
-        logfpiv = -np.logaddexp(-alpha1 * omega * logxpiv, -alpha2 * omega * logxpiv) / omega
+        logf = self._ln_convex_join(E, (alpha1, alpha2), (Eb,), (omega,))
+        logfpiv = self._ln_convex_join(epiv, (alpha1, alpha2), (Eb,), (omega,))
 
         phtspec = np.exp(logA * np.log(10.0) + (logf - logfpiv))
 
         return phtspec[0] if scalar else phtspec
 
 
-class csb2pl(_PeakModeAdditive):
+class csb2pl(_ConvexJoinMath, _PeakModeAdditive):
     """Convex 2-segment smoothly broken power law with an exponential cutoff.
 
     Positive smoothness preserves the convex shape. In peak mode, ``Ep`` is
@@ -1065,47 +1029,15 @@ class csb2pl(_PeakModeAdditive):
         zi = 1 + redshift
         E = E * zi
 
-        logx = np.log(E) - np.log(Eb)
-        logxpiv = np.log(epiv) - np.log(Eb)
-
-        logf = -np.logaddexp(-alpha1 * omega * logx, -alpha2 * omega * logx) / omega - E / Ec
-        logfpiv = -np.logaddexp(-alpha1 * omega * logxpiv, -alpha2 * omega * logxpiv) / omega
+        logf = self._ln_convex_join(E, (alpha1, alpha2), (Eb,), (omega,)) - E / Ec
+        logfpiv = self._ln_convex_join(epiv, (alpha1, alpha2), (Eb,), (omega,))
 
         phtspec = np.exp(logA * np.log(10.0) + (logf - logfpiv))
 
         return phtspec[0] if scalar else phtspec
 
 
-class _ConvexJoinAdditive(Additive):
-    """Private base for convex multi-segment power laws joined in log space."""
-
-    @staticmethod
-    def _log_pl(E, alpha, Eb):
-        """Return the logarithm of a power-law component."""
-
-        return alpha * (np.log(E) - np.log(Eb))
-
-    @classmethod
-    def _log_sb2pl(cls, E, alpha1, alpha2, Eb, omega):
-        """Join two power-law components in log space."""
-
-        logF1 = cls._log_pl(E, alpha1, Eb)
-        logF2 = cls._log_pl(E, alpha2, Eb)
-
-        return -np.logaddexp(-omega * logF1, -omega * logF2) / omega
-
-    @classmethod
-    def _log_sb3pl(cls, E, alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2):
-        """Join the two-segment spectrum to the third power law."""
-
-        logF12 = cls._log_sb2pl(E, alpha1, alpha2, Eb1, omega1)
-        logF3 = cls._log_pl(E, alpha3, Eb2)
-        logF3 += cls._log_sb2pl(Eb2, alpha1, alpha2, Eb1, omega1)
-
-        return -np.logaddexp(-omega2 * logF12, -omega2 * logF3) / omega2
-
-
-class sb3pl(_ConvexJoinAdditive):
+class sb3pl(_ConvexJoinMath, Additive):
     """Convex 3-segment smoothly broken power law."""
 
     def __init__(self):
@@ -1160,15 +1092,19 @@ class sb3pl(_ConvexJoinAdditive):
         zi = 1 + redshift
         E = E * zi
 
-        logf = self._log_sb3pl(E, alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2)
-        logfpiv = self._log_sb3pl(epiv, alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2)
+        alphas = (alpha1, alpha2, alpha3)
+        breaks = (Eb1, Eb2)
+        omegas = (omega1, omega2)
+
+        logf = self._ln_convex_join(E, alphas, breaks, omegas)
+        logfpiv = self._ln_convex_join(epiv, alphas, breaks, omegas)
 
         phtspec = np.exp(logA * np.log(10.0) + (logf - logfpiv))
 
         return phtspec[0] if scalar else phtspec
 
 
-class sb4pl(_ConvexJoinAdditive):
+class sb4pl(_ConvexJoinMath, Additive):
     """Convex 4-segment smoothly broken power law."""
 
     def __init__(self):
@@ -1224,31 +1160,21 @@ class sb4pl(_ConvexJoinAdditive):
         if not (omega1 > 0 and omega2 > 0 and omega3 > 0):
             return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
 
-        zi = 1 + redshift
-        E = E * zi
-
         if not alpha1 > alpha2 > alpha3 > alpha4:
             return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
 
-        logf = self._log_sb4pl(
-            E, alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3
-        )
-        logfpiv = self._log_sb4pl(
-            epiv, alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3
-        )
+        zi = 1 + redshift
+        E = E * zi
+
+        alphas = (alpha1, alpha2, alpha3, alpha4)
+        breaks = (Eb1, Eb2, Eb3)
+        omegas = (omega1, omega2, omega3)
+
+        logf = self._ln_convex_join(E, alphas, breaks, omegas)
+        logfpiv = self._ln_convex_join(epiv, alphas, breaks, omegas)
         phtspec = np.exp(logA * np.log(10.0) + (logf - logfpiv))
 
         return phtspec[0] if scalar else phtspec
-
-    @classmethod
-    def _log_sb4pl(cls, E, alpha1, alpha2, alpha3, alpha4, Eb1, Eb2, Eb3, omega1, omega2, omega3):
-        """Join the three-segment spectrum to the fourth power law."""
-
-        logF123 = cls._log_sb3pl(E, alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2)
-        logF4 = cls._log_pl(E, alpha4, Eb3)
-        logF4 += cls._log_sb3pl(Eb3, alpha1, alpha2, alpha3, Eb1, Eb2, omega1, omega2)
-
-        return -np.logaddexp(-omega3 * logF123, -omega3 * logF4) / omega3
 
 
 class band(Additive):
