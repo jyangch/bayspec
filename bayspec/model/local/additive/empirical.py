@@ -74,7 +74,6 @@ class _PeakModeAdditive(Additive):
 
         self._mode_pars = self._build_mode_par_table()
 
-        # pickles saved before _mode_pars existed only hold the active table in the params cache
         legacy_mode = self.__dict__.get('_cached_dep_params')
         if '_cached_params' in self.__dict__ and isinstance(legacy_mode, (bool, np.bool_)):
             self._mode_pars[bool(legacy_mode)] = OrderedDict(self.__dict__['_cached_params'])
@@ -361,18 +360,12 @@ class csbpl(_PeakModeAdditive):
         if alpha1 >= alpha2:
             return True
 
-        # check that Ep is a local maximum.
         m = (alpha2 - alpha1) / 2
         width = delta * np.log(10.0)
         peak_curvature = m / width * np.exp(-2 * log_cosh(qp)) - cutoff_factor
         if peak_curvature >= 0:
             return False
 
-        # check that no higher-energy maximum exists.
-        # stationary points satisfy K(q) = K(qp), where
-        # K(q) = (2 + b + m*tanh(q))*exp(-width*q).
-        # its only possible local maximum is the larger root of
-        # t**2 + width*t + width*(2 + b)/m - 1 = 0, t = tanh(q).
         b = (alpha1 + alpha2) / 2
         discriminant = width**2 + 4 * (1 - width * (2 + b) / m)
         if discriminant > 0:
@@ -570,22 +563,16 @@ class dsbpl(_PeakModeAdditive):
         if alpha1 >= alpha2:
             return True
 
-        # check that Ep is a local maximum.
         width1, width2 = delta1 * np.log(10.0), delta2 * np.log(10.0)
         log_hardening = np.log((alpha2 - alpha1) / (2 * width1)) - 2 * log_cosh(qp1)
         log_softening = np.log((alpha2 - alpha3) / (2 * width2)) - 2 * log_cosh(qp2)
         if log_hardening >= log_softening:
             return False
 
-        # check that no higher-energy maximum exists.
         p, r = 2 / width1, 2 / width2
         if p <= r:
             return True
 
-        # with x = E/Ep, multiplying the slope+2 by its positive denominators
-        # gives G(x) = C0 + C1*x**p - C2*x**r - C3*x**(p+r).
-        # H = G/x**r has derivative sign -r*C0*x**(-p) + (p-r)*C1
-        # - p*C3*x**r. the sum of the two negative terms has one minimum.
         log_c0 = np.log(alpha1 + 2)
         log_c1 = np.log(alpha2 + 2) + 2 * qp1
         log_c2 = np.log(alpha2 - alpha1 - alpha3 - 2) + 2 * qp2
@@ -604,8 +591,6 @@ class dsbpl(_PeakModeAdditive):
         if derivative_balance(logx_turn) >= 0:
             return True
 
-        # only a possible low-energy peak needs this bounded scalar solve.
-        # the larger derivative root is the only possible future maximum of H.
         logx_upper = (log_middle - log_right + 1) / r
         logx = brentq(derivative_balance, logx_turn, logx_upper, xtol=1e-12, rtol=1e-14)
         log_positive = np.logaddexp(log_c0 - r * logx, log_c1 + (p - r) * logx)

@@ -41,7 +41,7 @@ class user(Model):
         self.config['redshift'] = Cfg(0)
 
         self.params = OrderedDict()
-        self.params['lognorm'] = Par(1.0, unif(-5, 5))  # log10 of N(E) at rest-frame 1 keV
+        self.params['lognorm'] = Par(1.0, unif(-5, 5))
         self.params['index'] = Par(-2.0, unif(-5, 0))
 
     def func(self, E, T=None, O=None):  # noqa: E741

@@ -181,8 +181,6 @@ class Spectrum:
             f'</details>'
         )
 
-    # ---- FITS readers shared by Source and Background ----
-
     @staticmethod
     def _read_pha(file_obj, ii=None):
         """Read one spectrum from an OGIP PHA file, or row ``ii`` of a PHA2 file.

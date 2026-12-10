@@ -986,7 +986,7 @@ class DataUnit:
 
     _UNSET = object()
     _ALLOWED_STATS = ('gstat', 'chi2', 'pstat', 'ppstat', 'cstat', 'pgstat')
-    # load order matters: a zero bkg derives from src, an rmf * arf rsp from rmf and arf
+    _BINNING_OPTIONS = ('stat', 'notc', 'grpg', 'rebn')
     _INPUT_CLASSES = MappingProxyType(
         {
             'src': Source,
@@ -1005,7 +1005,6 @@ class DataUnit:
             'max_bin': None,
         }
     )
-    _BINNING_OPTIONS = ('stat', 'notc', 'grpg', 'rebn')
     _BINNING_STATE = (
         'qualifying',
         'noticing',
@@ -1147,7 +1146,6 @@ class DataUnit:
     def _build_zero_background(src_ins, factor=None):
         """Return a zeroed ``Background`` with the layout of ``src_ins`` and ``factor``."""
 
-        # Background stores its arrays by reference: copy the flags so bkg and src share no buffer
         return Background(
             np.zeros_like(src_ins.counts, dtype=float),
             np.zeros_like(src_ins.errors, dtype=float),
@@ -1302,7 +1300,6 @@ class DataUnit:
             self.grouping = self.grouping_slice = None
             self.rebining = self.rebining_slice = None
             self.config = self.params = None
-            # stacklevel 3 keeps the frame the warning pointed at before _commit_inputs was split out
             warnings.warn(f'response is missing for spectrum {self.src_name}', stacklevel=3)
             return
 
@@ -1735,7 +1732,6 @@ class DataUnit:
     def _commit_binning(self, options, binning_state, rebuild_all):
         """Write the options and state to ``self``, clear the caches if needed, and notify."""
 
-        # any change clears every cache, so no cache has to declare its dependence on the rebining
         binning_changed = (
             rebuild_all
             or options['stat'] != self._stat
@@ -1776,7 +1772,6 @@ class DataUnit:
             return
 
         binning_state = self._resolve_binning(set(assigned_options), options)
-        # a plot-only rebining keeps the fit grouping that was validated before
         if set(assigned_options) != {'rebn'}:
             self._validate_grouping(
                 stat=options['stat'], grouping_slice=binning_state['grouping_slice']
@@ -1981,7 +1976,6 @@ class DataUnit:
         if self.grouping is None:
             raise ValueError('grouping is unavailable for incomplete data unit')
 
-        # a BytesIO source has no file to update in place
         if not isinstance(self.src_file, str):
             raise ValueError('write_grouping requires DataUnit created from a src file path')
 

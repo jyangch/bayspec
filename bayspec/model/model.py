@@ -51,8 +51,8 @@ class Model:
     """
 
     _ALLOWED_TYPES = ('add', 'mul', 'conv', 'math')
-    _HZ_PER_KEV = 1.602176634e-9 / 6.62607015e-27  # nu = E / h for E = 1 keV in erg
-    _ERG_PER_KEV = 1.60218e-9  # erg per keV, the 6-digit value bayspec has always used for fluxes
+    _HZ_PER_KEV = 1.602176634e-9 / 6.62607015e-27
+    _ERG_PER_KEV = 1.60218e-9
 
     def __init__(self):
         """Initialise the default dummy component.
@@ -1398,7 +1398,7 @@ class CompositeModel(Model):
     component names are made unique with a numeric suffix.
     """
 
-    _TYPE_PRIORITY = ('add', 'mul', 'math')  # a composite takes its higher-priority operand type
+    _TYPE_PRIORITY = ('add', 'mul', 'math')
 
     def __init__(self, m1, op, m2):
         """Wrap two operands and normalize numeric literals to ``FrozenConst``.

@@ -59,7 +59,6 @@ math_model_list = [
     'Quartic',
 ]
 
-# wrapped astromodels functions (additive, multiplicative, mathematical) and their type tags
 model_classes = {}
 model_types = {}
 for mtype, model_list in (
@@ -68,7 +67,7 @@ for mtype, model_list in (
     ('math', math_model_list),
 ):
     for name in model_list:
-        if hasattr(astromodels, name):  # skip functions missing from the installed astromodels
+        if hasattr(astromodels, name):
             model_classes[name] = getattr(astromodels, name)
             model_types[name] = mtype
 

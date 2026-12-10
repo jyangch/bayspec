@@ -171,8 +171,6 @@ class Response:
 
         return cls(chbin, phbin, drm)
 
-    # ---- FITS readers shared by the file-based constructors ----
-
     @staticmethod
     def _read_matrix(file_obj, ii=None):
         """Read channel bins, photon bins and the DRM from an OGIP RSP/RMF file.
@@ -203,7 +201,6 @@ class Response:
             chbin = np.array(list(zip(ebou_data.field(1), ebou_data.field(2), strict=False)))
             phbin = np.array(list(zip(mat_data.field(0), mat_data.field(1), strict=False)))
 
-            # variable-length (P-form) columns hold an array of channel groups per row
             fchan = (
                 mat_data.field(3)
                 if mat_header['TFORM4'][0] == 'P'

@@ -12,11 +12,6 @@ global settings without importing XSPEC itself.
 from contextlib import nullcontext
 import sys
 
-# from .local import *
-# from .astro import *
-# from .xspec import *
-
-# keep ``from bayspec.model import *`` empty so submodules never shadow this package in ``bayspec``
 __all__ = []
 
 

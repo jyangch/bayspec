@@ -80,10 +80,6 @@ class bb(Additive):
         zi = 1 + redshift
         E = E * zi
 
-        # use the identity 1/(exp(x) - 1) = exp(-x)/(1 - exp(-x)) so the
-        # exponential only ever sees a non-positive argument: exp(-x) safely
-        # underflows to 0 for large x instead of overflowing, while -expm1(-x)
-        # keeps the small-x limit numerically stable.
         x = E / kT
         phtspec = Amp * 8.0525 * E**2 / kT**4 * np.exp(-x) / (-np.expm1(-x))
 
@@ -131,7 +127,6 @@ class mbb(Additive):
 
         zi = 1.0 + redshift
         log_ratio_T = (logkTmax - logkTmin) * np.log(10.0)
-        # smoothly evaluates (m + 1) * ln(r) / (r^(m + 1) - 1) across m = -1 (-> 1).
         inv_expm1 = 1.0 / expm1_over_x((m + 1.0) * log_ratio_T)
         base_pref = 8.0525 * amp * inv_expm1 * (kTmin ** (-2.0))
 
@@ -148,7 +143,6 @@ class mbb(Additive):
                 continue
 
             if x_max <= 700.0:
-                # exact cancellation of du / log_ratio_T == 1 down to machine epsilon.
                 half_u = 0.5 * log_ratio_T
                 acc = 0.0
                 for j in range(nodes.shape[0]):
