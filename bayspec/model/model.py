@@ -256,8 +256,8 @@ class Model:
         if getattr(new_data, '_fit_with', None) is not self:
             new_data.fit_with = self
 
-    def _is_valid_time_interval(self, t1, t2):
-        """Return whether the entire time interval ``[t1, t2]`` lies in domain."""
+    def _is_in_domain(self, t1, t2):
+        """Return whether the time interval ``[t1, t2]`` lies in the model's time domain."""
 
         return True
 
@@ -336,10 +336,7 @@ class Model:
 
         egrid, tgrid, negrid, tweights, times, has_interval, uniform = grid
         if has_interval:
-            invalid = [
-                isinstance(time, tuple) and not self._is_valid_time_interval(*time)
-                for time in times
-            ]
+            invalid = [isinstance(time, tuple) and not self._is_in_domain(*time) for time in times]
             if any(invalid):
                 units = tuple(data.data.values())
                 phtflux = [np.full(unit.nebin, np.nan, dtype=float) for unit in units]
@@ -385,7 +382,7 @@ class Model:
 
         parsed_time = parse_time(time)
         tnodes, tweights = build_time_quadrature(parsed_time, ntgrid)
-        if isinstance(parsed_time, tuple) and not self._is_valid_time_interval(*parsed_time):
+        if isinstance(parsed_time, tuple) and not self._is_in_domain(*parsed_time):
             nan = np.full(response.drm.shape[1], np.nan, dtype=float)
             return nan, nan.copy()
 
@@ -410,7 +407,7 @@ class Model:
             msg = f'convolve_dataunit is invalid for {self.type} type model'
             raise TypeError(msg)
 
-        if isinstance(dataunit.time, tuple) and not self._is_valid_time_interval(*dataunit.time):
+        if isinstance(dataunit.time, tuple) and not self._is_in_domain(*dataunit.time):
             nan = np.full(dataunit.corr_rsp_drm.shape[1], np.nan, dtype=float)
             return nan, nan.copy()
 
@@ -500,7 +497,7 @@ class Model:
         ):
             E = np.asarray(E, dtype=float)
             nch, ntnode = len(E), len(tnodes)
-            if isinstance(time, tuple) and not self._is_valid_time_interval(*time):
+            if isinstance(time, tuple) and not self._is_in_domain(*time):
                 specs.append(np.full(nch, np.nan, dtype=float))
                 continue
 
@@ -777,7 +774,7 @@ class Model:
 
         parsed_time = parse_time(time)
         tnodes, tweights = build_time_quadrature(parsed_time, ntgrid)
-        if isinstance(parsed_time, tuple) and not self._is_valid_time_interval(*parsed_time):
+        if isinstance(parsed_time, tuple) and not self._is_in_domain(*parsed_time):
             return np.nan
 
         ntnode = len(tnodes)
@@ -1534,9 +1531,9 @@ class CompositeModel(Model):
         else:
             raise ValueError(f'Unknown operation: {self.op}')
 
-    def _is_valid_time_interval(self, t1, t2):
+    def _is_in_domain(self, t1, t2):
 
-        return self.m1._is_valid_time_interval(t1, t2) and self.m2._is_valid_time_interval(t1, t2)
+        return self.m1._is_in_domain(t1, t2) and self.m2._is_in_domain(t1, t2)
 
     @property
     def mdicts(self):

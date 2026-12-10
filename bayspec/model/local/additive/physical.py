@@ -345,7 +345,7 @@ class uzsync(_SynchrotronAdditive):
 
         return float(params[r'$\hat{t}$'].value)
 
-    def _is_valid_time_interval(self, t1, t2):
+    def _is_in_domain(self, t1, t2):
 
         if bool(self.config['time_dependent'].value):
             return bool(t1 >= self.params[r'$t_0$'].value)
@@ -597,7 +597,7 @@ class eatssync(_SynchrotronAdditive):
             'T contains None; eatssync requires numeric observer times.',
         )
 
-    def _is_valid_time_interval(self, t1, t2):
+    def _is_in_domain(self, t1, t2):
 
         return bool(t1 >= self.params[r'$t_0$'].value)
 
