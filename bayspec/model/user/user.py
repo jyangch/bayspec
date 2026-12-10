@@ -1,8 +1,21 @@
 """Template for user-defined spectral models.
 
-Copy this file and customize the ``+++++++editable area+++++++`` blocks
-to define new components; ``expr``, ``type``, ``config`` and ``params``
-control how the model participates in composition and fitting.
+The ``user`` class below is a redshifted power law. To define a new component,
+copy this file and edit:
+
+- the imports: outside the package use absolute ones
+  (``from bayspec.model.model import Model``, ``from bayspec.util.param import Cfg, Par``,
+  ``from bayspec.util.prior import unif``) and add any others the model needs;
+- the class name, so it does not shadow this template;
+- ``expr`` (short name in tables and composite expressions), ``type``
+  (``'add'``, ``'mul'`` or ``'math'``) and ``comment``;
+- the ``config`` (fixed settings, ``Cfg``) and ``params`` (fit parameters,
+  ``Par`` with a prior) entries;
+- the body of ``func``: read the entries above and compute the spectrum. Drop
+  the redshift lines together with the ``redshift`` config if the model has none.
+
+``func`` returns the photon spectrum N(E, T) in photons/cm²/s/keV for an
+``add`` model, or the dimensionless F(E, T) for ``mul`` and ``math`` models.
 """
 
 from collections import OrderedDict
@@ -13,34 +26,23 @@ from ...util.param import Cfg, Par
 from ...util.prior import unif
 from ..model import Model
 
-# +++++++editable area+++++++
-# import other package
-# +++++++editable area+++++++
-
 
 class user(Model):
     """Example user-defined model scaffold; edit to implement your spectrum."""
 
     def __init__(self):
-        """Initialise the template with a single uniform parameter ``p1``."""
-        super().__init__()
+        """Initialise a redshifted power law with ``lognorm`` and ``index`` parameters."""
 
-        # +++++++editable area+++++++
         self.expr = 'model'
         self.type = 'add'  # 'add' | 'mul' | 'math'
         self.comment = 'user-defined model'
-        # +++++++editable area+++++++
 
         self.config = OrderedDict()
-        # +++++++editable area+++++++
         self.config['redshift'] = Cfg(0)
-        # +++++++editable area+++++++
 
         self.params = OrderedDict()
-        # +++++++editable area+++++++
-        self.params['norm'] = Par(1.0, unif(-5, 5))
+        self.params['lognorm'] = Par(1.0, unif(-5, 5))  # log10 of N(E) at rest-frame 1 keV
         self.params['index'] = Par(-2.0, unif(-5, 0))
-        # +++++++editable area+++++++
 
     def func(self, E, T=None, O=None):  # noqa: E741
         """Evaluate the model spectrum at energies ``E``.
@@ -56,14 +58,10 @@ class user(Model):
             or dimensionless F(E, T) for the ``mul``/``math`` types.
         """
 
-        # +++++++editable area+++++++
         redshift = self.config['redshift'].value
-        # +++++++editable area+++++++
 
-        # +++++++editable area+++++++
-        norm = self.params['norm'].value
+        lognorm = self.params['lognorm'].value
         index = self.params['index'].value
-        # +++++++editable area+++++++
 
         E = np.asarray(E)
         scalar = E.ndim == 0
@@ -73,8 +71,6 @@ class user(Model):
         zi = 1 + redshift
         E = E * zi
 
-        # +++++++editable area+++++++
-        phtspec = 10**norm * E**index
-        # +++++++editable area+++++++
+        phtspec = 10**lognorm * E**index
 
         return phtspec[0] if scalar else phtspec
