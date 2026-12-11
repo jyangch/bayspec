@@ -1314,12 +1314,12 @@ class Model:
         )
 
 
-class _ModeParsMixin:
+class _ModeParamsMixin:
     """Private mixin for models whose parameter table switches on one config key.
 
     A subclass sets ``_MODE_KEY`` (the config key), optionally ``_MODE_TYPES``
     (accepted types of its value, bool by default), and implements
-    ``_build_par_table``. Every table is built once and ``params`` returns the
+    ``_build_mode_params``. Every table is built once and ``params`` returns the
     stored table itself, so value edits, freezing and slot replacements stay
     with their mode. A ``Par`` placed in several tables at build time is
     shared: a later slot replacement of that key in the active table follows
@@ -1329,24 +1329,24 @@ class _ModeParsMixin:
     _MODE_KEY = None
     _MODE_TYPES = (bool, np.bool_)
 
-    def _build_par_table(self):
+    def _build_mode_params(self):
         """Return ``{mode: OrderedDict}`` with fresh parameters for every mode."""
 
         raise NotImplementedError
 
-    def _init_pars(self):
+    def _init_mode_params(self):
         """Build every table and record the keys whose ``Par`` all tables share.
 
         A pickle from bayspec <= 0.4.6 holds its active table only in the
         ``params`` cache; that table replaces the fresh one of its mode.
         """
 
-        tables = self._build_par_table()
+        tables = self._build_mode_params()
         first = next(iter(tables.values()))
         self._shared_keys = tuple(
             key for key, par in first.items() if all(t.get(key) is par for t in tables.values())
         )
-        self._mode_pars = tables
+        self._mode_params = tables
 
         legacy_mode = self.__dict__.get('_cached_dep_params')
         legacy_table = self.__dict__.get('_cached_params')
@@ -1359,20 +1359,20 @@ class _ModeParsMixin:
     def params(self):
         """Return the parameter table chosen by the ``_MODE_KEY`` config value."""
 
-        if not hasattr(self, '_mode_pars'):
-            self._init_pars()
+        if not hasattr(self, '_mode_params'):
+            self._init_mode_params()
 
         mode = self.config[self._MODE_KEY].value
-        if not isinstance(mode, self._MODE_TYPES) or mode not in self._mode_pars:
+        if not isinstance(mode, self._MODE_TYPES) or mode not in self._mode_params:
             raise ValueError(
                 f'Invalid value for {self._MODE_KEY} config; '
-                f'expected one of {list(self._mode_pars)}.'
+                f'expected one of {list(self._mode_params)}.'
             )
 
-        table = self._mode_pars[mode]
+        table = self._mode_params[mode]
         previous = self.__dict__.get('_active_mode', mode)
         if previous != mode:
-            source = self._mode_pars[previous]
+            source = self._mode_params[previous]
             for key in self._shared_keys:
                 table[key] = source[key]
         self._active_mode = mode

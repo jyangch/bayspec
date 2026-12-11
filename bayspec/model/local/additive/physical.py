@@ -25,7 +25,7 @@ from ....util.tools import (
     parse_time,
     validate_scalar,
 )
-from ...model import Additive, _ModeParsMixin
+from ...model import Additive, _ModeParamsMixin
 from ...physics.radiation import (
     MIN_N_EATS,
     MIN_N_ENERGY,
@@ -204,14 +204,25 @@ class _SynchrotronAdditive(Additive):
 
         return Planck18.luminosity_distance(redshift).to(u.cm).value
 
-    def _calc_observer_t_hat(self, E_arr, T, missing_msg, none_msg):
+    def _raise_t_error(self, problem):
+        """Raise ``ValueError`` for a missing ``T``, naming the way out if there is one.
+
+        A model with a ``time_dependent`` config can drop ``T`` by fitting ``t_hat``
+        as a parameter, so its message says how.
+        """
+
+        hint = ''
+        if 'time_dependent' in self.config:
+            hint = ' (set time_dependent=False to fit t_hat as a parameter)'
+
+        raise ValueError(problem + hint)
+
+    def _calc_observer_t_hat(self, E_arr, T):
         """Return the observer elapsed time ``t_hat = T - t_0`` matching ``E_arr``.
 
         Args:
             E_arr: Photon energies in keV as a float array (0-d for a scalar).
             T: Observer time(s) in s; a scalar is broadcast to ``E_arr``.
-            missing_msg: Error message raised when ``T`` is None.
-            none_msg: Error message raised when ``T`` contains None.
 
         Returns:
             ``t_hat`` in s, a float for scalar ``E_arr`` or an array shaped like ``E_arr``.
@@ -221,12 +232,12 @@ class _SynchrotronAdditive(Additive):
         """
 
         if T is None:
-            raise ValueError(missing_msg)
+            self._raise_t_error(f'T is required for {self.expr}')
 
         T_arr = np.asarray(T)
         if T_arr.dtype == object:
             if any(ti is None for ti in T_arr.ravel()):
-                raise ValueError(none_msg)
+                self._raise_t_error(f'T contains None; {self.expr} needs numeric observer times')
             T_arr = T_arr.astype(float)
         else:
             T_arr = np.asarray(T, dtype=float)
@@ -246,7 +257,7 @@ class _SynchrotronAdditive(Additive):
         return T_arr - t0
 
 
-class uzsync(_ModeParsMixin, _SynchrotronAdditive):
+class uzsync(_ModeParamsMixin, _SynchrotronAdditive):
     """Fast-cooling synchrotron emission in a decaying magnetic field.
 
     Implements the single-zone model of Uhm & Zhang (2014, Nature Physics,
@@ -292,35 +303,30 @@ class uzsync(_ModeParsMixin, _SynchrotronAdditive):
         self.config['n_quad'] = Cfg(16)
         self.config['n_energy'] = Cfg(120)
 
-        self._init_pars()
+        self._init_mode_params()
 
-    def _build_par_table(self):
+    def _build_mode_params(self):
 
-        base = OrderedDict()
-        base[r'log$B_0$'] = Par(1.5, unif(0, 3))
-        base[r'$b$'] = Par(1.0, unif(0, 2.5))
-        base[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
-        base[r'log$\Gamma$'] = Par(2.5, unif(1, 3.5))
-        base[r'$p$'] = Par(2.8, unif(1.5, 6.0))
-        base[r'$q$'] = Par(0.0, unif(-2, 5))
-        base[r'log$R_{inj,0}$'] = Par(47.0, unif(40, 54))
+        params = OrderedDict()
+        params[r'log$B_0$'] = Par(1.5, unif(0, 3))
+        params[r'$b$'] = Par(1.0, unif(0, 2.5))
+        params[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
+        params[r'log$\Gamma$'] = Par(2.5, unif(1, 3.5))
+        params[r'$p$'] = Par(2.8, unif(1.5, 6.0))
+        params[r'$q$'] = Par(0.0, unif(-2, 5))
+        params[r'log$R_{inj,0}$'] = Par(47.0, unif(40, 54))
 
         return {
-            True: OrderedDict([*base.items(), (r'$t_0$', Par(0.0, unif(-20, 20), frozen=True))]),
-            False: OrderedDict([*base.items(), (r'$\hat{t}$', Par(1.0, unif(0.01, 20.0)))]),
+            True: OrderedDict([*params.items(), (r'$t_0$', Par(0.0, unif(-20, 20), frozen=True))]),
+            False: OrderedDict([*params.items(), (r'$\hat{t}$', Par(1.0, unif(0.01, 20.0)))]),
         }
 
     def _resolve_t_hat(self, E_arr, T):
         """Resolve observer cooling age ``t_hat`` for the configured time mode."""
 
-        params = self.params  # the params getter validates time_dependent
+        params = self.params
         if self.config['time_dependent'].value:
-            return self._calc_observer_t_hat(
-                E_arr,
-                T,
-                'T is required when time_dependent is True; set time_dependent=False to use the t_hat parameter',
-                'T contains None while time_dependent is True; set time_dependent=False to use the t_hat parameter',
-            )
+            return self._calc_observer_t_hat(E_arr, T)
 
         return float(params[r'$\hat{t}$'].value)
 
@@ -332,15 +338,16 @@ class uzsync(_ModeParsMixin, _SynchrotronAdditive):
         return True
 
     @cached_property(lambda self: tuple(cg.value for cg in self.config.values()))
-    def _validated_cfg(self):
+    def _validated_cfgs(self):
         """Validated static numerical and cosmology configuration dictionary."""
 
-        log_gmax = validate_scalar('log_gamma_max', self.config['log_gamma_max'].value, float)
         return {
             'redshift': validate_scalar('redshift', self.config['redshift'].value, float, gt=0.0),
             'r_0': validate_scalar('r_0', self.config['r_0'].value, float, gt=0.0),
             'r_start': validate_scalar('r_start', self.config['r_start'].value, float, gt=0.0),
-            'gamma_max': 10.0**log_gmax,
+            'log_gamma_max': validate_scalar(
+                'log_gamma_max', self.config['log_gamma_max'].value, float
+            ),
             'adiabatic': validate_scalar('adiabatic', self.config['adiabatic'].value, bool),
             'n_gamma': validate_scalar(
                 'n_gamma', self.config['n_gamma'].value, int, ge=MIN_N_GAMMA
@@ -369,21 +376,21 @@ class uzsync(_ModeParsMixin, _SynchrotronAdditive):
 
         E_arr = np.asarray(E, dtype=float)
         t_hat = self._resolve_t_hat(E_arr, T)
-        cfg = self._validated_cfg
+        cfgs = self._validated_cfgs
 
         return calc_uzsync_phtspec(
             E_arr,
             t_hat,
             *self._get_source_pars(),
-            cfg['redshift'],
+            cfgs['redshift'],
             self.luminosity_distance,
-            r_0=cfg['r_0'],
-            r_start=cfg['r_start'],
-            gamma_max=cfg['gamma_max'],
-            adiabatic=cfg['adiabatic'],
-            n_gamma=cfg['n_gamma'],
-            n_quad=cfg['n_quad'],
-            n_energy=cfg['n_energy'],
+            r_0=cfgs['r_0'],
+            r_start=cfgs['r_start'],
+            gamma_max=10.0 ** cfgs['log_gamma_max'],
+            adiabatic=cfgs['adiabatic'],
+            n_gamma=cfgs['n_gamma'],
+            n_quad=cfgs['n_quad'],
+            n_energy=cfgs['n_energy'],
         )
 
     def elecspec(self, t_obs=None, gamma_min=1.0):
@@ -400,8 +407,8 @@ class uzsync(_ModeParsMixin, _SynchrotronAdditive):
             and ``'N_below'`` (electrons cooled below the lowest grid edge).
         """
 
-        cfg = self._validated_cfg
-        params = self.params  # the params getter validates time_dependent
+        cfgs = self._validated_cfgs
+        params = self.params
         time_dep = bool(self.config['time_dependent'].value)
 
         if t_obs is None:
@@ -417,14 +424,14 @@ class uzsync(_ModeParsMixin, _SynchrotronAdditive):
         gamma_grid, Ne_grid, R_val, B_val, N_below = calc_uzsync_electrons(
             t_hat,
             *self._get_source_pars(),
-            redshift=cfg['redshift'],
-            r_0=cfg['r_0'],
-            r_start=cfg['r_start'],
-            gamma_max=cfg['gamma_max'],
-            adiabatic=cfg['adiabatic'],
+            redshift=cfgs['redshift'],
+            r_0=cfgs['r_0'],
+            r_start=cfgs['r_start'],
+            gamma_max=10.0 ** cfgs['log_gamma_max'],
+            adiabatic=cfgs['adiabatic'],
             gamma_min=gamma_min,
-            n_gamma=cfg['n_gamma'],
-            n_quad=cfg['n_quad'],
+            n_gamma=cfgs['n_gamma'],
+            n_quad=cfgs['n_quad'],
             return_below=True,
         )
 
@@ -446,7 +453,7 @@ class uzsync(_ModeParsMixin, _SynchrotronAdditive):
         return phtspec_to_flux_density(E, self.func(E, T), unit=unit)
 
 
-class eatssync(_ModeParsMixin, _SynchrotronAdditive):
+class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
     r"""Time-evolving spherical-shell synchrotron model with EATS integration.
 
     Implements the expanding-shell fast/moderately-fast-cooling synchrotron
@@ -499,30 +506,70 @@ class eatssync(_ModeParsMixin, _SynchrotronAdditive):
         self.config['n_eats'] = Cfg(48)
         self.config['n_energy'] = Cfg(120)
 
-        self._init_pars()
+        self._init_mode_params()
 
-    def _build_par_table(self):
+    def _build_mode_params(self):
 
-        base = OrderedDict()
-        base[r'log$B_0$'] = Par(1.5, unif(-1, 4))
-        base[r'$\alpha_B$'] = Par(1.5, unif(0, 3))
-        base[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
-        base[r'log$\Gamma$'] = Par(2.2, unif(1, 3.5))
-        base[r'$p$'] = Par(3.0, unif(1.5, 6.0))
-        base[r'$t_{inj}$'] = Par(3.0, unif(0.01, 50.0))
-        base[r'$q$'] = Par(0.0, unif(-2, 10), frozen=True)
-        base[r'log$R_0$'] = Par(15.0, unif(12, 17))
+        params = OrderedDict()
+        params[r'log$B_0$'] = Par(1.5, unif(-1, 4))
+        params[r'$\alpha_B$'] = Par(1.5, unif(0, 3))
+        params[r'log$\gamma_m$'] = Par(5.0, unif(2, 7))
+        params[r'log$\Gamma$'] = Par(2.2, unif(1, 3.5))
+        params[r'$p$'] = Par(3.0, unif(1.5, 6.0))
+        params[r'$t_{inj}$'] = Par(3.0, unif(0.01, 50.0))
+        params[r'$q$'] = Par(0.0, unif(-2, 10), frozen=True)
+        params[r'log$R_0$'] = Par(15.0, unif(12, 17))
         t0 = Par(0.0, unif(-20, 20), frozen=True)
 
-        norm_pars = {
+        norm_params = {
             'rate': (r'log$R_{inj,0}$', Par(48.0, unif(40, 56))),
             'Q0_cm': (r'log$Q_0$', Par(50.0, unif(30, 65))),
             'Q0_s': (r'log$Q_0$', Par(60.0, unif(40, 75))),
         }
 
         return {
-            mode: OrderedDict([*base.items(), norm_item, (r'$t_0$', t0)])
-            for mode, norm_item in norm_pars.items()
+            mode: OrderedDict([*params.items(), norm_item, (r'$t_0$', t0)])
+            for mode, norm_item in norm_params.items()
+        }
+
+    def _resolve_t_hat(self, E_arr, T):
+        """Resolve observer elapsed time ``t_hat = T - t_0`` matching ``E_arr``."""
+
+        return self._calc_observer_t_hat(E_arr, T)
+
+    def _is_in_domain(self, t1, t2):
+
+        return bool(t1 >= self.params[r'$t_0$'].value)
+
+    @cached_property(lambda self: tuple(cg.value for cg in self.config.values()))
+    def _validated_cfgs(self):
+        """Validated static numerical and cosmology configuration dictionary."""
+
+        norm_mode = self.config['norm_mode'].value
+        if not isinstance(norm_mode, str) or norm_mode not in self._mode_params:
+            raise ValueError("Invalid norm_mode config; expected 'rate', 'Q0_cm', or 'Q0_s'.")
+
+        return {
+            'redshift': validate_scalar('redshift', self.config['redshift'].value, float, gt=0.0),
+            'log_gamma_max': validate_scalar(
+                'log_gamma_max', self.config['log_gamma_max'].value, float
+            ),
+            'theta_j': validate_scalar(
+                'theta_j', self.config['theta_j'].value, float, allow_none=True, gt=0.0, le=np.pi
+            ),
+            'adiabatic': validate_scalar('adiabatic', self.config['adiabatic'].value, bool),
+            'norm_mode': norm_mode,
+            'n_gamma': validate_scalar(
+                'n_gamma', self.config['n_gamma'].value, int, ge=MIN_N_GAMMA
+            ),
+            'n_quad': validate_scalar('n_quad', self.config['n_quad'].value, int, ge=MIN_N_QUAD),
+            'n_radius': validate_scalar(
+                'n_radius', self.config['n_radius'].value, int, ge=MIN_N_RADIUS
+            ),
+            'n_eats': validate_scalar('n_eats', self.config['n_eats'].value, int, ge=MIN_N_EATS),
+            'n_energy': validate_scalar(
+                'n_energy', self.config['n_energy'].value, int, ge=MIN_N_ENERGY
+            ),
         }
 
     def _get_norm_value(self):
@@ -549,71 +596,28 @@ class eatssync(_ModeParsMixin, _SynchrotronAdditive):
             self._get_norm_value(),
         )
 
-    def _resolve_t_hat(self, E_arr, T):
-        """Resolve observer elapsed time ``t_hat = T - t_0`` matching ``E_arr``."""
-
-        return self._calc_observer_t_hat(
-            E_arr,
-            T,
-            'T is required for eatssync.',
-            'T contains None; eatssync requires numeric observer times.',
-        )
-
-    def _is_in_domain(self, t1, t2):
-
-        return bool(t1 >= self.params[r'$t_0$'].value)
-
-    @cached_property(lambda self: tuple(cg.value for cg in self.config.values()))
-    def _validated_cfg(self):
-        """Validated static numerical and cosmology configuration dictionary."""
-
-        norm_mode = self.config['norm_mode'].value
-        if not isinstance(norm_mode, str) or norm_mode not in self._mode_pars:
-            raise ValueError("Invalid norm_mode config; expected 'rate', 'Q0_cm', or 'Q0_s'.")
-        log_gmax = validate_scalar('log_gamma_max', self.config['log_gamma_max'].value, float)
-        return {
-            'redshift': validate_scalar('redshift', self.config['redshift'].value, float, gt=0.0),
-            'gamma_max': 10.0**log_gmax,
-            'theta_j': validate_scalar(
-                'theta_j', self.config['theta_j'].value, float, allow_none=True, gt=0.0, le=np.pi
-            ),
-            'adiabatic': validate_scalar('adiabatic', self.config['adiabatic'].value, bool),
-            'norm_mode': norm_mode,
-            'n_gamma': validate_scalar(
-                'n_gamma', self.config['n_gamma'].value, int, ge=MIN_N_GAMMA
-            ),
-            'n_quad': validate_scalar('n_quad', self.config['n_quad'].value, int, ge=MIN_N_QUAD),
-            'n_radius': validate_scalar(
-                'n_radius', self.config['n_radius'].value, int, ge=MIN_N_RADIUS
-            ),
-            'n_eats': validate_scalar('n_eats', self.config['n_eats'].value, int, ge=MIN_N_EATS),
-            'n_energy': validate_scalar(
-                'n_energy', self.config['n_energy'].value, int, ge=MIN_N_ENERGY
-            ),
-        }
-
     def func(self, E, T=None, O=None):  # noqa: E741
         """Return the eatssync EATS photon flux density at energies ``E`` and time ``T``."""
 
         E_arr = np.asarray(E, dtype=float)
         t_hat = self._resolve_t_hat(E_arr, T)
-        cfg = self._validated_cfg
+        cfgs = self._validated_cfgs
 
         return calc_eatssync_phtspec(
             E_arr,
             t_hat,
             *self._get_source_pars(),
-            cfg['redshift'],
+            cfgs['redshift'],
             self.luminosity_distance,
-            norm_mode=cfg['norm_mode'],
-            gamma_max=cfg['gamma_max'],
-            theta_j=cfg['theta_j'],
-            adiabatic=cfg['adiabatic'],
-            n_gamma=cfg['n_gamma'],
-            n_quad=cfg['n_quad'],
-            n_radius=cfg['n_radius'],
-            n_eats=cfg['n_eats'],
-            n_energy=cfg['n_energy'],
+            norm_mode=cfgs['norm_mode'],
+            gamma_max=10.0 ** cfgs['log_gamma_max'],
+            theta_j=cfgs['theta_j'],
+            adiabatic=cfgs['adiabatic'],
+            n_gamma=cfgs['n_gamma'],
+            n_quad=cfgs['n_quad'],
+            n_radius=cfgs['n_radius'],
+            n_eats=cfgs['n_eats'],
+            n_energy=cfgs['n_energy'],
         )
 
     def elecspec(self, t_obs=None, t_src=None, R=None, gamma_min=1.0):
@@ -628,7 +632,7 @@ class eatssync(_ModeParsMixin, _SynchrotronAdditive):
             and ``'N_below'`` (electrons cooled below the lowest grid edge).
         """
 
-        cfg = self._validated_cfg
+        cfgs = self._validated_cfgs
 
         n_given = sum(arg is not None for arg in (t_obs, t_src, R))
         if n_given != 1:
@@ -648,13 +652,13 @@ class eatssync(_ModeParsMixin, _SynchrotronAdditive):
         gamma_grid, Ne_grid, R_val, B_val, t_src_val, N_below = calc_eatssync_electrons(
             coord,
             *self._get_source_pars(),
-            redshift=cfg['redshift'],
-            norm_mode=cfg['norm_mode'],
-            gamma_max=cfg['gamma_max'],
-            adiabatic=cfg['adiabatic'],
+            redshift=cfgs['redshift'],
+            norm_mode=cfgs['norm_mode'],
+            gamma_max=10.0 ** cfgs['log_gamma_max'],
+            adiabatic=cfgs['adiabatic'],
             gamma_min=gamma_min,
-            n_gamma=cfg['n_gamma'],
-            n_quad=cfg['n_quad'],
+            n_gamma=cfgs['n_gamma'],
+            n_quad=cfgs['n_quad'],
             coord_type=coord_type,
             return_below=True,
         )

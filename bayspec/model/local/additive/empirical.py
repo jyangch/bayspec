@@ -13,7 +13,7 @@ from scipy.optimize import brentq
 from ....util.param import Cfg, Par
 from ....util.prior import unif
 from ....util.tools import log_cosh, match_energy_time
-from ...model import Additive, _ModeParsMixin
+from ...model import Additive, _ModeParamsMixin
 
 
 class pl(Additive):
@@ -57,13 +57,13 @@ class pl(Additive):
         return phtspec[0] if scalar else phtspec
 
 
-class _PeakModeAdditive(_ModeParsMixin, Additive):
+class _PeakSwitchAdditive(_ModeParamsMixin, Additive):
     """Private base for additive models whose parameter table switches on ``vfv_peak``."""
 
     _MODE_KEY = 'vfv_peak'
 
 
-class cpl(_PeakModeAdditive):
+class cpl(_PeakSwitchAdditive):
     """Power law with an exponential high-energy cutoff (``vfv_peak`` aware)."""
 
     def __init__(self):
@@ -76,9 +76,10 @@ class cpl(_PeakModeAdditive):
         self.config['redshift'] = Cfg(0.0)
         self.config['pivot_energy'] = Cfg(1.0)
         self.config['vfv_peak'] = Cfg(True)
-        self._init_pars()
 
-    def _build_par_table(self):
+        self._init_mode_params()
+
+    def _build_mode_params(self):
 
         return {
             True: OrderedDict(
@@ -180,7 +181,7 @@ class _LogCoshMath:
         return slope
 
 
-class sbpl(_LogCoshMath, _PeakModeAdditive):
+class sbpl(_LogCoshMath, _PeakSwitchAdditive):
     """Smoothly broken power law (10.1086/505911)."""
 
     def __init__(self):
@@ -194,9 +195,10 @@ class sbpl(_LogCoshMath, _PeakModeAdditive):
         self.config['pivot_energy'] = Cfg(1.0)
         self.config['vfv_peak'] = Cfg(True)
         self.config['smoothness'] = Cfg(0.3)
-        self._init_pars()
 
-    def _build_par_table(self):
+        self._init_mode_params()
+
+    def _build_mode_params(self):
 
         return {
             True: OrderedDict(
@@ -301,7 +303,7 @@ class sbpl(_LogCoshMath, _PeakModeAdditive):
         return slope[0] if scalar else slope
 
 
-class csbpl(_LogCoshMath, _PeakModeAdditive):
+class csbpl(_LogCoshMath, _PeakSwitchAdditive):
     """Smoothly broken power law with an added exponential cutoff.
 
     In peak mode, ``Ep`` is the highest-energy strict maximum of the full
@@ -323,9 +325,10 @@ class csbpl(_LogCoshMath, _PeakModeAdditive):
         self.config['pivot_energy'] = Cfg(1.0)
         self.config['vfv_peak'] = Cfg(True)
         self.config['smoothness'] = Cfg(0.3)
-        self._init_pars()
 
-    def _build_par_table(self):
+        self._init_mode_params()
+
+    def _build_mode_params(self):
 
         return {
             True: OrderedDict(
@@ -472,7 +475,7 @@ class csbpl(_LogCoshMath, _PeakModeAdditive):
         return slope[0] if scalar else slope
 
 
-class dsbpl(_LogCoshMath, _PeakModeAdditive):
+class dsbpl(_LogCoshMath, _PeakSwitchAdditive):
     """Double smoothly broken power law (three segments, two smooth breaks).
 
     With ``vfv_peak=True`` (default), ``Ep`` is the highest-energy peak of the full
@@ -496,9 +499,10 @@ class dsbpl(_LogCoshMath, _PeakModeAdditive):
         self.config['vfv_peak'] = Cfg(True)
         self.config['smoothness1'] = Cfg(0.3)
         self.config['smoothness2'] = Cfg(0.3)
-        self._init_pars()
 
-    def _build_par_table(self):
+        self._init_mode_params()
+
+    def _build_mode_params(self):
 
         return {
             True: OrderedDict(
@@ -822,7 +826,7 @@ class _ConvexJoinMath:
         return -np.logaddexp(-omega * logF_lo, -omega * logF_hi) / omega
 
 
-class sb2pl(_ConvexJoinMath, _PeakModeAdditive):
+class sb2pl(_ConvexJoinMath, _PeakSwitchAdditive):
     """Smoothly broken power law variant (10.1051/0004-6361/201732245)."""
 
     def __init__(self):
@@ -836,9 +840,10 @@ class sb2pl(_ConvexJoinMath, _PeakModeAdditive):
         self.config['pivot_energy'] = Cfg(1.0)
         self.config['vfv_peak'] = Cfg(True)
         self.config['smoothness'] = Cfg(2.0)
-        self._init_pars()
 
-    def _build_par_table(self):
+        self._init_mode_params()
+
+    def _build_mode_params(self):
 
         return {
             True: OrderedDict(
@@ -910,7 +915,7 @@ class sb2pl(_ConvexJoinMath, _PeakModeAdditive):
         return phtspec[0] if scalar else phtspec
 
 
-class csb2pl(_ConvexJoinMath, _PeakModeAdditive):
+class csb2pl(_ConvexJoinMath, _PeakSwitchAdditive):
     """Convex 2-segment smoothly broken power law with an exponential cutoff.
 
     Positive smoothness preserves the convex shape. In peak mode, ``Ep`` is
@@ -931,9 +936,10 @@ class csb2pl(_ConvexJoinMath, _PeakModeAdditive):
         self.config['pivot_energy'] = Cfg(1.0)
         self.config['vfv_peak'] = Cfg(True)
         self.config['smoothness'] = Cfg(2.0)
-        self._init_pars()
 
-    def _build_par_table(self):
+        self._init_mode_params()
+
+    def _build_mode_params(self):
 
         return {
             True: OrderedDict(
@@ -1361,6 +1367,13 @@ class hlecpl(Additive):
         self.params[r'$t_0$'] = Par(0, unif(-20, 20))
         self.params[r'$t_c$'] = Par(10, unif(0, 50))
 
+    def _is_in_domain(self, t1, t2):
+
+        t0 = self.params[r'$t_0$'].value
+        tc = self.params[r'$t_c$'].value
+
+        return bool(tc > t0 and t1 >= tc)
+
     def func(self, E, T, O=None):  # noqa: E741
         """Return the time-dependent HLE cutoff-power-law at ``(E, T)``."""
 
@@ -1392,13 +1405,6 @@ class hlecpl(Additive):
 
         return float(phtspec[0]) if scalar else phtspec
 
-    def _is_in_domain(self, t1, t2):
-
-        t0 = self.params[r'$t_0$'].value
-        tc = self.params[r'$t_c$'].value
-
-        return bool(tc > t0 and t1 >= tc)
-
 
 class hleband(Additive):
     """High-latitude-emission curvature model for a Band function (time-dependent)."""
@@ -1420,6 +1426,13 @@ class hleband(Additive):
         self.params[r'log$A_c$'] = Par(0, unif(-6, 6))
         self.params[r'$t_0$'] = Par(0, unif(-20, 20))
         self.params[r'$t_c$'] = Par(10, unif(0, 50))
+
+    def _is_in_domain(self, t1, t2):
+
+        t0 = self.params[r'$t_0$'].value
+        tc = self.params[r'$t_c$'].value
+
+        return bool(tc > t0 and t1 >= tc)
 
     def func(self, E, T, O=None):  # noqa: E741
         """Return the time-dependent HLE Band-function at ``(E, T)``."""
@@ -1464,13 +1477,6 @@ class hleband(Additive):
             phtspec[valid] = spec_v
 
         return float(phtspec[0]) if scalar else phtspec
-
-    def _is_in_domain(self, t1, t2):
-
-        t0 = self.params[r'$t_0$'].value
-        tc = self.params[r'$t_c$'].value
-
-        return bool(tc > t0 and t1 >= tc)
 
 
 __all__ = [
