@@ -21,8 +21,8 @@ from ....util.param import Cfg, Par
 from ....util.prior import unif
 from ....util.tools import (
     build_energy_time_grid,
-    cached_property,
     match_energy_time,
+    memoized_property,
     parse_time,
     validate_scalar,
 )
@@ -195,7 +195,7 @@ class mbb(Additive):
 class _SynchrotronAdditive(Additive):
     """Private base for the synchrotron models: distance and observer-time helpers."""
 
-    @cached_property(lambda self: self.config['redshift'].value)
+    @memoized_property(lambda self: self.config['redshift'].value)
     def luminosity_distance(self):
         """Luminosity distance in cm at the configured redshift (Planck18 cosmology)."""
 
@@ -338,7 +338,7 @@ class uzsync(_ModeParamsMixin, _SynchrotronAdditive):
 
         return True
 
-    @cached_property(lambda self: tuple(cg.value for cg in self.config.values()))
+    @memoized_property(lambda self: tuple(cg.value for cg in self.config.values()))
     def _validated_cfgs(self):
         """Validated static numerical and cosmology configuration dictionary."""
 
@@ -542,7 +542,7 @@ class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
 
         return bool(t1 >= self.params[r'$t_0$'].value)
 
-    @cached_property(lambda self: tuple(cg.value for cg in self.config.values()))
+    @memoized_property(lambda self: tuple(cg.value for cg in self.config.values()))
     def _validated_cfgs(self):
         """Validated static numerical and cosmology configuration dictionary."""
 

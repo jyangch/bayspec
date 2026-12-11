@@ -32,10 +32,10 @@ from ..util.tools import (
     WeakRefSet,
     build_energy_time_grid,
     build_time_quadrature,
-    cached_property,
-    clear_cached_property,
+    clear_memoized_property,
     get_obj_name,
     json_dump,
+    memoized_property,
     parse_negrid,
     parse_ntgrid,
     parse_time,
@@ -195,7 +195,7 @@ class Data:
 
     def _update(self):
 
-        clear_cached_property(self)
+        clear_memoized_property(self)
 
         self.names = list(self.data)
         self.srcs = [unit.src_ins for unit in self.data.values()]
@@ -209,7 +209,7 @@ class Data:
         self.cdicts = OrderedDict([(name, unit.config) for name, unit in self.data.items()])
         self.pdicts = OrderedDict([(name, unit.params) for name, unit in self.data.items()])
 
-    @cached_property(
+    @memoized_property(
         lambda self: tuple(id(cg) for config in self.cdicts.values() for cg in config.values())
     )
     def cfg(self):
@@ -223,7 +223,7 @@ class Data:
 
         return cfg
 
-    @cached_property(
+    @memoized_property(
         lambda self: tuple(id(pr) for params in self.pdicts.values() for pr in params.values())
     )
     def par(self):
@@ -377,27 +377,27 @@ class Data:
 
         return flux_bands
 
-    @cached_property()
+    @memoized_property()
     def ebin(self):
 
         return np.vstack([unit.ebin for unit in self.data.values()])
 
-    @cached_property()
+    @memoized_property()
     def ewidth(self):
 
         return self.ebin[:, 1] - self.ebin[:, 0]
 
-    @cached_property()
+    @memoized_property()
     def nebin(self):
 
         return [unit.nebin for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def ebin_start(self):
 
         return np.cumsum([0, *self.nebin])[:-1]
 
-    @cached_property()
+    @memoized_property()
     def ebin_stop(self):
 
         return np.cumsum([0, *self.nebin])[1:]
@@ -407,27 +407,27 @@ class Data:
 
         return [unit.time for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def negrid(self):
 
         return [unit.negrid for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def ntgrid(self):
 
         return [unit.ntgrid for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def tnodes(self):
 
         return [unit.tnodes for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def tweights(self):
 
         return [unit.tweights for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def egrid(self):
 
         if not self.data:
@@ -435,7 +435,7 @@ class Data:
 
         return np.concatenate([unit.egrid for unit in self.data.values()])
 
-    @cached_property()
+    @memoized_property()
     def tgrid(self):
 
         if not self.data:
@@ -443,7 +443,7 @@ class Data:
 
         return np.concatenate([unit.tgrid for unit in self.data.values()])
 
-    @cached_property()
+    @memoized_property()
     def _integ_grid(self):
         """Integration inputs of all units for ``Model._integ_data``; ``None`` when empty.
 
@@ -464,276 +464,276 @@ class Data:
 
         return self.egrid, self.tgrid, negrid, tweights, times, has_interval, uniform
 
-    @cached_property()
+    @memoized_property()
     def src_efficiency(self):
 
         return [unit.src_efficiency for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def bkg_efficiency(self):
 
         return [unit.bkg_efficiency for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def alpha(self):
 
         return [unit.alpha for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def src_counts(self):
 
         return [unit.src_counts for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def src_counts_f64(self):
 
         return [np.asarray(unit.src_counts, dtype=np.float64) for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def src_re_counts(self):
 
         return [unit.src_re_counts for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def src_errors(self):
 
         return [unit.src_errors for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def src_errors_f64(self):
 
         return [np.asarray(unit.src_errors, dtype=np.float64) for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def src_re_errors(self):
 
         return [unit.src_re_errors for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def bkg_counts(self):
 
         return [unit.bkg_counts for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def bkg_counts_f64(self):
 
         return [np.asarray(unit.bkg_counts, dtype=np.float64) for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def bkg_re_counts(self):
 
         return [unit.bkg_re_counts for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def bkg_errors(self):
 
         return [unit.bkg_errors for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def bkg_errors_f64(self):
 
         return [np.asarray(unit.bkg_errors, dtype=np.float64) for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def bkg_re_errors(self):
 
         return [unit.bkg_re_errors for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def rsp_chbin(self):
 
         return [unit.rsp_chbin for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def rsp_re_chbin(self):
 
         return [unit.rsp_re_chbin for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def rsp_chbin_mean(self):
 
         return [unit.rsp_chbin_mean for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def rsp_re_chbin_mean(self):
 
         return [unit.rsp_re_chbin_mean for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def rsp_chbin_width(self):
 
         return [unit.rsp_chbin_width for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def rsp_re_chbin_width(self):
 
         return [unit.rsp_re_chbin_width for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def rsp_drm(self):
 
         return [unit.rsp_drm for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def rsp_re_drm(self):
 
         return [unit.rsp_re_drm for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def corr_rsp_drm(self):
 
         return [unit.corr_rsp_drm for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def corr_rsp_re_drm(self):
 
         return [unit.corr_rsp_re_drm for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def corr_src_efficiency(self):
 
         return [unit.corr_src_efficiency for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def corr_src_efficiency_f64(self):
 
         return [
             np.asarray(unit.corr_src_efficiency, dtype=np.float64) for unit in self.data.values()
         ]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def corr_bkg_efficiency(self):
 
         return [unit.corr_bkg_efficiency for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def corr_bkg_efficiency_f64(self):
 
         return [
             np.asarray(unit.corr_bkg_efficiency, dtype=np.float64) for unit in self.data.values()
         ]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def src_ctsrate(self):
 
         return [unit.src_ctsrate for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def src_re_ctsrate(self):
 
         return [unit.src_re_ctsrate for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def src_ctsrate_error(self):
 
         return [unit.src_ctsrate_error for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def src_re_ctsrate_error(self):
 
         return [unit.src_re_ctsrate_error for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def src_ctsspec(self):
 
         return [unit.src_ctsspec for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def src_re_ctsspec(self):
 
         return [unit.src_re_ctsspec for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def src_ctsspec_error(self):
 
         return [unit.src_ctsspec_error for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def src_re_ctsspec_error(self):
 
         return [unit.src_re_ctsspec_error for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def bkg_ctsrate(self):
 
         return [unit.bkg_ctsrate for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def bkg_re_ctsrate(self):
 
         return [unit.bkg_re_ctsrate for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def bkg_ctsrate_error(self):
 
         return [unit.bkg_ctsrate_error for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def bkg_re_ctsrate_error(self):
 
         return [unit.bkg_re_ctsrate_error for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def bkg_ctsspec(self):
 
         return [unit.bkg_ctsspec for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def bkg_re_ctsspec(self):
 
         return [unit.bkg_re_ctsspec for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def bkg_ctsspec_error(self):
 
         return [unit.bkg_ctsspec_error for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def bkg_re_ctsspec_error(self):
 
         return [unit.bkg_re_ctsspec_error for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def net_ctsrate(self):
 
         return [unit.net_ctsrate for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def net_re_ctsrate(self):
 
         return [unit.net_re_ctsrate for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def net_ctsrate_error(self):
 
         return [unit.net_ctsrate_error for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def net_re_ctsrate_error(self):
 
         return [unit.net_re_ctsrate_error for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def net_ctsspec(self):
 
         return [unit.net_ctsspec for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def net_re_ctsspec(self):
 
         return [unit.net_re_ctsspec for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def net_ctsspec_error(self):
 
         return [unit.net_ctsspec_error for unit in self.data.values()]
 
-    @cached_property(lambda self: self.pvalues)
+    @memoized_property(lambda self: self.pvalues)
     def net_re_ctsspec_error(self):
 
         return [unit.net_re_ctsspec_error for unit in self.data.values()]
 
-    @cached_property()
+    @memoized_property()
     def npoints(self):
 
         return np.array([unit.npoint for unit in self.data.values()])
@@ -1295,7 +1295,7 @@ class DataUnit:
             setattr(self, f'{slot}_ii', index)
 
         if not self.completeness:
-            clear_cached_property(self)
+            clear_memoized_property(self)
             self.qualifying = self.noticing = None
             self.grouping = self.grouping_slice = None
             self.rebining = self.rebining_slice = None
@@ -1748,7 +1748,7 @@ class DataUnit:
             setattr(self, name, binning_state[name])
 
         if binning_changed:
-            clear_cached_property(self)
+            clear_memoized_property(self)
 
         self._notify_containers()
 
@@ -1844,9 +1844,9 @@ class DataUnit:
         self._weight = new_weight
 
         if time is not self._UNSET or ntgrid is not self._UNSET:
-            clear_cached_property(self, 'tnodes', 'tweights', '_energy_time_grid')
+            clear_memoized_property(self, 'tnodes', 'tweights', '_energy_time_grid')
         elif negrid is not self._UNSET:
-            clear_cached_property(self, '_energy_time_grid')
+            clear_memoized_property(self, '_energy_time_grid')
 
         self._notify_containers()
 
@@ -1903,7 +1903,7 @@ class DataUnit:
         for container in self._containers:
             container._handle_unit_update(self)
 
-    @cached_property(lambda self: tuple(id(cg) for cg in self.config.values()))
+    @memoized_property(lambda self: tuple(id(cg) for cg in self.config.values()))
     def cfg(self):
         """:class:`SuperDict` indexed view of this unit's config parameters."""
 
@@ -1914,7 +1914,7 @@ class DataUnit:
 
         return cfg
 
-    @cached_property(lambda self: tuple(id(pr) for pr in self.params.values()))
+    @memoized_property(lambda self: tuple(id(pr) for pr in self.params.values()))
     def par(self):
         """:class:`SuperDict` indexed view of this unit's fit parameters."""
 
@@ -2037,32 +2037,32 @@ class DataUnit:
             )
             src_hdu.flush()
 
-    @cached_property()
+    @memoized_property()
     def ebin(self):
 
         return np.array(self.rsp_ins.phbin, dtype=float)
 
-    @cached_property()
+    @memoized_property()
     def ewidth(self):
 
         return self.ebin[:, 1] - self.ebin[:, 0]
 
-    @cached_property()
+    @memoized_property()
     def nebin(self):
 
         return self.rsp_ins.phbin.shape[0]
 
-    @cached_property()
+    @memoized_property()
     def tnodes(self):
 
         return build_time_quadrature(self.time, self.ntgrid)[0]
 
-    @cached_property()
+    @memoized_property()
     def tweights(self):
 
         return build_time_quadrature(self.time, self.ntgrid)[1]
 
-    @cached_property()
+    @memoized_property()
     def _energy_time_grid(self):
 
         return build_energy_time_grid(self.ebin, self.negrid, self.tnodes)
@@ -2077,17 +2077,17 @@ class DataUnit:
 
         return self._energy_time_grid[1]
 
-    @cached_property()
+    @memoized_property()
     def src_efficiency(self):
 
         return self.src_ins.exposure
 
-    @cached_property()
+    @memoized_property()
     def bkg_efficiency(self):
 
         return self.bkg_ins.exposure * self.bkg_ins.backscale / self.src_ins.backscale
 
-    @cached_property()
+    @memoized_property()
     def alpha(self):
 
         return self.src_efficiency / self.bkg_efficiency
@@ -2130,72 +2130,72 @@ class DataUnit:
 
         return drm_cumsum[:, stops] - drm_cumsum[:, starts]
 
-    @cached_property()
+    @memoized_property()
     def src_counts(self):
 
         return self._group_counts(self.src_ins.counts, self.grouping_slice)
 
-    @cached_property()
+    @memoized_property()
     def src_re_counts(self):
 
         return self._group_counts(self.src_ins.counts, self.rebining_slice)
 
-    @cached_property()
+    @memoized_property()
     def src_errors(self):
 
         return self._group_errors(self.src_ins.errors, self.grouping_slice)
 
-    @cached_property()
+    @memoized_property()
     def src_re_errors(self):
 
         return self._group_errors(self.src_ins.errors, self.rebining_slice)
 
-    @cached_property()
+    @memoized_property()
     def bkg_counts(self):
 
         return self._group_counts(self.bkg_ins.counts, self.grouping_slice)
 
-    @cached_property()
+    @memoized_property()
     def bkg_re_counts(self):
 
         return self._group_counts(self.bkg_ins.counts, self.rebining_slice)
 
-    @cached_property()
+    @memoized_property()
     def bkg_errors(self):
 
         return self._group_errors(self.bkg_ins.errors, self.grouping_slice)
 
-    @cached_property()
+    @memoized_property()
     def bkg_re_errors(self):
 
         return self._group_errors(self.bkg_ins.errors, self.rebining_slice)
 
-    @cached_property()
+    @memoized_property()
     def rsp_chbin(self):
 
         return self._group_chbin(self.rsp_ins.chbin, self.grouping_slice)
 
-    @cached_property()
+    @memoized_property()
     def rsp_re_chbin(self):
 
         return self._group_chbin(self.rsp_ins.chbin, self.rebining_slice)
 
-    @cached_property()
+    @memoized_property()
     def rsp_chbin_mean(self):
 
         return np.mean(self.rsp_chbin, axis=1)
 
-    @cached_property()
+    @memoized_property()
     def rsp_re_chbin_mean(self):
 
         return np.mean(self.rsp_re_chbin, axis=1)
 
-    @cached_property()
+    @memoized_property()
     def rsp_chbin_width(self):
 
         return np.diff(self.rsp_chbin, axis=1).reshape(1, -1)[0]
 
-    @cached_property()
+    @memoized_property()
     def rsp_re_chbin_width(self):
 
         return np.diff(self.rsp_re_chbin, axis=1).reshape(1, -1)[0]
@@ -2208,161 +2208,161 @@ class DataUnit:
         if self.rsp_ins.dec is not self.params['dec']:
             self.rsp_ins.dec = self.params['dec']
 
-    @cached_property(lambda self: self.pvalues[-2:])
+    @memoized_property(lambda self: self.pvalues[-2:])
     def rsp_drm(self):
 
         self._sync_rsp_sky_pars()
 
         return self._group_drm(self.rsp_ins.drm, self.grouping_slice)
 
-    @cached_property(lambda self: self.pvalues[-2:])
+    @memoized_property(lambda self: self.pvalues[-2:])
     def rsp_re_drm(self):
 
         self._sync_rsp_sky_pars()
 
         return self._group_drm(self.rsp_ins.drm, self.rebining_slice)
 
-    @cached_property(lambda self: self.pvalues[-3:])
+    @memoized_property(lambda self: self.pvalues[-3:])
     def corr_rsp_drm(self):
 
         return self.rsp_drm * self.params['rf'].value
 
-    @cached_property(lambda self: self.pvalues[-3:])
+    @memoized_property(lambda self: self.pvalues[-3:])
     def corr_rsp_re_drm(self):
 
         return self.rsp_re_drm * self.params['rf'].value
 
-    @cached_property(lambda self: self.pvalues[0])
+    @memoized_property(lambda self: self.pvalues[0])
     def corr_src_efficiency(self):
 
         return self.src_efficiency * self.params['sf'].value
 
-    @cached_property(lambda self: self.pvalues[1])
+    @memoized_property(lambda self: self.pvalues[1])
     def corr_bkg_efficiency(self):
 
         return self.bkg_efficiency * self.params['bf'].value
 
-    @cached_property(lambda self: self.pvalues[0])
+    @memoized_property(lambda self: self.pvalues[0])
     def src_ctsrate(self):
 
         return self.src_counts / self.corr_src_efficiency
 
-    @cached_property(lambda self: self.pvalues[0])
+    @memoized_property(lambda self: self.pvalues[0])
     def src_re_ctsrate(self):
 
         return self.src_re_counts / self.corr_src_efficiency
 
-    @cached_property(lambda self: self.pvalues[0])
+    @memoized_property(lambda self: self.pvalues[0])
     def src_ctsrate_error(self):
 
         return self.src_errors / self.corr_src_efficiency
 
-    @cached_property(lambda self: self.pvalues[0])
+    @memoized_property(lambda self: self.pvalues[0])
     def src_re_ctsrate_error(self):
 
         return self.src_re_errors / self.corr_src_efficiency
 
-    @cached_property(lambda self: self.pvalues[0])
+    @memoized_property(lambda self: self.pvalues[0])
     def src_ctsspec(self):
 
         return self.src_ctsrate / self.rsp_chbin_width
 
-    @cached_property(lambda self: self.pvalues[0])
+    @memoized_property(lambda self: self.pvalues[0])
     def src_re_ctsspec(self):
 
         return self.src_re_ctsrate / self.rsp_re_chbin_width
 
-    @cached_property(lambda self: self.pvalues[0])
+    @memoized_property(lambda self: self.pvalues[0])
     def src_ctsspec_error(self):
 
         return self.src_ctsrate_error / self.rsp_chbin_width
 
-    @cached_property(lambda self: self.pvalues[0])
+    @memoized_property(lambda self: self.pvalues[0])
     def src_re_ctsspec_error(self):
 
         return self.src_re_ctsrate_error / self.rsp_re_chbin_width
 
-    @cached_property(lambda self: self.pvalues[1])
+    @memoized_property(lambda self: self.pvalues[1])
     def bkg_ctsrate(self):
 
         return self.bkg_counts / self.corr_bkg_efficiency
 
-    @cached_property(lambda self: self.pvalues[1])
+    @memoized_property(lambda self: self.pvalues[1])
     def bkg_re_ctsrate(self):
 
         return self.bkg_re_counts / self.corr_bkg_efficiency
 
-    @cached_property(lambda self: self.pvalues[1])
+    @memoized_property(lambda self: self.pvalues[1])
     def bkg_ctsrate_error(self):
 
         return self.bkg_errors / self.corr_bkg_efficiency
 
-    @cached_property(lambda self: self.pvalues[1])
+    @memoized_property(lambda self: self.pvalues[1])
     def bkg_re_ctsrate_error(self):
 
         return self.bkg_re_errors / self.corr_bkg_efficiency
 
-    @cached_property(lambda self: self.pvalues[1])
+    @memoized_property(lambda self: self.pvalues[1])
     def bkg_ctsspec(self):
 
         return self.bkg_ctsrate / self.rsp_chbin_width
 
-    @cached_property(lambda self: self.pvalues[1])
+    @memoized_property(lambda self: self.pvalues[1])
     def bkg_re_ctsspec(self):
 
         return self.bkg_re_ctsrate / self.rsp_re_chbin_width
 
-    @cached_property(lambda self: self.pvalues[1])
+    @memoized_property(lambda self: self.pvalues[1])
     def bkg_ctsspec_error(self):
 
         return self.bkg_ctsrate_error / self.rsp_chbin_width
 
-    @cached_property(lambda self: self.pvalues[1])
+    @memoized_property(lambda self: self.pvalues[1])
     def bkg_re_ctsspec_error(self):
 
         return self.bkg_re_ctsrate_error / self.rsp_re_chbin_width
 
-    @cached_property(lambda self: self.pvalues[:2])
+    @memoized_property(lambda self: self.pvalues[:2])
     def net_ctsrate(self):
 
         return self.src_ctsrate - self.bkg_ctsrate
 
-    @cached_property(lambda self: self.pvalues[:2])
+    @memoized_property(lambda self: self.pvalues[:2])
     def net_re_ctsrate(self):
 
         return self.src_re_ctsrate - self.bkg_re_ctsrate
 
-    @cached_property(lambda self: self.pvalues[:2])
+    @memoized_property(lambda self: self.pvalues[:2])
     def net_ctsrate_error(self):
 
         return np.sqrt(self.src_ctsrate_error**2 + self.bkg_ctsrate_error**2)
 
-    @cached_property(lambda self: self.pvalues[:2])
+    @memoized_property(lambda self: self.pvalues[:2])
     def net_re_ctsrate_error(self):
 
         return np.sqrt(self.src_re_ctsrate_error**2 + self.bkg_re_ctsrate_error**2)
 
-    @cached_property(lambda self: self.pvalues[:2])
+    @memoized_property(lambda self: self.pvalues[:2])
     def net_ctsspec(self):
 
         return self.src_ctsspec - self.bkg_ctsspec
 
-    @cached_property(lambda self: self.pvalues[:2])
+    @memoized_property(lambda self: self.pvalues[:2])
     def net_re_ctsspec(self):
 
         return self.src_re_ctsspec - self.bkg_re_ctsspec
 
-    @cached_property(lambda self: self.pvalues[:2])
+    @memoized_property(lambda self: self.pvalues[:2])
     def net_ctsspec_error(self):
 
         return np.sqrt(self.src_ctsspec_error**2 + self.bkg_ctsspec_error**2)
 
-    @cached_property(lambda self: self.pvalues[:2])
+    @memoized_property(lambda self: self.pvalues[:2])
     def net_re_ctsspec_error(self):
 
         return np.sqrt(self.src_re_ctsspec_error**2 + self.bkg_re_ctsspec_error**2)
 
-    @cached_property()
+    @memoized_property()
     def npoint(self):
 
         return self.src_counts.shape[0]

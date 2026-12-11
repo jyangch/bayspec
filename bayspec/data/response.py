@@ -16,7 +16,7 @@ from ..util.group import estimate_channel_fwhm
 from ..util.info import Info
 from ..util.param import Par
 from ..util.prior import unif
-from ..util.tools import cached_property, dispatch_fits_loader, get_obj_name, resolve_fits_input
+from ..util.tools import dispatch_fits_loader, get_obj_name, memoized_property, resolve_fits_input
 
 
 class Response:
@@ -424,13 +424,13 @@ class BalrogResponse(Response, metaclass=DisableMethodsMeta):
 
         return self._balrog_drm
 
-    @cached_property()
+    @memoized_property()
     def chbin(self):
         """Channel bins derived from the balrog ``ebounds`` array."""
 
         return np.vstack([self.balrog_drm.ebounds[:-1], self.balrog_drm.ebounds[1:]]).T
 
-    @cached_property()
+    @memoized_property()
     def phbin(self):
         """Photon bins derived from ``monte_carlo_energies``."""
 
@@ -438,7 +438,7 @@ class BalrogResponse(Response, metaclass=DisableMethodsMeta):
             [self.balrog_drm.monte_carlo_energies[:-1], self.balrog_drm.monte_carlo_energies[1:]]
         ).T
 
-    @cached_property(lambda self: (self.ra.value, self.dec.value))
+    @memoized_property(lambda self: (self.ra.value, self.dec.value))
     def drm(self):
         """Response matrix at the current ``(ra, dec)``; NaNs are coerced to 0."""
 

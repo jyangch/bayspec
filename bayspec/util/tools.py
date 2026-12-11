@@ -6,7 +6,7 @@ Sections, top to bottom:
     - JSON: numpy-aware encoder and ``json_dump``.
     - Containers: 1-based ``SuperDict`` and picklable ``WeakRefSet``.
     - Caching: argument-keyed ``memoized`` methods and dependency-aware
-      ``cached_property``.
+      ``memoized_property``.
     - Numerics: ``log_cosh``, energy/time grids, numba trapezoidal
       integrators, and cached Gauss-Legendre nodes.
     - Validation and time: ``validate_scalar``, ``parse_time``, ``parse_negrid``,
@@ -36,7 +36,7 @@ import numpy as np
 
 _MEMOIZED_PREFIX = '_memoized_'
 _MEMOIZED_CACHE_SIZE = 10
-_CACHED_PROPERTY_PREFIX = '_cached_'
+_MEMOIZED_PROPERTY_PREFIX = '_cached_'
 _MISSING = object()
 
 
@@ -371,8 +371,12 @@ def clear_memoized(obj):
             delattr(obj, attr)
 
 
-def cached_property(dep_getter=None):
-    """Per-instance cached-property decorator with optional dependency tracking.
+def memoized_property(dep_getter=None):
+    """Per-instance memoized-property decorator with optional dependency tracking.
+
+    The property counterpart of :func:`memoized`. Apply it with parentheses,
+    ``@memoized_property()`` or ``@memoized_property(dep_getter)``, since a
+    ``dep_getter`` is itself a one-argument callable.
 
     On each access, ``dep_getter(self)`` is reduced to a fingerprint via
     :func:`get_fingerprint` (numpy arrays are content-hashed by BLAKE2b
@@ -382,7 +386,9 @@ def cached_property(dep_getter=None):
     access.
 
     Cache state lives on the instance as ``_cached_<name>`` and
-    ``_cached_dep_<name>``; drop it with :func:`clear_cached_property`.
+    ``_cached_dep_<name>``; drop it with :func:`clear_memoized_property`.
+    The ``_cached_`` prefix predates the rename from ``cached_property`` and
+    is kept so that older pickles still restore.
 
     Args:
         dep_getter: Callable mapping ``self`` to the dependency value.
@@ -400,8 +406,8 @@ def cached_property(dep_getter=None):
 
     def decorator(func):
 
-        cache_attr = f'{_CACHED_PROPERTY_PREFIX}{func.__name__}'
-        dep_attr = f'{_CACHED_PROPERTY_PREFIX}dep_{func.__name__}'
+        cache_attr = f'{_MEMOIZED_PROPERTY_PREFIX}{func.__name__}'
+        dep_attr = f'{_MEMOIZED_PROPERTY_PREFIX}dep_{func.__name__}'
 
         @property
         @functools.wraps(func)
@@ -421,8 +427,8 @@ def cached_property(dep_getter=None):
     return decorator
 
 
-def clear_cached_property(obj, *names):
-    """Drop :func:`cached_property` caches from ``obj``.
+def clear_memoized_property(obj, *names):
+    """Drop :func:`memoized_property` caches from ``obj``.
 
     Args:
         obj: Instance whose caches should be cleared.
@@ -433,14 +439,14 @@ def clear_cached_property(obj, *names):
     if names:
         for name in names:
             for attr in (
-                f'{_CACHED_PROPERTY_PREFIX}{name}',
-                f'{_CACHED_PROPERTY_PREFIX}dep_{name}',
+                f'{_MEMOIZED_PROPERTY_PREFIX}{name}',
+                f'{_MEMOIZED_PROPERTY_PREFIX}dep_{name}',
             ):
                 if hasattr(obj, attr):
                     delattr(obj, attr)
     else:
         for attr in list(vars(obj).keys()):
-            if attr.startswith(_CACHED_PROPERTY_PREFIX):
+            if attr.startswith(_MEMOIZED_PROPERTY_PREFIX):
                 delattr(obj, attr)
 
 

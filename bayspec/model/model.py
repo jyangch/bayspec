@@ -23,8 +23,8 @@ from ..util.tools import (
     SuperDict,
     build_energy_time_grid,
     build_time_quadrature,
-    cached_property,
     json_dump,
+    memoized_property,
     parse_negrid,
     parse_ntgrid,
     parse_time,
@@ -1354,7 +1354,7 @@ class _ModeParamsMixin:
             tables[legacy_mode] = OrderedDict(legacy_table)
             self._active_mode = legacy_mode
 
-    @cached_property(lambda self: self.config[self._MODE_KEY].value)
+    @memoized_property(lambda self: self.config[self._MODE_KEY].value)
     def params(self):
         """Return the parameter table chosen by the ``_MODE_KEY`` config value."""
 
