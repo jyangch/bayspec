@@ -11,6 +11,7 @@ from types import MappingProxyType
 
 import numpy as np
 
+from ...util.const import HC_KEV_ANGSTROM
 from ...util.param import Cfg, Par
 from ...util.prior import unif
 from ...util.tools import match_energy_time, memoized
@@ -165,8 +166,6 @@ class tbabs(_TabulatedAbsorber):
 class redden(Multiplicative):
     """Galactic IR/optical/UV dust extinction using CCM89."""
 
-    _HC_KEV_ANGSTROM = 12.398419843320026
-
     def __init__(self):
         """Initialise with colour excess :math:`E(B-V)`."""
 
@@ -197,7 +196,7 @@ class redden(Multiplicative):
             fracspec = np.full_like(E, np.nan, dtype=float)
             return fracspec[0] if scalar else fracspec
 
-        lam_angstrom = redden._HC_KEV_ANGSTROM / E
+        lam_angstrom = HC_KEV_ANGSTROM / E
         above_lyman_limit = lam_angstrom >= lyman_limit
 
         fracspec = np.ones_like(E, dtype=float)
@@ -287,7 +286,6 @@ class redden(Multiplicative):
 class zdust(Multiplicative):
     """Redshifted MW/LMC/SMC dust extinction using Pei92."""
 
-    _HC_KEV_ANGSTROM = 12.398419843320026
     _ALLOWED_METHOD = ('MW', 'LMC', 'SMC')
     _STANDARD_RV = MappingProxyType({'MW': 3.08, 'LMC': 3.16, 'SMC': 2.93})
     _PEI92_CURVES = MappingProxyType(
@@ -355,7 +353,7 @@ class zdust(Multiplicative):
 
         zi = 1 + redshift
         E = E * zi
-        lam_angstrom = zdust._HC_KEV_ANGSTROM / E
+        lam_angstrom = HC_KEV_ANGSTROM / E
         above_lyman_limit = lam_angstrom >= lyman_limit
 
         fracspec = np.ones_like(E, dtype=float)

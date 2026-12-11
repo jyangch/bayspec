@@ -15,6 +15,7 @@ import warnings
 
 import numpy as np
 
+from ..util.const import KEV_TO_ERG, KEV_TO_HZ
 from ..util.info import Info
 from ..util.param import Cfg, Par
 from ..util.prior import unif
@@ -52,8 +53,6 @@ class Model:
     """
 
     _ALLOWED_TYPES = ('add', 'mul', 'conv', 'math')
-    _HZ_PER_KEV = 1.602176634e-9 / 6.62607015e-27
-    _ERG_PER_KEV = 1.60218e-9
 
     def __init__(self):
         """Initialise the default dummy component.
@@ -679,7 +678,7 @@ class Model:
         elif unit == 'Fv':
             return self.flxspec(E, T)
         elif unit == 'Jy':  # 1 Jy = 1e-23 erg cm-2 s-1 Hz-1
-            return self.flxspec(E, T) / self._HZ_PER_KEV * 1e23
+            return self.flxspec(E, T) / KEV_TO_HZ * 1e23
         else:
             raise ValueError(f'unsupported value of unit: {unit}')
 
@@ -749,7 +748,7 @@ class Model:
             msg = f'flxspec is invalid for {self.type} type model'
             raise TypeError(msg)
         else:
-            return self._ERG_PER_KEV * E * self.phtspec(E, T)
+            return KEV_TO_ERG * E * self.phtspec(E, T)
 
     def ergspec(self, E, T=None):
         r"""Energy spectrum :math:`\nu F_\nu = E^2 \, N(E)` in erg/cm²/s.
@@ -762,7 +761,7 @@ class Model:
             msg = f'ergspec is invalid for {self.type} type model'
             raise TypeError(msg)
         else:
-            return self._ERG_PER_KEV * E * E * self.phtspec(E, T)
+            return KEV_TO_ERG * E * E * self.phtspec(E, T)
 
     def _calc_flux(self, spec_func, emin, emax, negrid, time=None, ntgrid=5):
         """Integrate ``spec_func`` over ``[emin, emax]`` keV on a log grid, time-averaged."""

@@ -1,6 +1,7 @@
 """Microphysical synchrotron radiation kernels and numerical quadrature helpers.
 
-Provides CGS physical constants, cached Gauss-Legendre unit-interval nodes,
+Re-exports the CGS constants of :mod:`bayspec.util.const` and provides
+the synchrotron prefactors, cached Gauss-Legendre unit-interval nodes,
 the single-electron synchrotron function
 :math:`F(x) = x \\int_x^\\infty K_{5/3}(t)\\,\\mathrm{d}t`, and comoving
 synchrotron power convolution over arbitrary electron distributions.
@@ -10,17 +11,18 @@ import numba as nb
 import numpy as np
 from scipy.special import gamma as scipy_gamma, kve
 
-# -- Physical constants and shared numerical limits --
+from ...util.const import (
+    C_LIGHT,
+    ERG_S_CM2_HZ_TO_MJY,
+    H_PLANCK,
+    KEV_TO_ERG,
+    KEV_TO_HZ,
+    M_ELECTRON,
+    Q_ELECTRON,
+    SIGMA_T,
+)
 
-# CODATA 2018 / CGS physical constants
-C_LIGHT = 2.99792458e10
-M_ELECTRON = 9.1093837015e-28
-Q_ELECTRON = 4.803204712570263e-10
-SIGMA_T = 6.6524587321e-25
-H_PLANCK = 6.62607015e-27
-KEV_TO_ERG = 1.602176634e-9
-KEV_TO_HZ = KEV_TO_ERG / H_PLANCK
-ERG_S_CM2_HZ_TO_MJY = 1.0e26
+# -- Synchrotron prefactors and shared numerical limits --
 
 # derived synchrotron CGS prefactors.
 # following Yan et al. (2024) Eqs. (2) & (5), single-electron emission uses

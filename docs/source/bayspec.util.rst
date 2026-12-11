@@ -4,6 +4,14 @@ bayspec.util package
 Submodules
 ----------
 
+bayspec.util.const module
+-------------------------
+
+.. automodule:: bayspec.util.const
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 bayspec.util.corner module
 --------------------------
 

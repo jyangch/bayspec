@@ -16,6 +16,7 @@ import numba as nb
 import numpy as np
 import toml
 
+from ....util.const import ERG_S_CM2_HZ_TO_MJY, H_PLANCK, KEV_TO_ERG
 from ....util.param import Cfg, Par
 from ....util.prior import unif
 from ....util.tools import (
@@ -861,11 +862,7 @@ class zxhsync(_SynchrotronAdditive):
                 print('+++++ +++++++++++++ +++++')
                 raise RuntimeError('ZXHSYNC model execution failed')
             Fd = np.array([float(Fdi) for Fdi in Fd_str])  # in unit of mJy
-            # NOTE: zxhsync keeps its own 1.6022e-9 erg/keV (not _ERG_PER_KEV) on purpose so its output is unchanged
-            Fv = (
-                Fd / (E[idx] * 1.6022e-9) / (6.62607e-34 * 6.2415e15) / 1.0e26
-            )  # in unit of photons/s/cm^2/keV
-            phtspec[idx] = Fv
+            phtspec[idx] = Fd / ERG_S_CM2_HZ_TO_MJY / (H_PLANCK * E[idx])
 
         return phtspec[0] if scalar else phtspec
 
@@ -1029,7 +1026,7 @@ class katu(Additive):
             os.chdir(self.pwd)
 
         sed = np.concatenate(sed_split_list)  # in unit of erg/cm^2/s
-        phtspec = sed / (E * E * self._ERG_PER_KEV)  # in unit of photons/s/cm^2/keV
+        phtspec = sed / (E * E * KEV_TO_ERG)  # in unit of photons/s/cm^2/keV
 
         return phtspec[0] if scalar else phtspec
 
