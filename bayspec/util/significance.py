@@ -8,83 +8,35 @@ Ma (1983) formulations. ``pgsig`` treats the background as Gaussian;
 based on the systematic-uncertainty inputs.
 """
 
-from math import log
-
 import numpy as np
 import scipy.optimize
+from scipy.special import xlogy
 
 
-def xlogy(x, y):
-    """Return ``x * log(y)``, evaluating to 0 when ``x`` is 0.
-
-    Avoids the ``0 * -inf = nan`` trap that naive multiplication hits.
-
-    Args:
-        x: Scalar multiplier.
-        y: Scalar argument to the logarithm; must be positive when
-            ``x`` is non-zero.
-
-    Returns:
-        ``0.0`` if ``x == 0``; otherwise ``x * log(y)``.
-    """
-
-    if x == 0.0:
-        return 0.0
-
-    else:
-        return x * log(y)
-
-
-def xlogyv(x, y):
-    """Vectorized :func:`xlogy` that returns 0 where ``x`` is 0.
-
-    Args:
-        x: Scalar or array multiplier.
-        y: Array argument to the logarithm; must be positive wherever
-            ``x`` is non-zero.
-
-    Returns:
-        Squeezed array of ``x * log(y)`` with 0 in place of ``0 * log(0)``.
-    """
-
-    x = np.array(x, ndmin=1)
-    y = np.array(y, ndmin=1)
-
-    results = np.zeros_like(y)
-
-    idx = x != 0
-
-    results[idx] = x[idx] * np.log(y[idx])
-
-    return np.squeeze(results)
-
-
-def size_one_or_n(value, other_array, name):
-    """Broadcast a scalar or length-``n`` array to match ``other_array``.
+def _broadcast_to_n(value, n_arr, name):
+    """Broadcast a scalar or length-``n`` array to the length of ``n_arr``.
 
     Args:
         value: Scalar or 1D array.
-        other_array: Reference array whose length defines ``n``.
-        name: Label used in the assertion message.
+        n_arr: Reference 1D array whose length defines ``n``.
+        name: Label used in the error message.
 
     Returns:
-        A 1D float array of the same length as ``other_array``.
+        A 1D float array of the same length as ``n_arr``.
 
     Raises:
-        AssertionError: If ``value`` is neither length 1 nor length ``n``.
+        ValueError: If ``value`` is neither size 1 nor size ``n``.
     """
 
-    value_ = np.array(value, dtype=float, ndmin=1)
+    value_arr = np.array(value, dtype=float, ndmin=1)
 
-    if value_.shape[0] == 1:
-        value_ = np.zeros(other_array.shape[0], dtype=float) + value
+    if value_arr.size == 1:
+        return np.full(n_arr.shape[0], value_arr.item())
 
-    else:
-        assert value_.shape[0] == other_array.shape[0], (
-            f'The size of {name} must be either 1 or the same size of n'
-        )
+    if value_arr.shape[0] != n_arr.shape[0]:
+        raise ValueError(f'{name} must have size 1 or {n_arr.shape[0]}, got {value_arr.shape[0]}')
 
-    return value_
+    return value_arr
 
 
 def pgsig(n, b, sigma):
@@ -102,12 +54,24 @@ def pgsig(n, b, sigma):
 
     Returns:
         Signed significance (``z`` score); negative when ``n < b``.
+
+    Raises:
+        ValueError: If any input is not finite, ``n`` is negative, or
+            ``sigma`` is not positive. A negative ``b`` is accepted, since a
+            fitted Gaussian background can dip below zero.
     """
 
     n_ = np.array(n, dtype=float, ndmin=1)
     b_ = np.array(b, dtype=float, ndmin=1)
 
-    sigma_ = size_one_or_n(sigma, n_, 'sigma')
+    sigma_ = _broadcast_to_n(sigma, n_, 'sigma')
+
+    if not all(np.all(np.isfinite(arr)) for arr in (n_, b_, sigma_)):
+        raise ValueError('pgsig inputs must be finite')
+    if np.any(n_ < 0):
+        raise ValueError(f'n must be non-negative, got {n_.min()}')
+    if np.any(sigma_ <= 0):
+        raise ValueError(f'sigma must be positive, got {sigma_.min()}')
 
     sign = np.where(n_ >= b_, 1, -1)
 
@@ -115,22 +79,17 @@ def pgsig(n, b, sigma):
         b_ - sigma_**2 + np.sqrt(b_**2 - 2 * b_ * sigma_**2 + 4 * n_ * sigma_**2 + sigma_**4)
     )
 
-    # clip tiny negative values produced by finite-precision arithmetic to zero.
-    assert np.all(B0_mle > -0.01), 'This is a bug. B0_mle cannot be negative.'
-
     B0_mle = np.clip(B0_mle, 0, None)
 
-    return np.squeeze(
-        np.sqrt(2)
-        * np.sqrt(xlogyv(n_, n_ / B0_mle) + (b_ - B0_mle) ** 2 / (2 * sigma_**2) + B0_mle - n_)
-        * sign
-    )
+    ratio = np.divide(n_, B0_mle, out=np.ones_like(n_), where=n_ > 0)
+    half_ts = xlogy(n_, ratio) + (b_ - B0_mle) ** 2 / (2 * sigma_**2) + B0_mle - n_
+
+    return np.squeeze(np.sqrt(np.maximum(2 * half_ts, 0.0)) * sign)
 
 
 def _li_and_ma(n_, b_, alpha):
     """Return the Li & Ma (1983) significance for array inputs."""
 
-    # nudge by 1e-25 to sidestep the 0 * log(0) singularity; negligible downstream.
     n_ += 1e-25
     b_ += 1e-25
 
@@ -141,7 +100,7 @@ def _li_and_ma(n_, b_, alpha):
 
     res += b_ * np.log(ap1 * (b_ / n_plus_b))
 
-    return np.sqrt(2 * res)
+    return np.sqrt(np.maximum(2 * res, 0.0))
 
 
 def _likelihood_with_sys(o, b, a, s, k, B, M):
@@ -157,7 +116,7 @@ def _likelihood_with_sys(o, b, a, s, k, B, M):
     Ba = B * a
     Bak = B * a * k
 
-    res = -Bak - Ba - B - M + xlogyv(b, B) - k**2 / (2 * s**2) + xlogyv(o, Bak + Ba + M)
+    res = -Bak - Ba - B - M + xlogy(b, B) - k**2 / (2 * s**2) + xlogy(o, Bak + Ba + M)
 
     return res
 
@@ -167,10 +126,13 @@ def _get_TS_by_numerical_optimization(n_, b_, alpha, sigma):
 
     Uses the paper's closed-form ``B_mle`` to reduce the null-hypothesis
     optimization to a single variable ``kk``, then computes
-    ``TS = 2 * (logL_H0 - logL_H1)``.
+    ``TS = 2 * (logL_H0 - logL_H1)``. With no counts in either region both
+    hypotheses fit ``B = M = 0`` exactly, so ``TS`` is 0.
     """
 
-    # minimize() minimizes, so the log-likelihood is negated.
+    if n_ == 0 and b_ == 0:
+        return 0.0
+
     def wrapper(kk):
         return -1 * _likelihood_with_sys(
             n_, b_, alpha, sigma, kk, B=(b_ + n_) / (alpha * kk + alpha + 1), M=0
@@ -219,11 +181,11 @@ def ppsig(n, b, alpha, sigma=0, k=0):
     n_ = np.array(n, dtype=float, ndmin=1)
     b_ = np.array(b, dtype=float, ndmin=1)
 
-    k_ = size_one_or_n(k, n_, 'k')
+    k_ = _broadcast_to_n(k, n_, 'k')
 
-    sigma_ = size_one_or_n(sigma, n_, 'sigma')
+    sigma_ = _broadcast_to_n(sigma, n_, 'sigma')
 
-    alpha_ = size_one_or_n(alpha, n_, 'alpha')
+    alpha_ = _broadcast_to_n(alpha, n_, 'alpha')
 
     sign = np.where(n_ >= alpha_ * b_, 1, -1)
 
@@ -233,8 +195,7 @@ def ppsig(n, b, alpha, sigma=0, k=0):
 
     res[idx_lima] = _li_and_ma(n_[idx_lima], b_[idx_lima], alpha_[idx_lima])
 
-    # Vianello 2018 eq. 7 reduces to Li & Ma with alpha -> alpha * (k + 1).
-    idx_eq7 = k_ > 0
+    idx_eq7 = (k_ > 0) & (sigma_ == 0)
     res[idx_eq7] = _li_and_ma(n_[idx_eq7], b_[idx_eq7], alpha_[idx_eq7] * (k_[idx_eq7] + 1))
 
     idx_eq9 = sigma_ > 0
@@ -244,7 +205,7 @@ def ppsig(n, b, alpha, sigma=0, k=0):
             n_[idx_eq9], b_[idx_eq9], alpha_[idx_eq9], sigma_[idx_eq9]
         )
 
-        res[idx_eq9] = np.sqrt(TS)
+        res[idx_eq9] = np.sqrt(np.maximum(TS, 0.0))
 
     return np.squeeze(sign * res)
 
@@ -347,6 +308,8 @@ def _invert_elementwise(function, sig, parameters, integer):
 
 
 def _pgsig_inv_scalar(sig, b, sigma, integer):
+    """Return the count whose :func:`pgsig` equals ``sig`` for scalar inputs."""
+
     if b < 0:
         raise ValueError('b must be non-negative')
     if sigma <= 0:
@@ -384,6 +347,8 @@ def pgsig_inv(sig, b, sigma, integer=False):
 
 
 def _ppsig_inv_scalar(sig, b, alpha, sigma, k, integer):
+    """Return the count whose :func:`ppsig` equals ``sig`` for scalar inputs."""
+
     if b < 0:
         raise ValueError('b must be non-negative')
     if alpha <= 0:
