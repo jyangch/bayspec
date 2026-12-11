@@ -92,7 +92,7 @@ class _TabulatedAbsorber(Multiplicative):
 
         return fracspec
 
-    @memoized()
+    @memoized
     def _get_cached_sigma(self, E, redshift):
         """Interpolate the rest-frame cross section at redshift-corrected ``E``."""
 
@@ -209,7 +209,7 @@ class redden(Multiplicative):
 
         return fracspec[0] if scalar else fracspec
 
-    @memoized()
+    @memoized
     def _get_cached_ccm89_ab(self, lam_angstrom):
         """Return CCM89 ``a``/``b`` coefficients for wavelengths in Angstrom."""
 
@@ -367,7 +367,7 @@ class zdust(Multiplicative):
 
         return fracspec[0] if scalar else fracspec
 
-    @memoized()
+    @memoized
     def _get_cached_pei92_xi(self, lam_angstrom, method):
         """Return Pei92 normalized extinction curve for wavelengths in Angstrom."""
 

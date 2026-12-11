@@ -15,7 +15,6 @@ Sections, top to bottom:
       ``select_model``.
 """
 
-import collections
 from collections import OrderedDict
 from collections.abc import Mapping
 import copy
@@ -34,6 +33,11 @@ import weakref
 
 import numba as nb
 import numpy as np
+
+_MEMOIZED_PREFIX = '_memoized_'
+_MEMOIZED_CACHE_SIZE = 10
+_CACHED_PROPERTY_PREFIX = '_cached_'
+_MISSING = object()
 
 
 def get_obj_name(obj):
@@ -59,12 +63,30 @@ def get_obj_name(obj):
     return possible_var_names[-1] if possible_var_names else None
 
 
+def _split_row_index(path):
+    """Split ``"path:ii"`` into ``(path, ii)``, or return ``(path, None)``.
+
+    Only a final ``:`` followed by an integer marks a row index, so a path
+    with colons elsewhere (such as a ``12:00:00`` directory) stays whole.
+    """
+
+    head, sep, tail = path.rpartition(':')
+    if sep:
+        try:
+            return head.strip(), int(tail)
+        except ValueError:
+            pass
+
+    return path, None
+
+
 def resolve_fits_input(file_obj, ii=None, label='file', indexed=False):
     """Normalize a FITS input given as a path or ``BytesIO`` plus a row index.
 
     A ``BytesIO`` is deep-copied so that reading never moves the caller's
     stream position. For indexed (type II) inputs the row index comes from
-    ``ii`` or from a ``"path:ii"`` suffix on a string path.
+    ``ii`` or, when ``ii`` is None, from a ``"path:ii"`` suffix on a string
+    path; an explicit ``ii`` leaves the path untouched.
 
     Args:
         file_obj: Path string or ``BytesIO`` holding the FITS bytes.
@@ -84,9 +106,8 @@ def resolve_fits_input(file_obj, ii=None, label='file', indexed=False):
     if isinstance(file_obj, BytesIO):
         file_obj = copy.deepcopy(file_obj)
     elif isinstance(file_obj, str):
-        if indexed and ':' in file_obj:
-            path, index = file_obj.rsplit(':', 1)
-            file_obj, ii = path.strip(), int(index.strip())
+        if indexed and ii is None:
+            file_obj, ii = _split_row_index(file_obj)
     else:
         raise ValueError(f'unsupported {label} type')
 
@@ -102,6 +123,9 @@ def resolve_fits_input(file_obj, ii=None, label='file', indexed=False):
 def dispatch_fits_loader(file_obj, ii, load_single, load_indexed):
     """Call ``load_indexed`` for a row index or ``"path:ii"`` input, else ``load_single``.
 
+    A path counts as ``"path:ii"`` only when it ends in ``:`` plus an integer
+    (see :func:`resolve_fits_input`).
+
     Args:
         file_obj: Path string or ``BytesIO`` holding the FITS bytes.
         ii: Row or extension index, or ``None``.
@@ -112,7 +136,7 @@ def dispatch_fits_loader(file_obj, ii, load_single, load_indexed):
         Whatever the selected loader returns.
     """
 
-    if ii is not None or (isinstance(file_obj, str) and ':' in file_obj):
+    if ii is not None or (isinstance(file_obj, str) and _split_row_index(file_obj)[1] is not None):
         return load_indexed(file_obj, ii)
 
     return load_single(file_obj)
@@ -144,7 +168,7 @@ class JsonEncoder(json.JSONEncoder):
             return obj.todict()
 
         if isinstance(obj, BytesIO):
-            return obj.name
+            return getattr(obj, 'name', None)
 
         return super().default(obj)
 
@@ -177,14 +201,16 @@ class SuperDict(OrderedDict):
     """
 
     def __getitem__(self, key):
-        """Look up by ordinal position when ``key`` is an ``int``, else by key.
+        """Look up by ordinal position when ``key`` is an integer, else by key.
+
+        Booleans are not positions, so ``True`` is looked up as a key.
 
         Raises:
             IndexError: If an integer ``key`` is outside ``[1, len(self)]``.
         """
 
-        if isinstance(key, int):
-            real_index = key - 1
+        if isinstance(key, (int, np.integer)) and not isinstance(key, (bool, np.bool_)):
+            real_index = int(key) - 1
 
             if real_index < 0 or real_index >= len(self):
                 raise IndexError('index out of range')
@@ -233,10 +259,6 @@ class WeakRefSet:
         return (type(self), ())
 
 
-_DEFAULT_CACHE_SIZE = 10
-_CACHE_ATTR_PREFIX = '_memoized_'
-
-
 def get_fingerprint(x):
     """Recursively build a hashable fingerprint of ``x``.
 
@@ -251,8 +273,10 @@ def get_fingerprint(x):
         - ``list`` / ``tuple``: recursed element-wise; the container
           type is preserved in the tag so a list and a tuple with the
           same items produce different fingerprints.
-        - ``dict``: recursed value-wise and sorted by key, so key
-          insertion order does not affect the fingerprint.
+        - ``set`` / ``frozenset``: recursed element-wise into a
+          ``frozenset``, so element order does not matter.
+        - ``dict``: recursed key- and value-wise into a ``frozenset`` of
+          pairs, so insertion order and mixed key types do not matter.
         - Anything else: returned as-is. The caller is responsible for
           ensuring it is hashable; unhashable values will raise when
           the fingerprint is used as a key.
@@ -276,64 +300,63 @@ def get_fingerprint(x):
     if isinstance(x, (list, tuple)):
         return (type(x).__name__, tuple(get_fingerprint(i) for i in x))
 
+    if isinstance(x, (set, frozenset)):
+        return (type(x).__name__, frozenset(get_fingerprint(i) for i in x))
+
     if isinstance(x, dict):
-        return (
-            'dict',
-            tuple(sorted((k, get_fingerprint(v)) for k, v in x.items())),
-        )
+        return ('dict', frozenset((get_fingerprint(k), get_fingerprint(v)) for k, v in x.items()))
 
     return x
 
 
-def memoized():
-    """Method-memoization decorator keyed on the call arguments.
+def memoized(func):
+    """Memoize a method per instance, keyed on its call arguments.
 
     Each decorated method gets a per-instance LRU cache of at most
-    ``_DEFAULT_CACHE_SIZE`` entries, keyed on a fingerprint of the arguments
+    ``_MEMOIZED_CACHE_SIZE`` entries, keyed on a fingerprint of the arguments
     normalized by the method signature. Equivalent positional, keyword, and
     omitted-default calls therefore share one entry. Numpy arrays are
     fingerprinted by content hash (BLAKE2b) along with shape and dtype, so
     identical contents hit the cache and in-place modifications correctly
-    invalidate it. Apply it as ``@memoized()``.
+    invalidate it. Apply it as ``@memoized``.
+
+    Args:
+        func: Method to memoize.
 
     Returns:
-        A decorator that wraps a method with memoization.
+        The memoized method.
     """
 
-    def decorator(func):
+    cache_attr = f'{_MEMOIZED_PREFIX}{func.__name__}'
+    signature = inspect.signature(func)
 
-        cache_attr = f'{_CACHE_ATTR_PREFIX}{func.__name__}'
-        signature = inspect.signature(func)
+    @functools.wraps(func)
+    def wrapper(self, *args, **kwargs):
 
-        @functools.wraps(func)
-        def wrapper(self, *args, **kwargs):
+        bound = signature.bind(self, *args, **kwargs)
+        bound.apply_defaults()
+        fingerprint = tuple(
+            (name, get_fingerprint(value)) for name, value in tuple(bound.arguments.items())[1:]
+        )
 
-            bound = signature.bind(self, *args, **kwargs)
-            bound.apply_defaults()
-            fingerprint = tuple(
-                (name, get_fingerprint(value)) for name, value in tuple(bound.arguments.items())[1:]
-            )
+        cache = getattr(self, cache_attr, None)
+        if cache is None:
+            cache = OrderedDict()
+            setattr(self, cache_attr, cache)
 
-            cache = getattr(self, cache_attr, None)
-            if cache is None:
-                cache = collections.OrderedDict()
-                setattr(self, cache_attr, cache)
+        if fingerprint in cache:
+            cache.move_to_end(fingerprint)
+            return cache[fingerprint]
 
-            if fingerprint in cache:
-                cache.move_to_end(fingerprint)
-                return cache[fingerprint]
+        result = func(self, *args, **kwargs)
 
-            result = func(self, *args, **kwargs)
+        cache[fingerprint] = result
+        if len(cache) > _MEMOIZED_CACHE_SIZE:
+            cache.popitem(last=False)
 
-            cache[fingerprint] = result
-            if len(cache) > _DEFAULT_CACHE_SIZE:
-                cache.popitem(last=False)
+        return result
 
-            return result
-
-        return wrapper
-
-    return decorator
+    return wrapper
 
 
 def clear_memoized(obj):
@@ -344,7 +367,7 @@ def clear_memoized(obj):
     """
 
     for attr in list(vars(obj).keys()):
-        if attr.startswith(_CACHE_ATTR_PREFIX):
+        if attr.startswith(_MEMOIZED_PREFIX):
             delattr(obj, attr)
 
 
@@ -355,6 +378,8 @@ def cached_property(dep_getter=None):
     :func:`get_fingerprint` (numpy arrays are content-hashed by BLAKE2b
     along with shape and dtype). When the fingerprint differs from the
     last observed one, the cache is invalidated and the method is re-run.
+    A scalar ``NaN`` dependency never equals itself, so it re-runs on every
+    access.
 
     Cache state lives on the instance as ``_cached_<name>`` and
     ``_cached_dep_<name>``; drop it with :func:`clear_cached_property`.
@@ -375,10 +400,8 @@ def cached_property(dep_getter=None):
 
     def decorator(func):
 
-        _MISSING = object()
-
-        cache_attr = f'_cached_{func.__name__}'
-        dep_attr = f'_cached_dep_{func.__name__}'
+        cache_attr = f'{_CACHED_PROPERTY_PREFIX}{func.__name__}'
+        dep_attr = f'{_CACHED_PROPERTY_PREFIX}dep_{func.__name__}'
 
         @property
         @functools.wraps(func)
@@ -409,12 +432,15 @@ def clear_cached_property(obj, *names):
 
     if names:
         for name in names:
-            for attr in (f'_cached_{name}', f'_cached_dep_{name}'):
+            for attr in (
+                f'{_CACHED_PROPERTY_PREFIX}{name}',
+                f'{_CACHED_PROPERTY_PREFIX}dep_{name}',
+            ):
                 if hasattr(obj, attr):
                     delattr(obj, attr)
     else:
         for attr in list(vars(obj).keys()):
-            if attr.startswith('_cached_'):
+            if attr.startswith(_CACHED_PROPERTY_PREFIX):
                 delattr(obj, attr)
 
 
@@ -803,9 +829,9 @@ def _parse_ic_float(value, message, *, gt=None, ge=None):
         ValueError: If ``value`` is boolean, non-numeric, nonfinite, or out of bounds.
     """
 
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(message)
     try:
-        if isinstance(value, (bool, np.bool_)):
-            raise ValueError
         value = float(value)
     except (TypeError, ValueError) as exc:
         raise ValueError(message) from exc
@@ -817,6 +843,157 @@ def _parse_ic_float(value, message, *, gt=None, ge=None):
         raise ValueError(message)
 
     return value
+
+
+def _parse_ic_bundles(ic_by_model, criterion):
+    """Return per-model IC records and the metadata every model must share.
+
+    Args:
+        ic_by_model: Mapping of model names to ``ic_criteria`` dictionaries.
+        criterion: Requested criterion key.
+
+    Returns:
+        ``(models, metadata)``: records with ``value``, ``score`` and
+        ``n_params`` per model, and ``(n_data_points, higher_is_better,
+        scale)``.
+
+    Raises:
+        ValueError: If a bundle lacks ``criterion`` metadata, has invalid
+            counts or values, or disagrees with another bundle on the number
+            of data points, the direction or the scale.
+    """
+
+    models = {}
+    common_metadata = None
+    for model in sorted(ic_by_model):
+        bundle = ic_by_model[model]
+
+        try:
+            n_params = bundle['n_params']
+            n_data_points = bundle['n_data_points']
+            result = bundle['criteria'][criterion]
+            value = result['value']
+            higher_is_better = result['higher_is_better']
+            scale = result.get('scale')
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f'{model}: missing or invalid {criterion} metadata: {exc}') from exc
+
+        if not isinstance(higher_is_better, (bool, np.bool_)):
+            raise ValueError(f'{model}: {criterion} higher_is_better must be boolean')
+        for key, count in (('n_params', n_params), ('n_data_points', n_data_points)):
+            if isinstance(count, bool) or not isinstance(count, Integral) or count < 0:
+                raise ValueError(f'{model}: {key} must be a nonnegative integer')
+
+        value = _parse_ic_float(value, f'{model}: {criterion} value must be finite')
+
+        metadata = (n_data_points, higher_is_better, scale)
+        if common_metadata is None:
+            common_metadata = metadata
+        elif metadata != common_metadata:
+            raise ValueError(
+                f'{model}: n_data_points, higher_is_better or scale differs between models'
+            )
+
+        models[model] = {
+            'value': value,
+            'score': value if higher_is_better else -value,
+            'n_params': int(n_params),
+        }
+
+    return models, common_metadata
+
+
+def _collect_ic_uncertainties(ic_by_model, models, criterion, n_data_points):
+    """Return the inputs of the difference errors for ``criterion``.
+
+    WAIC and LOOIC use pointwise values, lnZ uses each evidence error, and
+    other criteria use neither.
+
+    Returns:
+        ``(pointwise, evidence_errors)``, two dicts keyed by model name.
+
+    Raises:
+        ValueError: If pointwise values are missing, misaligned, nonfinite or
+            do not sum to the criterion value, or an lnZ error is invalid.
+    """
+
+    pointwise = {}
+    evidence_errors = {}
+    if criterion in ('WAIC', 'LOOIC'):
+        if n_data_points < 2:
+            raise ValueError(f'{criterion} selection requires at least two data points')
+        for model, record in models.items():
+            result = ic_by_model[model]['criteria'][criterion]
+            try:
+                values = np.asarray(result.get('pointwise'), dtype=float)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f'{model}: invalid {criterion} pointwise values') from exc
+            if values.shape != (n_data_points,) or not np.isfinite(values).all():
+                raise ValueError(
+                    f'{model}: {criterion} pointwise values must be finite and aligned'
+                )
+            if not np.isclose(values.sum(), record['value'], rtol=1e-10, atol=1e-10):
+                raise ValueError(f'{model}: {criterion} pointwise sum differs from its value')
+            pointwise[model] = values
+    elif criterion == 'lnZ':
+        for model in models:
+            result = ic_by_model[model]['criteria'][criterion]
+            evidence_errors[model] = _parse_ic_float(
+                result.get('error'), f'{model}: lnZ error must be finite and nonnegative', ge=0
+            )
+
+    return pointwise, evidence_errors
+
+
+def _compare_ic_models(
+    models, reference_model, criterion, n_data_points, pointwise, evidence_errors
+):
+    """Return every model's score difference and its error relative to ``reference_model``.
+
+    Positive ``delta`` means worse than the reference.
+
+    Raises:
+        ValueError: If a difference or its error is nonfinite.
+    """
+
+    reference = models[reference_model]
+    comparison_models = {}
+    for model, record in models.items():
+        status = 'not_assessed'
+        error = None
+        if criterion in ('WAIC', 'LOOIC'):
+            statuses = (
+                record['diagnostics']['status'],
+                reference['diagnostics']['status'],
+            )
+            if 'warning' in statuses:
+                status = 'warning'
+            elif 'insufficient' in statuses:
+                status = 'insufficient'
+            else:
+                status = 'no_warning'
+        with np.errstate(over='ignore', invalid='ignore'):
+            if criterion in ('WAIC', 'LOOIC'):
+                difference = pointwise[model] - pointwise[reference_model]
+                error = float(np.sqrt(n_data_points * np.var(difference, ddof=0)))
+            elif criterion == 'lnZ':
+                error = 0.0
+                if model != reference_model:
+                    error = float(
+                        np.hypot(evidence_errors[model], evidence_errors[reference_model])
+                    )
+        if error is not None and not np.isfinite(error):
+            raise ValueError(f'{model}: {criterion} difference error is nonfinite')
+        delta = reference['score'] - record['score']
+        if not np.isfinite(delta):
+            raise ValueError(f'{model}: {criterion} score difference is nonfinite')
+        comparison_models[model] = {
+            'delta': delta,
+            'delta_error': error,
+            'comparison_status': status,
+        }
+
+    return {'reference_model': reference_model, 'models': comparison_models}
 
 
 def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
@@ -882,44 +1059,7 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
     threshold = _parse_ic_float(threshold, 'threshold must be positive and finite', gt=0)
     sigma = _parse_ic_float(sigma, 'sigma must be positive and finite', gt=0)
 
-    models = {}
-    common_metadata = None
-    for model in sorted(ic_by_model):
-        bundle = ic_by_model[model]
-
-        try:
-            n_params = bundle['n_params']
-            n_data_points = bundle['n_data_points']
-            result = bundle['criteria'][criterion]
-            value = result['value']
-            higher_is_better = result['higher_is_better']
-            scale = result.get('scale')
-        except (KeyError, TypeError) as exc:
-            raise ValueError(f'{model}: missing or invalid {criterion} metadata: {exc}') from exc
-
-        if not isinstance(higher_is_better, (bool, np.bool_)):
-            raise ValueError(f'{model}: {criterion} higher_is_better must be boolean')
-        for key, count in (('n_params', n_params), ('n_data_points', n_data_points)):
-            if isinstance(count, bool) or not isinstance(count, Integral) or count < 0:
-                raise ValueError(f'{model}: {key} must be a nonnegative integer')
-
-        value = _parse_ic_float(value, f'{model}: {criterion} value must be finite')
-
-        metadata = (n_data_points, higher_is_better, scale)
-        if common_metadata is None:
-            common_metadata = metadata
-        elif metadata != common_metadata:
-            raise ValueError(
-                f'{model}: n_data_points, higher_is_better or scale differs between models'
-            )
-
-        models[model] = {
-            'value': value,
-            'score': value if higher_is_better else -value,
-            'n_params': int(n_params),
-        }
-
-    n_data_points, higher_is_better, scale = common_metadata
+    models, (n_data_points, higher_is_better, scale) = _parse_ic_bundles(ic_by_model, criterion)
     if use_default_threshold and criterion in ('WAIC', 'LOOIC', 'lnZ'):
         expected_scale = 'log' if criterion == 'lnZ' else 'deviance'
         if scale != expected_scale:
@@ -929,30 +1069,9 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
                 f'{criterion}: higher_is_better is incompatible with its default threshold'
             )
 
-    pointwise = {}
-    evidence_errors = {}
-    if criterion in ('WAIC', 'LOOIC'):
-        if n_data_points < 2:
-            raise ValueError(f'{criterion} selection requires at least two data points')
-        for model, record in models.items():
-            result = ic_by_model[model]['criteria'][criterion]
-            try:
-                values = np.asarray(result.get('pointwise'), dtype=float)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f'{model}: invalid {criterion} pointwise values') from exc
-            if values.shape != (n_data_points,) or not np.isfinite(values).all():
-                raise ValueError(
-                    f'{model}: {criterion} pointwise values must be finite and aligned'
-                )
-            if not np.isclose(values.sum(), record['value'], rtol=1e-10, atol=1e-10):
-                raise ValueError(f'{model}: {criterion} pointwise sum differs from its value')
-            pointwise[model] = values
-    elif criterion == 'lnZ':
-        for model in models:
-            result = ic_by_model[model]['criteria'][criterion]
-            evidence_errors[model] = _parse_ic_float(
-                result.get('error'), f'{model}: lnZ error must be finite and nonnegative', ge=0
-            )
+    pointwise, evidence_errors = _collect_ic_uncertainties(
+        ic_by_model, models, criterion, n_data_points
+    )
 
     selection_status = 'selected'
     for model, record in models.items():
@@ -968,47 +1087,10 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
             )
         record['diagnostics'] = diagnostic
 
-    def comparisons_to(reference_model):
-        reference = models[reference_model]
-        comparison_models = {}
-        for model, record in models.items():
-            status = 'not_assessed'
-            error = None
-            if criterion in ('WAIC', 'LOOIC'):
-                statuses = (
-                    record['diagnostics']['status'],
-                    reference['diagnostics']['status'],
-                )
-                if 'warning' in statuses:
-                    status = 'warning'
-                elif 'insufficient' in statuses:
-                    status = 'insufficient'
-                else:
-                    status = 'no_warning'
-            with np.errstate(over='ignore', invalid='ignore'):
-                if criterion in ('WAIC', 'LOOIC'):
-                    difference = pointwise[model] - pointwise[reference_model]
-                    error = float(np.sqrt(n_data_points * np.var(difference, ddof=0)))
-                elif criterion == 'lnZ':
-                    error = 0.0
-                    if model != reference_model:
-                        error = float(
-                            np.hypot(evidence_errors[model], evidence_errors[reference_model])
-                        )
-            if error is not None and not np.isfinite(error):
-                raise ValueError(f'{model}: {criterion} difference error is nonfinite')
-            delta = reference['score'] - record['score']
-            if not np.isfinite(delta):
-                raise ValueError(f'{model}: {criterion} score difference is nonfinite')
-            comparison_models[model] = {
-                'delta': delta,
-                'delta_error': error,
-                'comparison_status': status,
-            }
-        return {'reference_model': reference_model, 'models': comparison_models}
-
     highest_score_model = min(models, key=lambda model: (-models[model]['score'], model))
-    highest_comparisons = comparisons_to(highest_score_model)
+    highest_comparisons = _compare_ic_models(
+        models, highest_score_model, criterion, n_data_points, pointwise, evidence_errors
+    )
 
     candidates = []
     for model, comparison in highest_comparisons['models'].items():
@@ -1020,7 +1102,9 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
     best_model = min(
         candidates, key=lambda model: (models[model]['n_params'], -models[model]['score'], model)
     )
-    best_comparisons = comparisons_to(best_model)
+    best_comparisons = _compare_ic_models(
+        models, best_model, criterion, n_data_points, pointwise, evidence_errors
+    )
 
     return {
         'best_model': best_model,
@@ -1036,21 +1120,3 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
             'highest_score': highest_comparisons,
         },
     }
-
-
-# ---- moved matplotlib helpers ----
-
-
-def __getattr__(name):
-    """Resolve the matplotlib helpers that moved to :mod:`bayspec.util.plot`.
-
-    Keeps ``from bayspec.util.tools import apply_plt_rcparams`` working without
-    importing matplotlib (and the plotting stack) when tools is imported.
-    """
-
-    if name in ('apply_plt_rcparams', 'apply_plt_legend'):
-        from . import plot
-
-        return getattr(plot, name)
-
-    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')

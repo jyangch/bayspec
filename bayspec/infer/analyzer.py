@@ -995,7 +995,7 @@ class Posterior(SampleAnalyzer):
                 stacklevel=3,
             )
 
-    @memoized()
+    @memoized
     def waic(self, scale='log', pointwise=True):
         """Compute WAIC from fitted-channel log-likelihoods using ArviZ.
 
@@ -1012,7 +1012,7 @@ class Posterior(SampleAnalyzer):
 
         return az.waic(self.to_arviz(), var_name='obs', scale=scale, pointwise=pointwise)
 
-    @memoized()
+    @memoized
     def loo(self, scale='log', pointwise=True, reff=None):
         """Compute PSIS-LOO and Pareto-k diagnostics using ArviZ.
 
