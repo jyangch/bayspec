@@ -35,8 +35,6 @@ import weakref
 import numba as nb
 import numpy as np
 
-# ---- naming and FITS inputs ----
-
 
 def get_obj_name(obj):
     """Walk call frames and return the outermost local name bound to ``obj``.
@@ -120,9 +118,6 @@ def dispatch_fits_loader(file_obj, ii, load_single, load_indexed):
     return load_single(file_obj)
 
 
-# ---- JSON ----
-
-
 class JsonEncoder(json.JSONEncoder):
     """JSON encoder that understands numpy, set, datetime, and ``todict``-ables.
 
@@ -172,9 +167,6 @@ def json_dump(data, filepath, indent=4, ensure_ascii=False):
 
     with open(path, 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=indent, ensure_ascii=ensure_ascii, cls=JsonEncoder)
-
-
-# ---- containers ----
 
 
 class SuperDict(OrderedDict):
@@ -239,9 +231,6 @@ class WeakRefSet:
     def __reduce__(self):
 
         return (type(self), ())
-
-
-# ---- caching ----
 
 
 _DEFAULT_CACHE_SIZE = 10
@@ -429,9 +418,6 @@ def clear_cached_property(obj, *names):
                 delattr(obj, attr)
 
 
-# ---- numerics ----
-
-
 def log_cosh(x):
     """Return ``ln(cosh(x))`` without overflow for large ``|x|``."""
 
@@ -539,9 +525,6 @@ def _leggauss_cached(n):
     """Return cached ``n``-point Gauss-Legendre nodes and weights on ``[-1, 1]``."""
 
     return np.polynomial.legendre.leggauss(n)
-
-
-# ---- validation and time ----
 
 
 def _is_real_scalar(val):
@@ -712,9 +695,6 @@ def build_time_quadrature(time, ntgrid=5):
         return tnodes, tweights
 
     return np.array([float(time)], dtype=float), np.array([1.0], dtype=float)
-
-
-# ---- posterior summary and model selection ----
 
 
 def sample_statistic(sample):
