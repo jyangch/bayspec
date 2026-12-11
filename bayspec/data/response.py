@@ -259,7 +259,7 @@ class Response:
             TypeError: If ``new_ra`` is neither a ``Par`` nor ``None``.
         """
 
-        self._ra = Par.or_default(new_ra, Par(0, unif(0, 360)), 'ra')
+        self._ra = Par.resolve_par(new_ra, Par(0, unif(0, 360)), 'ra')
 
     @property
     def dec(self):
@@ -277,7 +277,7 @@ class Response:
             TypeError: If ``new_dec`` is neither a ``Par`` nor ``None``.
         """
 
-        self._dec = Par.or_default(new_dec, Par(0, unif(-90, 90)), 'dec')
+        self._dec = Par.resolve_par(new_dec, Par(0, unif(-90, 90)), 'dec')
 
     @property
     def factor(self):
@@ -292,7 +292,7 @@ class Response:
             TypeError: If ``new_factor`` is neither a ``Par`` nor ``None``.
         """
 
-        self._factor = Par.or_default(new_factor, Par(1, frozen=True), 'factor')
+        self._factor = Par.resolve_par(new_factor, Par(1, frozen=True), 'factor')
 
     @property
     def chbin_mean(self):

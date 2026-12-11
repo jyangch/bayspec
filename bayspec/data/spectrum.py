@@ -126,7 +126,7 @@ class Spectrum:
             TypeError: If ``new_factor`` is neither a ``Par`` nor ``None``.
         """
 
-        self._factor = Par.or_default(new_factor, Par(1, frozen=True), 'factor')
+        self._factor = Par.resolve_par(new_factor, Par(1, frozen=True), 'factor')
 
     def set_zero(self):
         """Zero out both ``counts`` and ``errors`` in place."""

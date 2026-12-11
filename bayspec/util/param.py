@@ -61,7 +61,7 @@ class Par:
         self.__dict__.update(state)
 
     @staticmethod
-    def or_default(new_par, default, name='par'):
+    def resolve_par(new_par, default, name='par'):
         """Return ``new_par`` if it is a ``Par``, or ``default`` if it is ``None``.
 
         Used by setters that accept an optional ``Par`` slot.
