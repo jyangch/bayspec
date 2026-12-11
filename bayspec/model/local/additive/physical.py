@@ -694,7 +694,6 @@ class eatssync(_ModeParsMixin, _SynchrotronAdditive):
         if t_obs_arr.size == 0:
             return []
 
-        # normalise scalar or (t1, t2) interval entries to (lo, hi) bounds.
         bounds = []
         for entry in time_list:
             parsed = parse_time(entry)
@@ -705,7 +704,6 @@ class eatssync(_ModeParsMixin, _SynchrotronAdditive):
         lo, hi = bounds_arr[:, 0], bounds_arr[:, 1]
         mid = 0.5 * (lo + hi)
 
-        # match epochs inside [lo, hi] first (distance 0), breaking ties by midpoint distance.
         dist_edge = np.maximum(
             0.0, np.maximum(lo[None, :] - t_obs_arr[:, None], t_obs_arr[:, None] - hi[None, :])
         )

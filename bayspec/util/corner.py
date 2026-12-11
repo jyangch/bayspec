@@ -85,7 +85,6 @@ def corner_plotly(
         x0 = np.repeat(bins_1d, 2)[1:-1]
         y0 = np.repeat(n, 2)
 
-        # plot 1D histogram on the diagonal
         fig.add_trace(
             go.Scatter(
                 x=x0,
@@ -99,7 +98,6 @@ def corner_plotly(
             col=i + 1,
         )
 
-        # plot quantiles on the 1D histogram
         if quantiles:
             qvalues = quantile(x, quantiles, weights=weights)
             for q in qvalues:
@@ -120,7 +118,6 @@ def corner_plotly(
                     col=i + 1,
                 )
 
-        # plot 2D histograms on the off-diagonals (lower triangle)
         for j, y in enumerate(xs[:i]):
             fig = plot_hist2d(
                 y,
@@ -137,15 +134,12 @@ def corner_plotly(
 
     fig.update_layout(template='plotly_white', height=200 * K, width=200 * K)
 
-    # hide all tick labels by default, set angle
     fig.update_xaxes(tickangle=-45, showticklabels=False)
     fig.update_yaxes(tickangle=-45, showticklabels=False)
 
-    # enable X tick labels for the bottom row, and set titles
     for i in range(K):
         fig.update_xaxes(title_text=labels[i], row=K, col=i + 1, showticklabels=True)
 
-    # enable Y tick labels for the leftmost column (skipping the top-left diagonal plot), and set titles
     for i in range(1, K):
         fig.update_yaxes(title_text=labels[i], row=i + 1, col=1, showticklabels=True)
 
@@ -199,18 +193,15 @@ def plot_hist2d(x, y, bins, ranges, weights, smooth, labels, levels, fig, subfig
     if smooth is not None:
         H = gaussian_filter(H, smooth)
 
-    # calculate contour levels using vectorized searchsorted
     Hflat = np.sort(H.flatten())[::-1]
     sm = np.cumsum(Hflat)
     sm /= sm[-1]
 
-    # find indices where the CDF crosses the requested levels
     idx = np.searchsorted(sm, levels, side='right') - 1
     idx = np.clip(idx, 0, len(Hflat) - 1)
     V = Hflat[idx]
     V.sort()
 
-    # handle edge case where contours might be identical
     m = np.diff(V) == 0
     if np.any(m):
         warnings.warn('Too few points to create valid contours.', UserWarning, stacklevel=2)
@@ -219,7 +210,6 @@ def plot_hist2d(x, y, bins, ranges, weights, smooth, labels, levels, fig, subfig
             m = np.diff(V) == 0
     V.sort()
 
-    # pad H by one edge row/column and one row/column at its minimum, so contours close
     H_edge = np.pad(H, pad_width=1, mode='edge')
     H2 = np.pad(H_edge, pad_width=1, mode='constant', constant_values=H.min())
     X2, Y2 = _calc_padded_centers(X), _calc_padded_centers(Y)
