@@ -1,8 +1,13 @@
 """Numerical utilities for response-aware spectral grouping."""
 
 import numpy as np
+from scipy.special import xlogy
 
 from .significance import pgsig, ppsig
+
+_POISSON_STATS = ('pstat', 'cstat', 'ppstat')
+_GAUSSIAN_STATS = ('gstat', 'chi2')
+_GROUPING_STATS = (*_POISSON_STATS, 'pgstat', *_GAUSSIAN_STATS)
 
 
 def _round_half_away_from_zero(value):
@@ -156,19 +161,175 @@ def build_optimal_grouping(rsp_fwhm, src_cts, valid=None):
     )
 
 
-def _calc_grouping_significance(src, bkg, bkg_err, alpha, stat):
+def _calc_known_bkg_significance(src, bkg_exp):
+    r"""Return the Poisson significance of ``src`` counts over a known background.
 
-    if stat in ['pstat', 'cstat', 'ppstat']:
-        if (bkg < 0 or src < 0) and bkg != src:
-            return 0
-        return ppsig(src, bkg, alpha)
+    This is the ``sigma -> 0`` limit of :func:`pgsig`:
+    :math:`\mathrm{sign}(n - b)\sqrt{2[n \ln(n / b) + b - n]}`. A background
+    at or below zero leaves no room for counts, so any ``src > 0`` (and any
+    negative background) is infinitely significant; ``src == bkg_exp == 0``
+    is 0.
 
-    if stat in ['gstat', 'chi2', 'pgstat']:
-        if src <= 0 or bkg_err == 0:
-            return 0
-        return pgsig(src, bkg * alpha, bkg_err * alpha)
+    Args:
+        src: Observed source counts, non-negative.
+        bkg_exp: Expected background counts in the source region.
 
-    raise AttributeError(f'unsupported stat: {stat}')
+    Returns:
+        Signed significance as a float, possibly ``inf``.
+    """
+
+    if bkg_exp <= 0:
+        return 0.0 if src == 0 and bkg_exp == 0 else np.inf
+
+    half_ts = xlogy(src, src / bkg_exp) + bkg_exp - src
+    sign = 1.0 if src >= bkg_exp else -1.0
+
+    return sign * np.sqrt(max(2.0 * half_ts, 0.0))
+
+
+def _calc_grouping_significance(src, bkg, bkg_err, alpha, stat, src_err=None):
+    """Return the significance of one candidate group under fit statistic ``stat``.
+
+    - ``pstat``, ``cstat``, ``ppstat``: Li & Ma (:func:`ppsig`); 0 for
+      negative counts.
+    - ``pgstat``: Gaussian background (:func:`pgsig`), or its known-background
+      limit when ``bkg_err`` is 0; 0 for negative source counts.
+    - ``gstat``, ``chi2``: Gaussian signal-to-noise
+      ``(src - alpha * bkg) / sqrt(src_err**2 + (alpha * bkg_err)**2)``; 0
+      when the total error is 0.
+
+    Args:
+        src: Summed source counts of the group.
+        bkg: Summed background counts of the group.
+        bkg_err: Quadrature-summed background count error.
+        alpha: Source-to-background exposure and area scaling.
+        stat: Fit statistic name.
+        src_err: Quadrature-summed source count error; required for
+            ``gstat`` and ``chi2``.
+
+    Returns:
+        Signed significance as a float.
+
+    Raises:
+        ValueError: If ``stat`` is unsupported, or ``src_err`` is missing for
+            a Gaussian statistic.
+    """
+
+    if stat in _POISSON_STATS:
+        if src < 0 or bkg < 0:
+            return 0.0
+        return float(ppsig(src, bkg, alpha))
+
+    if stat == 'pgstat':
+        if src < 0:
+            return 0.0
+        if bkg_err == 0:
+            return _calc_known_bkg_significance(src, bkg * alpha)
+        return float(pgsig(src, bkg * alpha, bkg_err * alpha))
+
+    if stat in _GAUSSIAN_STATS:
+        if src_err is None:
+            raise ValueError(f'src_err is required for the {stat} significance')
+        total_err = np.sqrt(src_err**2 + (alpha * bkg_err) ** 2)
+        if total_err == 0:
+            return 0.0
+        return float((src - alpha * bkg) / total_err)
+
+    raise ValueError(f'unsupported stat: {stat}')
+
+
+def _build_threshold_check(
+    src_cts, bkg_cts, bkg_err, src_err, alpha, stat, min_sigma, min_evt, min_nevt
+):
+    """Return ``is_threshold_met(start, stop)`` for an inclusive channel range.
+
+    A threshold set to ``None`` is not checked, so the significance is only
+    computed when ``min_sigma`` is given.
+
+    Raises:
+        ValueError: If ``stat`` is unsupported, or ``min_sigma`` is given for
+            ``gstat`` or ``chi2`` without ``src_err``.
+    """
+
+    if stat not in _GROUPING_STATS:
+        raise ValueError(f'unsupported stat: {stat}')
+    if min_sigma is not None and stat in _GAUSSIAN_STATS and src_err is None:
+        raise ValueError(f'src_err is required for min_sigma with stat={stat}')
+
+    def is_threshold_met(start, stop):
+        """Return whether channels ``start..stop`` meet every given threshold."""
+
+        group = slice(start, stop + 1)
+        src_sum = np.sum(src_cts[group])
+        bkg_sum = np.sum(bkg_cts[group])
+
+        if min_evt is not None and src_sum < min_evt:
+            return False
+        if min_nevt is not None and src_sum - bkg_sum * alpha < min_nevt:
+            return False
+        if min_sigma is not None:
+            sigma = _calc_grouping_significance(
+                src_sum,
+                bkg_sum,
+                np.sqrt(np.sum(bkg_err[group] ** 2)),
+                alpha,
+                stat,
+                src_err=None if src_err is None else np.sqrt(np.sum(src_err[group] ** 2)),
+            )
+            if sigma < min_sigma:
+                return False
+        return True
+
+    return is_threshold_met
+
+
+def _merge_short_tail(seg_bins, is_threshold_met, max_bin):
+    """Merge the last bin of a run backward until it meets the thresholds.
+
+    Merging stops at the first bin of the run or before the merged bin would
+    exceed ``max_bin``; ``seg_bins`` is edited in place.
+    """
+
+    tail_start, tail_stop = seg_bins[-1]
+    while not is_threshold_met(tail_start, tail_stop) and len(seg_bins) >= 2:
+        prev_start = seg_bins[-2][0]
+        if tail_stop - prev_start + 1 > max_bin:
+            break
+        seg_bins.pop()
+        seg_bins[-1] = (prev_start, tail_stop)
+        tail_start = prev_start
+
+
+def _flag_bins(bins, nchan):
+    """Return OGIP grouping flags: 1 opens a bin, -1 continues it, 0 is excluded."""
+
+    grouping = np.zeros(nchan, dtype=int)
+    for start, stop in bins:
+        grouping[start] = 1
+        grouping[start + 1 : stop + 1] = -1
+
+    return grouping
+
+
+def _parse_grouping_inputs(src_cts, bkg_cts, bkg_err, src_err, valid, max_bin, stat):
+    """Return the grouping inputs as arrays with ``None`` options resolved.
+
+    ``valid`` channels are those flagged exactly 1, so quality flags such as 2
+    are excluded.
+    """
+
+    src_cts = np.asarray(src_cts, dtype=float)
+    valid = np.ones(len(src_cts), dtype=bool) if valid is None else np.asarray(valid) == 1
+
+    return (
+        src_cts,
+        np.asarray(bkg_cts, dtype=float),
+        np.asarray(bkg_err, dtype=float),
+        None if src_err is None else np.asarray(src_err, dtype=float),
+        valid,
+        np.inf if max_bin is None else max_bin,
+        'pgstat' if stat is None else stat,
+    )
 
 
 def build_threshold_grouping(
@@ -185,81 +346,73 @@ def build_threshold_grouping(
     max_bin=None,
     stat=None,
     valid=None,
+    src_err=None,
 ):
-    """Group channels using BaySpec count, significance, and width thresholds."""
+    """Group channels sequentially until each bin meets the BaySpec thresholds.
 
-    if valid is None:
-        valid = np.ones(len(src_cts), dtype=bool)
+    Within each contiguous run of valid channels, a bin grows one channel at a
+    time and closes once it meets every threshold or reaches ``max_bin``
+    channels. An unfinished last bin is merged backward within its run, never
+    across excluded channels and never beyond ``max_bin``.
 
-    if min_sigma is None:
-        min_sigma = -np.inf
-    if min_evt is None:
-        min_evt = 0
-    if min_nevt is None:
-        min_nevt = 0
-    if max_bin is None:
-        max_bin = np.inf
-    if stat is None:
-        stat = 'pgstat'
+    Args:
+        src_cts: Source counts per channel.
+        bkg_cts: Background counts per channel.
+        bkg_err: Background count errors per channel.
+        src_expo: Source exposure (s).
+        bkg_expo: Background exposure (s).
+        src_scal: Source area scaling (BACKSCAL).
+        bkg_scal: Background area scaling (BACKSCAL).
+        min_sigma: Minimum significance under ``stat``; not checked if None.
+        min_evt: Minimum source counts; None means 0.
+        min_nevt: Minimum net counts; None means 0, so a bin always needs
+            non-negative net counts.
+        max_bin: Maximum channels per bin; None means unlimited.
+        stat: Fit statistic for the significance; defaults to ``'pgstat'``.
+        valid: Per-channel flags, where only 1 is valid; defaults to all valid.
+        src_err: Source count errors per channel; required for ``min_sigma``
+            with ``gstat`` or ``chi2``.
 
+    Returns:
+        Integer OGIP grouping flags, one per channel.
+
+    Raises:
+        ValueError: If ``stat`` is unsupported, or ``src_err`` is missing for
+            ``min_sigma`` with a Gaussian statistic.
+    """
+
+    src_cts, bkg_cts, bkg_err, src_err, valid, max_bin, stat = _parse_grouping_inputs(
+        src_cts, bkg_cts, bkg_err, src_err, valid, max_bin, stat
+    )
     alpha = src_expo * src_scal / (bkg_expo * bkg_scal)
+    is_threshold_met = _build_threshold_check(
+        src_cts,
+        bkg_cts,
+        bkg_err,
+        src_err,
+        alpha,
+        stat,
+        min_sigma,
+        0 if min_evt is None else min_evt,
+        0 if min_nevt is None else min_nevt,
+    )
 
-    grouping = []
-    starts = []
-    active = False
-    src_sum = 0
-    bkg_sum = 0
-    bkg_err_sum = 0
-    width = 0
+    bins = []
+    for start, seg_end in _find_valid_runs(valid):
+        seg_bins = []
+        bin_start = start
+        for stop in range(start, seg_end):
+            if is_threshold_met(bin_start, stop) or stop - bin_start + 1 == max_bin:
+                seg_bins.append((bin_start, stop))
+                bin_start = stop + 1
 
-    for i in range(len(src_cts)):
-        if valid[i] != 1:
-            grouping.append(0)
-            if active and len(starts) >= 2:
-                grouping[starts[-1]] = -1
-            active = False
-            src_sum = 0
-            bkg_sum = 0
-            bkg_err_sum = 0
-            width = 0
-            continue
+        if bin_start < seg_end:
+            seg_bins.append((bin_start, seg_end - 1))
+            _merge_short_tail(seg_bins, is_threshold_met, max_bin)
 
-        if not active:
-            grouping.append(1)
-            starts.append(i)
-            width = 1
-        else:
-            grouping.append(-1)
-            width += 1
+        bins.extend(seg_bins)
 
-        src_sum += src_cts[i]
-        bkg_sum += bkg_cts[i]
-        bkg_err_sum = np.sqrt(bkg_err_sum**2 + bkg_err[i] ** 2)
-
-        sigma = _calc_grouping_significance(
-            src_sum,
-            bkg_sum,
-            bkg_err_sum,
-            alpha,
-            stat,
-        )
-
-        evts = src_sum
-        net_evts = src_sum - bkg_sum * alpha
-
-        if (sigma >= min_sigma and evts >= min_evt and net_evts >= min_nevt) or width == max_bin:
-            active = False
-            src_sum = 0
-            bkg_sum = 0
-            bkg_err_sum = 0
-            width = 0
-        else:
-            active = True
-
-        if active and i == len(src_cts) - 1 and len(starts) >= 2:
-            grouping[starts[-1]] = -1
-
-    return np.asarray(grouping)
+    return _flag_bins(bins, len(src_cts))
 
 
 def build_optimal_threshold_grouping(
@@ -277,43 +430,38 @@ def build_optimal_threshold_grouping(
     max_bin=None,
     stat=None,
     valid=None,
+    src_err=None,
 ):
-    """Apply BaySpec thresholds on top of selected-channel optimal widths."""
+    """Extend Kaastra-Bleeker optimal bins until they meet the BaySpec thresholds.
 
-    src_cts = np.asarray(src_cts)
-    bkg_cts = np.asarray(bkg_cts)
-    bkg_err = np.asarray(bkg_err)
+    Within each contiguous run of valid channels, a bin starts at the most
+    restrictive optimal width inside it, then grows until it meets every
+    threshold or reaches ``max_bin``. The last bin of each run is merged
+    backward until it meets the thresholds, never beyond ``max_bin``. The
+    other arguments are as in :func:`build_threshold_grouping`.
 
-    opt_widths = calculate_optimal_bin_widths(rsp_fwhm, src_cts, valid=valid)
-    valid = np.ones(len(src_cts), dtype=bool) if valid is None else np.asarray(valid, dtype=bool)
+    Args:
+        rsp_fwhm: Response FWHM per channel, in channels.
+        min_evt: Minimum source counts; not checked if None.
+        min_nevt: Minimum net counts; not checked if None.
 
-    if max_bin is None:
-        max_bin = np.inf
-    if stat is None:
-        stat = 'pgstat'
+    Returns:
+        Integer OGIP grouping flags, one per channel.
 
+    Raises:
+        ValueError: If ``max_bin`` is smaller than an optimal bin width, if
+            ``stat`` is unsupported, or ``src_err`` is missing for
+            ``min_sigma`` with a Gaussian statistic.
+    """
+
+    src_cts, bkg_cts, bkg_err, src_err, valid, max_bin, stat = _parse_grouping_inputs(
+        src_cts, bkg_cts, bkg_err, src_err, valid, max_bin, stat
+    )
     alpha = src_expo * src_scal / (bkg_expo * bkg_scal)
-
-    def thresholds_met(start, stop):
-        src_sum = np.sum(src_cts[start : stop + 1])
-        bkg_sum = np.sum(bkg_cts[start : stop + 1])
-
-        if min_evt is not None and src_sum < min_evt:
-            return False
-        if min_nevt is not None and src_sum - bkg_sum * alpha < min_nevt:
-            return False
-        if min_sigma is not None:
-            bkg_err_sum = np.sqrt(np.sum(bkg_err[start : stop + 1] ** 2))
-            sigma = _calc_grouping_significance(
-                src_sum,
-                bkg_sum,
-                bkg_err_sum,
-                alpha,
-                stat,
-            )
-            if sigma < min_sigma:
-                return False
-        return True
+    is_threshold_met = _build_threshold_check(
+        src_cts, bkg_cts, bkg_err, src_err, alpha, stat, min_sigma, min_evt, min_nevt
+    )
+    opt_widths = calculate_optimal_bin_widths(rsp_fwhm, src_cts, valid=valid)
 
     bins = []
     for start, seg_end in _find_valid_runs(valid):
@@ -329,30 +477,17 @@ def build_optimal_threshold_grouping(
                 raise ValueError('max_bin cannot be smaller than the optimal bin width')
 
             while (
-                not thresholds_met(start, stop) and stop < seg_stop and stop - start + 1 < max_bin
+                not is_threshold_met(start, stop) and stop < seg_stop and stop - start + 1 < max_bin
             ):
                 stop += 1
 
             seg_bins.append((start, stop))
             start = stop + 1
 
-        tail_start, tail_stop = seg_bins[-1]
-        while not thresholds_met(tail_start, tail_stop) and len(seg_bins) >= 2:
-            prev_start = seg_bins[-2][0]
-            if tail_stop - prev_start + 1 > max_bin:
-                break
-            seg_bins.pop()
-            seg_bins[-1] = (prev_start, tail_stop)
-            tail_start = prev_start
-
+        _merge_short_tail(seg_bins, is_threshold_met, max_bin)
         bins.extend(seg_bins)
 
-    grouping = np.zeros(len(src_cts), dtype=int)
-    for start, stop in bins:
-        grouping[start] = 1
-        grouping[start + 1 : stop + 1] = -1
-
-    return grouping
+    return _flag_bins(bins, len(src_cts))
 
 
 def build_grouping(
@@ -371,8 +506,24 @@ def build_grouping(
     max_bin=None,
     stat=None,
     valid=None,
+    src_err=None,
 ):
-    """Build OGIP grouping flags using threshold or optimal grouping."""
+    """Build OGIP grouping flags with the threshold or optimal method.
+
+    The other arguments are passed to the selected builder.
+
+    Args:
+        method: ``'threshold'`` for :func:`build_threshold_grouping` or
+            ``'optimal'`` for :func:`build_optimal_threshold_grouping`.
+        rsp_fwhm: Response FWHM per channel; required for ``'optimal'``.
+
+    Returns:
+        Integer OGIP grouping flags, one per channel.
+
+    Raises:
+        ValueError: If ``method`` is unsupported, ``rsp_fwhm`` is missing for
+            ``'optimal'``, or the builder rejects its inputs.
+    """
 
     if method == 'threshold':
         return build_threshold_grouping(
@@ -389,6 +540,7 @@ def build_grouping(
             max_bin=max_bin,
             stat=stat,
             valid=valid,
+            src_err=src_err,
         )
 
     if method == 'optimal':
@@ -409,6 +561,7 @@ def build_grouping(
             max_bin=max_bin,
             stat=stat,
             valid=valid,
+            src_err=src_err,
         )
 
     raise ValueError(f'unsupported grouping method: {method}')

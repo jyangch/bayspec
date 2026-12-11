@@ -1558,6 +1558,7 @@ class DataUnit:
             max_bin=rule['max_bin'],
             stat=stat,
             valid=valid_flags,
+            src_err=self.src_ins.errors,
         )
 
     def _build_rebining(self, rebn, stat, qualifying, noticing):
