@@ -31,7 +31,7 @@ from ..infer.bayes import BayesInfer
 from ..infer.infer import Infer
 from ..infer.pair import Pair
 from ..model.model import Model
-from .corner import corner_plotly
+from .corner import SIGMA_LEVELS, _parse_levels, corner_plotly
 from .tools import json_dump
 
 
@@ -930,7 +930,7 @@ class Plot:
         return Plot._fit_figure(cls.data_names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter)
 
     @staticmethod
-    def post_corner(cls, ploter='plotly', at_par=None):
+    def post_corner(cls, ploter='plotly', at_par=None, levels=None):
         """Corner plot of a ``Posterior`` or ``Bootstrap`` sample.
 
         Args:
@@ -941,6 +941,11 @@ class Plot:
                 ``'best-ci'``, ``'median'``, ``'mean'``, or ``'truth'``.
                 Defaults to ``'best'`` for ``Posterior`` and ``'truth'``
                 for ``Bootstrap``.
+            levels: Probability masses enclosed by the 2D contours, each in
+                ``(0, 1)``, applied to every backend. Defaults to
+                ``SIGMA_LEVELS`` (the 2D 1- and 2-sigma masses) for
+                ``'plotly'`` and ``'cornerpy'``, and to 0.6827 and 0.9545 for
+                ``'getdist'``.
 
         Returns:
             A :class:`Figure` wrapping the plot.
@@ -949,7 +954,8 @@ class Plot:
             TypeError: If ``cls`` is not a ``Posterior`` or ``Bootstrap``.
             ValueError: If ``at_par`` is not recognized, if
                 ``at_par='truth'`` but some parameters lack a truth value,
-                or if ``ploter`` is not one of the supported backends.
+                if ``ploter`` is not one of the supported backends, or if
+                ``levels`` holds a mass outside ``(0, 1)``.
         """
 
         if not isinstance(cls, (Posterior, Bootstrap)):
@@ -957,6 +963,8 @@ class Plot:
                 'cls is not Posterior or Bootstrap type, cannot call post_corner method'
             )
         _check_ploter(ploter, ('plotly', 'getdist', 'cornerpy'))
+        if levels is not None:
+            levels = _parse_levels(levels)
 
         data = cls.param_sample
         weights = np.ones(data.shape[0], dtype=float) / data.shape[0]
@@ -985,8 +993,6 @@ class Plot:
 
         median = cls.par_median
         error = cls.par_error(median)
-
-        levels = 1.0 - np.exp(-0.5 * np.array([1, 2]) ** 2)
 
         if ploter == 'plotly':
             fig = corner_plotly(
@@ -1039,13 +1045,14 @@ class Plot:
 
         elif ploter == 'getdist':
             fig = plots.get_subplot_plotter()
-            fig.settings.num_plot_contours = 2
+            fig.settings.num_plot_contours = 2 if levels is None else len(levels)
             fig.settings.num_shades = 30
             fig.settings.title_limit_fontsize = 10
 
             sampler_type = getattr(cls, 'sampler_type', 'mcmc')
             mcsample = MCSamples(samples=data, names=plabels, sampler=sampler_type)
-            mcsample.updateSettings({'contours': [0.6827, 0.9545, 0.9973]})
+            contours = [0.6827, 0.9545, 0.9973] if levels is None else levels.tolist()
+            mcsample.updateSettings({'contours': contours})
 
             fig.triangle_plot(mcsample, plabels, shaded=True)
             Plot._overlay_mpl(
@@ -1064,7 +1071,7 @@ class Plot:
                 use_math_text=True,
                 smooth1d=2,
                 smooth=2,
-                levels=levels,
+                levels=SIGMA_LEVELS if levels is None else levels,
                 plot_datapoints=True,
                 plot_density=True,
                 plot_contours=True,
