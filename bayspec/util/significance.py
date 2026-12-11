@@ -12,6 +12,8 @@ import numpy as np
 import scipy.optimize
 from scipy.special import xlogy
 
+__all__ = ['pgsig', 'pgsig_inv', 'ppsig', 'ppsig_inv']
+
 
 def _broadcast_to_n(value, n_arr, name):
     """Broadcast a scalar or length-``n`` array to the length of ``n_arr``.
@@ -176,6 +178,10 @@ def ppsig(n, b, alpha, sigma=0, k=0):
     Returns:
         Signed significance (``z`` score) for each element; negative when
         ``n < alpha * b``.
+
+    Raises:
+        ValueError: If any input is not finite, ``n`` or ``b`` is negative,
+            ``alpha`` is not positive, or ``sigma`` or ``k`` is negative.
     """
 
     n_ = np.array(n, dtype=float, ndmin=1)
@@ -186,6 +192,19 @@ def ppsig(n, b, alpha, sigma=0, k=0):
     sigma_ = _broadcast_to_n(sigma, n_, 'sigma')
 
     alpha_ = _broadcast_to_n(alpha, n_, 'alpha')
+
+    if not all(np.all(np.isfinite(arr)) for arr in (n_, b_, alpha_, sigma_, k_)):
+        raise ValueError('ppsig inputs must be finite')
+    if np.any(n_ < 0):
+        raise ValueError(f'n must be non-negative, got {n_.min()}')
+    if np.any(b_ < 0):
+        raise ValueError(f'b must be non-negative, got {b_.min()}')
+    if np.any(alpha_ <= 0):
+        raise ValueError(f'alpha must be positive, got {alpha_.min()}')
+    if np.any(sigma_ < 0):
+        raise ValueError(f'sigma must be non-negative, got {sigma_.min()}')
+    if np.any(k_ < 0):
+        raise ValueError(f'k must be non-negative, got {k_.min()}')
 
     sign = np.where(n_ >= alpha_ * b_, 1, -1)
 
