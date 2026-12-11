@@ -292,7 +292,6 @@ class Par:
             ValueError: If ``scale`` is neither ``'linear'`` nor ``'log'``.
         """
 
-        # hot path: read the backing field directly instead of the ``val`` property
         if self.scale == 'linear':
             value = self._val
         elif self.scale == 'log':

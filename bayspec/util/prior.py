@@ -121,7 +121,7 @@ class unif(Prior):
         """
 
         super().__init__(stats.uniform, min, max - min)
-        self.args = (min, max)  # report the bounds rather than scipy's (loc, scale)
+        self.args = (min, max)
 
 
 class logunif(Prior):
