@@ -152,7 +152,6 @@ def run_dynesty(
     infer,
     nlive=500,
     dynamic=False,
-    bound='multi',
     sample='auto',
     dlogz=0.5,
     n_workers=1,
@@ -163,7 +162,10 @@ def run_dynesty(
     sampler_kwargs=None,
     run_kwargs=None,
 ):
-    """Run static or dynamic ``dynesty`` and return a :class:`Posterior`."""
+    """Run static or dynamic ``dynesty`` and return a :class:`Posterior`.
+
+    ``sampler_kwargs`` defaults ``bound`` to ``'multi'``, the dynesty default.
+    """
 
     random_seed = validate_seed(random_seed)
     n_workers = validate_n_workers(n_workers)
@@ -180,6 +182,7 @@ def run_dynesty(
 
     sampler_opts = dict(sampler_kwargs or {})
     run_opts = dict(run_kwargs or {})
+    sampler_opts.setdefault('bound', 'multi')
     if dynamic:
         # initial and batch live points follow nlive and dlogz unless run_kwargs overrides them
         run_opts.setdefault('nlive_init', nlive)
@@ -238,7 +241,6 @@ def run_dynesty(
                 worker_prior_transform,
                 ndim,
                 nlive=nlive,
-                bound=bound,
                 sample=sample,
                 rstate=sampler_rng,
                 pool=pool,
@@ -269,7 +271,7 @@ def run_dynesty(
     if savepath_prefix is not None:
         np.savetxt(savepath_prefix + 'posterior_sample.txt', infer.posterior_sample)
         actual_nlive, actual_bound, actual_sample = _inspect_dynesty_config(
-            sampler, results, dynamic, nlive, bound, sample
+            sampler, results, dynamic, nlive, sampler_opts['bound'], sample
         )
         existing_stats = _read_existing_stats(stats_path) if resumed_finished else None
         if existing_stats is not None and existing_stats.get('dynamic') != bool(dynamic):

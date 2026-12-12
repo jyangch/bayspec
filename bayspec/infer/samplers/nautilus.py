@@ -52,9 +52,6 @@ def run_nautilus(
     infer,
     nlive=1000,
     neff=3000,
-    f_live=0.01,
-    discard_exploration=True,
-    nbatch=None,
     n_workers=1,
     resume=True,
     verbose=False,
@@ -64,6 +61,11 @@ def run_nautilus(
     run_kwargs=None,
 ):
     """Run ``nautilus.Sampler`` on ``infer`` and return a :class:`Posterior`.
+
+    ``sampler_kwargs`` defaults ``n_batch`` to ``max(100, 16 * n_workers)``;
+    ``run_kwargs`` defaults ``f_live`` to ``0.01`` and ``discard_exploration``
+    to ``True`` (Nautilus itself defaults to ``False``, which leaves the
+    exploration-phase bias in the evidence and weights).
 
     Raises:
         ValueError: If fewer than 2 free parameters are active.
@@ -75,7 +77,13 @@ def run_nautilus(
     random_seed = validate_seed(random_seed)
     n_workers = validate_n_workers(n_workers)
     nlive = validate_scalar('nlive', nlive, int, ge=1)
-    nbatch = validate_scalar('nbatch', nbatch, int, allow_none=True, ge=1)
+
+    sampler_opts = dict(sampler_kwargs or {})
+    run_opts = dict(run_kwargs or {})
+    sampler_opts.setdefault('n_batch', max(100, 16 * n_workers))
+    sampler_opts['n_batch'] = validate_scalar('n_batch', sampler_opts['n_batch'], int, ge=1)
+    run_opts.setdefault('f_live', 0.01)
+    run_opts.setdefault('discard_exploration', True)
 
     try:
         import nautilus
@@ -96,8 +104,6 @@ def run_nautilus(
 
     infer._begin_sampler_run('nested')
 
-    batch_size = max(100, 16 * n_workers) if nbatch is None else nbatch
-
     checkpoint_file = None
     savepath_prefix = None
     if savepath is not None:
@@ -111,9 +117,6 @@ def run_nautilus(
                 UserWarning,
                 stacklevel=3,
             )
-
-    sampler_opts = dict(sampler_kwargs or {})
-    run_opts = dict(run_kwargs or {})
 
     def prior_transform_batch(u):
         return eval_prior_batch(infer, u)
@@ -136,7 +139,6 @@ def run_nautilus(
             loglike_batch,
             n_dim=ndim,
             n_live=nlive,
-            n_batch=batch_size,
             vectorized=True,
             pass_dict=False,
             pool=pool_arg,
@@ -146,9 +148,7 @@ def run_nautilus(
             **sampler_opts,
         )
         converged = sampler.run(
-            f_live=f_live,
             n_eff=neff,
-            discard_exploration=discard_exploration,
             verbose=verbose,
             **run_opts,
         )
@@ -186,8 +186,8 @@ def run_nautilus(
             'target_neff': float(neff),
             'n_eff': n_eff_reported,
             'ess': ess,
-            'f_live': float(f_live),
-            'discard_exploration': bool(discard_exploration),
+            'f_live': float(run_opts['f_live']),
+            'discard_exploration': bool(run_opts['discard_exploration']),
             'logevidence': logz,
             'logevidence_err': logz_err,
         }

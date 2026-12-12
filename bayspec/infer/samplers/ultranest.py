@@ -82,8 +82,6 @@ def run_ultranest(
     infer,
     nlive=400,
     dlogz=0.5,
-    frac_remain=0.01,
-    min_ess=400,
     step_sampler=None,
     n_workers=1,
     resume=True,
@@ -93,13 +91,22 @@ def run_ultranest(
     sampler_kwargs=None,
     run_kwargs=None,
 ):
-    """Run ``ultranest.ReactiveNestedSampler`` and return a :class:`Posterior`."""
+    """Run ``ultranest.ReactiveNestedSampler`` and return a :class:`Posterior`.
+
+    ``run_kwargs`` defaults ``frac_remain`` to ``0.01`` and ``min_ess`` to
+    ``400``, the UltraNest defaults.
+    """
 
     random_seed = validate_seed(random_seed)
     n_workers = validate_n_workers(n_workers)
     nlive = validate_scalar('nlive', nlive, int, ge=1)
-    min_ess = validate_scalar('min_ess', min_ess, int, ge=1)
     _validate_step_sampler(step_sampler)
+
+    sampler_opts = dict(sampler_kwargs or {})
+    run_opts = dict(run_kwargs or {})
+    run_opts.setdefault('frac_remain', 0.01)
+    run_opts.setdefault('min_ess', 400)
+    run_opts['min_ess'] = validate_scalar('min_ess', run_opts['min_ess'], int, ge=1)
 
     try:
         import ultranest
@@ -108,8 +115,6 @@ def run_ultranest(
             "BayesInfer.ultranest requires optional dependency 'ultranest'. Install it with `pip install ultranest`."
         ) from e
 
-    sampler_opts = dict(sampler_kwargs or {})
-    run_opts = dict(run_kwargs or {})
     user_comm = sampler_opts.get('comm')
     if user_comm is not None:
         rank = int(user_comm.Get_rank()) if hasattr(user_comm, 'Get_rank') else 0
@@ -176,8 +181,6 @@ def run_ultranest(
         results = sampler.run(
             min_num_live_points=nlive,
             dlogz=dlogz,
-            frac_remain=frac_remain,
-            min_ess=min_ess,
             show_status=verbose,
             viz_callback=False,
             **run_opts,
@@ -203,7 +206,7 @@ def run_ultranest(
                 'sampler': 'ultranest',
                 'nlive': nlive,
                 'dlogz': float(dlogz),
-                'frac_remain': float(frac_remain),
+                'frac_remain': float(run_opts['frac_remain']),
                 'ncall': int(results.get('ncall', 0)),
                 'ess': float(results.get('ess', len(infer.posterior_sample))),
                 'logevidence': logz,

@@ -156,9 +156,6 @@ class BayesInfer(Infer):
         self,
         nlive=1000,
         neff=3000,
-        f_live=0.01,
-        discard_exploration=True,
-        nbatch=None,
         n_workers=1,
         resume=True,
         verbose=False,
@@ -186,10 +183,6 @@ class BayesInfer(Infer):
         Args:
             nlive: Number of live points.
             neff: Target effective sample size of the posterior.
-            f_live: Fraction of remaining evidence tolerated in the live set.
-            discard_exploration: Discard the exploration phase for unbiased
-                evidence and cleaner posterior weights.
-            nbatch: Likelihood batch size; ``None`` picks ``max(100, 16 * n_workers)``.
             n_workers: Number of worker processes (keep ``1`` for fast models;
                 use physical CPU core count for expensive physical models).
             resume: Resume from ``1-nautilus.hdf5`` when ``savepath`` is set.
@@ -198,8 +191,13 @@ class BayesInfer(Infer):
                 ``None`` to run purely in memory.
             random_seed: Optional integer seed for Nautilus and equal-weight
                 systematic resampling.
-            sampler_kwargs: Optional extra kwargs forwarded to ``nautilus.Sampler``.
-            run_kwargs: Optional extra kwargs forwarded to ``sampler.run``.
+            sampler_kwargs: Optional extra kwargs forwarded to ``nautilus.Sampler``;
+                ``n_batch`` (likelihood batch size) defaults to
+                ``max(100, 16 * n_workers)``.
+            run_kwargs: Optional extra kwargs forwarded to ``sampler.run``;
+                ``f_live`` defaults to ``0.01`` and ``discard_exploration`` to
+                ``True``, which keeps the evidence and weights free of the
+                exploration-phase bias.
 
         Returns:
             A :class:`~bayspec.infer.analyzer.Posterior`.
@@ -210,9 +208,6 @@ class BayesInfer(Infer):
             self,
             nlive=nlive,
             neff=neff,
-            f_live=f_live,
-            discard_exploration=discard_exploration,
-            nbatch=nbatch,
             n_workers=n_workers,
             resume=resume,
             verbose=verbose,
@@ -226,8 +221,6 @@ class BayesInfer(Infer):
         self,
         nlive=400,
         dlogz=0.5,
-        frac_remain=0.01,
-        min_ess=400,
         step_sampler=None,
         n_workers=1,
         resume=True,
@@ -251,8 +244,6 @@ class BayesInfer(Infer):
         Args:
             nlive: Minimum number of live points (``min_num_live_points``).
             dlogz: Target uncertainty on log-evidence.
-            frac_remain: Remaining live-point evidence fraction stopping rule.
-            min_ess: Minimum effective sample size target.
             step_sampler: Optional step sampler: ``None`` (default MLFriends),
                 ``'slice'`` (recommended for curved ``>= 5D`` posteriors), or
                 an UltraNest step-sampler instance.
@@ -265,7 +256,10 @@ class BayesInfer(Infer):
                 or ``None`` to run purely in memory.
             random_seed: Optional integer seed for NumPy's RNG.
             sampler_kwargs: Optional extra kwargs for ``ReactiveNestedSampler``.
-            run_kwargs: Optional extra kwargs for ``sampler.run``.
+            run_kwargs: Optional extra kwargs for ``sampler.run``;
+                ``frac_remain`` (remaining-evidence stopping fraction) defaults
+                to ``0.01`` and ``min_ess`` (minimum effective sample size) to
+                ``400``.
 
         Returns:
             A :class:`~bayspec.infer.analyzer.Posterior`.
@@ -276,8 +270,6 @@ class BayesInfer(Infer):
             self,
             nlive=nlive,
             dlogz=dlogz,
-            frac_remain=frac_remain,
-            min_ess=min_ess,
             step_sampler=step_sampler,
             n_workers=n_workers,
             resume=resume,
@@ -292,7 +284,6 @@ class BayesInfer(Infer):
         self,
         nlive=500,
         dynamic=False,
-        bound='multi',
         sample='auto',
         dlogz=0.5,
         n_workers=1,
@@ -308,15 +299,14 @@ class BayesInfer(Infer):
         Pure-Python nested sampling requiring no compiled Fortran/C libraries.
         Excels on low-to-moderate dimensional empirical models and when
         explicitly balancing posterior precision vs evidence precision via
-        ``dynamic=True``. On strongly curved ``>= 6D`` posteriors, default
-        ``bound='multi', sample='auto'`` may suffer ellipsoid enlargement;
+        ``dynamic=True``. On strongly curved ``>= 6D`` posteriors, the default
+        multi-ellipsoid bound with ``sample='auto'`` may suffer ellipsoid enlargement;
         switch to ``sample='rslice'``/``'rwalk'`` or prefer :meth:`nautilus`.
 
         Args:
             nlive: Live points (``nlive_init`` when ``dynamic=True``).
             dynamic: Use ``DynamicNestedSampler`` instead of static
                 ``NestedSampler``.
-            bound: Bounding method (e.g. ``'multi'``, ``'single'``, ``'balls'``).
             sample: Proposal method (e.g. ``'auto'``, ``'unif'``, ``'rwalk'``,
                 ``'rslice'``, ``'hslice'``).
             dlogz: Stopping tolerance on remaining log-evidence.
@@ -327,7 +317,8 @@ class BayesInfer(Infer):
             savepath: Directory for checkpoint and posterior outputs, or
                 ``None`` to run purely in memory.
             random_seed: Optional integer seed for dynesty and resampling.
-            sampler_kwargs: Optional extra kwargs for the dynesty sampler class.
+            sampler_kwargs: Optional extra kwargs for the dynesty sampler class;
+                ``bound`` defaults to ``'multi'`` (also ``'single'``, ``'balls'``).
             run_kwargs: Optional extra kwargs for ``sampler.run_nested``.
 
         Returns:
@@ -339,7 +330,6 @@ class BayesInfer(Infer):
             self,
             nlive=nlive,
             dynamic=dynamic,
-            bound=bound,
             sample=sample,
             dlogz=dlogz,
             n_workers=n_workers,
