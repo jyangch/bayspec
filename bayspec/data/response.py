@@ -575,14 +575,19 @@ class Auxiliary(Response, metaclass=DisableMethodsMeta):
 
         Returns:
             ``(phbin, srp)``, read from the OGIP columns ``ENERG_LO``,
-            ``ENERG_HI`` and ``SPECRESP`` by name.
+            ``ENERG_HI`` and ``SPECRESP`` by name, or from the first three
+            columns by position when a file lacks those names.
         """
 
         with fits.open(file_obj, ignore_missing_simple=True) as hdu:
             srp_data = (hdu['SPECRESP'] if ii is None else hdu['SPECRESP', ii]).data
 
-            phbin = np.column_stack((srp_data['ENERG_LO'], srp_data['ENERG_HI']))
-            srp = srp_data['SPECRESP'].astype(float)
+            try:
+                phbin = np.column_stack((srp_data['ENERG_LO'], srp_data['ENERG_HI']))
+                srp = srp_data['SPECRESP'].astype(float)
+            except KeyError:
+                phbin = np.column_stack((srp_data.field(0), srp_data.field(1)))
+                srp = srp_data.field(2).astype(float)
 
         return phbin, srp
 

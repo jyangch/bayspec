@@ -35,9 +35,11 @@ def _broadcast_to_n(value, n_arr, name):
     try:
         return np.broadcast_to(value_arr, n_arr.shape).copy()
     except ValueError:
-        raise ValueError(
-            f'{name} must have size 1 or {n_arr.shape[0]}, got {value_arr.shape[0]}'
-        ) from None
+        if n_arr.ndim == 1 and value_arr.ndim == 1:
+            msg = f'{name} must have size 1 or {n_arr.size}, got {value_arr.size}'
+        else:
+            msg = f'{name} must broadcast to shape {n_arr.shape}, got shape {value_arr.shape}'
+        raise ValueError(msg) from None
 
 
 def pgsig(n, b, sigma):
