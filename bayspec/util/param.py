@@ -398,11 +398,3 @@ class Cfg(Par):
         """
 
         super().__init__(val, None, None, comment, scale, unit, True)
-
-    @Par.frozen.setter
-    def frozen(self, new_frozen):
-        """Keep ``Cfg`` permanently frozen."""
-
-        if not bool(new_frozen):
-            raise ValueError('Cfg parameters cannot be unfrozen')
-        self._frozen = True
