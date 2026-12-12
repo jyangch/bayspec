@@ -103,43 +103,6 @@ class Infer:
 
         return data, model
 
-    @property
-    def pairs(self):
-
-        return self._pairs
-
-    @pairs.setter
-    def pairs(self, new_pairs):
-        """Replace all pairs from ``None`` or a list of tuples, then :meth:`_extract`.
-
-        Every entry is resolved before anything is replaced, so a failed
-        assignment leaves the previous pairs and views intact.
-
-        Raises:
-            ValueError: If ``new_pairs`` is not ``None`` or a list, or an entry
-                is not one ``Data`` and one ``Model``.
-            TypeError: If an entry is not a two-element tuple or list.
-        """
-
-        if new_pairs is None:
-            new_pairs = []
-        elif not isinstance(new_pairs, list):
-            raise ValueError('unsupported pair type')
-
-        self._pairs = [self._resolve_pair(pair) for pair in new_pairs]
-        self._extract()
-
-    def append(self, *pair):
-        """Append a ``(Data, Model)`` or ``(Model, Data)`` pair and re-extract.
-
-        Args:
-            *pair: Two positional arguments, one ``Data`` and one ``Model``
-                in either order.
-        """
-
-        self._pairs.append(self._resolve_pair(pair))
-        self._extract()
-
     def _get_struct_state(self):
         """Return lightweight signature of bound configs and parameter structure."""
 
@@ -204,6 +167,43 @@ class Infer:
         self.model_exprs = [model.expr for model in self.Model]
 
         self._rebuild_free_caches()
+
+    @property
+    def pairs(self):
+
+        return self._pairs
+
+    @pairs.setter
+    def pairs(self, new_pairs):
+        """Replace all pairs from ``None`` or a list of tuples, then :meth:`_extract`.
+
+        Every entry is resolved before anything is replaced, so a failed
+        assignment leaves the previous pairs and views intact.
+
+        Raises:
+            ValueError: If ``new_pairs`` is not ``None`` or a list, or an entry
+                is not one ``Data`` and one ``Model``.
+            TypeError: If an entry is not a two-element tuple or list.
+        """
+
+        if new_pairs is None:
+            new_pairs = []
+        elif not isinstance(new_pairs, list):
+            raise ValueError('unsupported pair type')
+
+        self._pairs = [self._resolve_pair(pair) for pair in new_pairs]
+        self._extract()
+
+    def append(self, *pair):
+        """Append a ``(Data, Model)`` or ``(Model, Data)`` pair and re-extract.
+
+        Args:
+            *pair: Two positional arguments, one ``Data`` and one ``Model``
+                in either order.
+        """
+
+        self._pairs.append(self._resolve_pair(pair))
+        self._extract()
 
     @property
     def data_names(self):

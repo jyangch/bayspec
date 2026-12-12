@@ -129,6 +129,22 @@ class Data:
         if not any(existing is unit for existing in self._data.values()):
             unit._unregister_container(self)
 
+    def _update(self):
+
+        clear_memoized_property(self)
+
+        self.names = list(self.data)
+        self.srcs = [unit.src_ins for unit in self.data.values()]
+        self.bkgs = [unit.bkg_ins for unit in self.data.values()]
+        self.rsps = [unit.rsp_ins for unit in self.data.values()]
+        self.stats = [unit.stat for unit in self.data.values()]
+        self.notcs = [unit.notc for unit in self.data.values()]
+        self.grpgs = [unit.grpg for unit in self.data.values()]
+        self.rebns = [unit.rebn for unit in self.data.values()]
+        self.weights = np.array([unit.weight for unit in self.data.values()])
+        self.cdicts = OrderedDict([(name, unit.config) for name, unit in self.data.items()])
+        self.pdicts = OrderedDict([(name, unit.params) for name, unit in self.data.items()])
+
     def _handle_unit_update(self, updated_unit):
         """Rebuild the aggregates after a subscribed ``updated_unit`` changed.
 
@@ -193,22 +209,6 @@ class Data:
         self.__dict__.update(state)
         for unit in getattr(self, '_data', {}).values():
             unit._register_container(self)
-
-    def _update(self):
-
-        clear_memoized_property(self)
-
-        self.names = list(self.data)
-        self.srcs = [unit.src_ins for unit in self.data.values()]
-        self.bkgs = [unit.bkg_ins for unit in self.data.values()]
-        self.rsps = [unit.rsp_ins for unit in self.data.values()]
-        self.stats = [unit.stat for unit in self.data.values()]
-        self.notcs = [unit.notc for unit in self.data.values()]
-        self.grpgs = [unit.grpg for unit in self.data.values()]
-        self.rebns = [unit.rebn for unit in self.data.values()]
-        self.weights = np.array([unit.weight for unit in self.data.values()])
-        self.cdicts = OrderedDict([(name, unit.config) for name, unit in self.data.items()])
-        self.pdicts = OrderedDict([(name, unit.params) for name, unit in self.data.items()])
 
     @memoized_property(
         lambda self: tuple(id(cg) for config in self.cdicts.values() for cg in config.values())

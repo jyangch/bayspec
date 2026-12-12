@@ -86,6 +86,10 @@ class Par:
 
         return new_par
 
+    def _bump_version(self):
+
+        self._version += 1
+
     @property
     def val(self):
 
@@ -104,10 +108,6 @@ class Par:
                 mate.val = cur_val
 
         self._bump_version()
-
-    def _bump_version(self):
-
-        self._version += 1
 
     @property
     def version(self):

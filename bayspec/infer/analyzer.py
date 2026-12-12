@@ -145,75 +145,29 @@ class SampleAnalyzer(Infer):
 
         self.infer = infer
 
-    @property
-    def infer(self):
-
-        return self._infer
-
-    @infer.setter
-    def infer(self, new_infer):
-        """Absorb ``new_infer``, then load its sample matrix and wire up posteriors.
-
-        Raises:
-            TypeError: If ``new_infer`` is not an :class:`Infer`.
-            AttributeError/ValueError: If the sample matrix is missing or
-                has the wrong shape.
-        """
-
-        if not isinstance(new_infer, Infer):
-            raise TypeError('expected an instance of Infer')
-
-        new_infer._sync_free()
-
-        old_dict = self.__dict__.copy()
-        old_bound = set(old_dict.get('_bound_keys', ()))
-        base_keys = set(old_dict) - old_bound
-        seen = {}
-        stack = list(new_infer.par.values())
-        while stack:
-            cur = stack.pop()
-            if id(cur) in seen:
-                continue
-            mates = set(cur.mates)
-            seen[id(cur)] = (cur, cur.val, mates, cur.post)
-            stack.extend(mates)
-        old_pars = list(seen.values())
-
-        try:
-            for key in old_bound | {
-                '_npoint_snapshot',
-                '_stat_snapshot',
-                '_max_loglike_snapshot',
-                '_synced_rebn',
-            }:
-                self.__dict__.pop(key, None)
-            clear_memoized(self)
-
-            self._infer = new_infer
-            self.__dict__.update(new_infer.__dict__)
-
-            self._check_sample()
-            self._allot_post()
-            self._capture_snapshot()
-            self._bound_keys = (set(self.__dict__) - base_keys) | {'_bound_keys'}
-        except Exception:
-            self.__dict__.clear()
-            self.__dict__.update(old_dict)
-            for pr, _, _, _ in old_pars:
-                pr.mates = set()
-            for pr, val, _, _ in old_pars:
-                pr.val = val
-            for pr, _, mset, post in old_pars:
-                pr.mates = mset
-                pr.post = post
-            raise
-
     def _has_source_override(self, *names):
         """Return True when the source Infer's class overrides any ``Infer`` member in ``names``."""
 
         source_cls = type(self._infer)
 
         return any(getattr(source_cls, name) is not getattr(Infer, name) for name in names)
+
+    def _calc_pointwise_loglike_sample(self):
+        """Evaluate fitted-channel log-likelihoods for every parameter draw."""
+
+        return np.vstack(
+            [
+                np.array(self._infer.calc_pointwise_loglike(theta), dtype=float, copy=True)
+                for theta in self.param_sample
+            ]
+        )
+
+    def _calc_logprior_sample(self):
+        """Evaluate the joint log-prior for every parameter draw."""
+
+        return np.asarray(
+            [self._infer.calc_logprior(theta) for theta in self.param_sample], dtype=float
+        )
 
     def _check_sample(self):
         """Load parameter draws and eagerly evaluate their probability terms."""
@@ -293,31 +247,6 @@ class SampleAnalyzer(Infer):
 
         self._npoint_snapshot = int(self.pointwise_loglike_sample.shape[1])
 
-    def _calc_pointwise_loglike_sample(self):
-        """Evaluate fitted-channel log-likelihoods for every parameter draw."""
-
-        return np.vstack(
-            [
-                np.array(self._infer.calc_pointwise_loglike(theta), dtype=float, copy=True)
-                for theta in self.param_sample
-            ]
-        )
-
-    def _calc_logprior_sample(self):
-        """Evaluate the joint log-prior for every parameter draw."""
-
-        return np.asarray(
-            [self._infer.calc_logprior(theta) for theta in self.param_sample], dtype=float
-        )
-
-    def _capture_snapshot(self):
-        """Detach an isolated evaluation clone from ``self._infer`` and freeze summaries."""
-
-        source_infer = self._infer
-        eval_infer = _clone_infer_snapshot(source_infer)
-        self._install_eval_clone(eval_infer, source_infer)
-        self._capture_stat_snapshot()
-
     def _install_eval_clone(self, eval_infer, live_infer, *, copy_posts=True):
         """Bind isolated ``eval_infer`` state onto ``self`` and keep ``live_infer`` as source."""
 
@@ -363,6 +292,51 @@ class SampleAnalyzer(Infer):
             ]
         )
 
+    def _get_lock(self):
+        """Return a per-analyzer re-entrant lock stored outside ``__dict__``."""
+
+        with _ANALYZER_LOCKS_GUARD:
+            lock = _ANALYZER_LOCKS.get(self)
+            if lock is None:
+                lock = threading.RLock()
+                _ANALYZER_LOCKS[self] = lock
+            return lock
+
+    def _sync_live_rebin(self):
+        """Copy post-fit display rebinning tweaks from live ``Data`` onto this snapshot."""
+
+        if '_live_data' not in self.__dict__:
+            return
+
+        synced = self._synced_rebn
+        for i, (live_data, own_data) in enumerate(zip(self._live_data, self.Data, strict=False)):
+            for key, live_unit in live_data.data.items():
+                own_unit = own_data.data.get(key)
+                if own_unit is None:
+                    continue
+                cur_rebn = live_unit.rebn
+                if synced.get((i, key)) != cur_rebn:
+                    synced[(i, key)] = cur_rebn
+                    if own_unit.rebn != cur_rebn:
+                        own_unit.rebn = cur_rebn
+
+    @contextmanager
+    def _replay_state(self, theta=None):
+        """Evaluate on this analyzer's isolated snapshot and restore its parameter vector."""
+
+        with self._get_lock():
+            self._sync_live_rebin()
+            with xspec_state_context(getattr(self, '_xspec_snapshot', None)):
+                if theta is None:
+                    yield
+                else:
+                    saved = [pr.val for pr in self._free_par.values()]
+                    try:
+                        self.at_par(theta)
+                        yield
+                    finally:
+                        self.at_par(saved)
+
     def _capture_stat_snapshot(self):
         """Freeze the fit-statistic table without evaluating custom likelihoods."""
 
@@ -372,6 +346,117 @@ class SampleAnalyzer(Infer):
 
         with self._replay_state(theta=self.par_best):
             self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
+
+    def _capture_snapshot(self):
+        """Detach an isolated evaluation clone from ``self._infer`` and freeze summaries."""
+
+        source_infer = self._infer
+        eval_infer = _clone_infer_snapshot(source_infer)
+        self._install_eval_clone(eval_infer, source_infer)
+        self._capture_stat_snapshot()
+
+    @property
+    def _ranking_sample(self):
+        """Per-draw score used for ``Post.best`` and best-CI selection."""
+
+        raise NotImplementedError
+
+    def _allot_best_ci(self, q=0.6827):
+        """Pick the highest-probability draw that lies within every ``q``-interval.
+
+        Args:
+            q: Central credible level (0-1) that the chosen draw must
+                satisfy on every dimension simultaneously.
+        """
+
+        argsort = np.argsort(self._ranking_sample)[::-1]
+        interval = np.asarray(self.par_interval(q), dtype=float)
+        param_sample = np.asarray(self.param_sample, dtype=float)
+        inside = np.all((param_sample >= interval[:, 0]) & (param_sample <= interval[:, 1]), axis=1)
+        candidates = argsort[inside[argsort]]
+        if candidates.size == 0:
+            return
+
+        for post, value in zip(self._posts, param_sample[candidates[0]], strict=False):
+            post.best_ci = value
+
+    def _allot_post(self):
+        """Attach a :class:`Post` to every free parameter and seed the best-fit CI."""
+
+        for par in self.par.values():
+            par.post = None
+
+        self._posts = []
+        for i in range(self.free_nparams):
+            post = Post(self.param_sample[:, i], self._ranking_sample)
+            self._posts.append(post)
+            self.free_par[i + 1].post = post
+
+        self._allot_best_ci(q=0.6827)
+        self.at_par(self.par_best)
+
+    @property
+    def infer(self):
+
+        return self._infer
+
+    @infer.setter
+    def infer(self, new_infer):
+        """Absorb ``new_infer``, then load its sample matrix and wire up posteriors.
+
+        Raises:
+            TypeError: If ``new_infer`` is not an :class:`Infer`.
+            AttributeError/ValueError: If the sample matrix is missing or
+                has the wrong shape.
+        """
+
+        if not isinstance(new_infer, Infer):
+            raise TypeError('expected an instance of Infer')
+
+        new_infer._sync_free()
+
+        old_dict = self.__dict__.copy()
+        old_bound = set(old_dict.get('_bound_keys', ()))
+        base_keys = set(old_dict) - old_bound
+        seen = {}
+        stack = list(new_infer.par.values())
+        while stack:
+            cur = stack.pop()
+            if id(cur) in seen:
+                continue
+            mates = set(cur.mates)
+            seen[id(cur)] = (cur, cur.val, mates, cur.post)
+            stack.extend(mates)
+        old_pars = list(seen.values())
+
+        try:
+            for key in old_bound | {
+                '_npoint_snapshot',
+                '_stat_snapshot',
+                '_max_loglike_snapshot',
+                '_synced_rebn',
+            }:
+                self.__dict__.pop(key, None)
+            clear_memoized(self)
+
+            self._infer = new_infer
+            self.__dict__.update(new_infer.__dict__)
+
+            self._check_sample()
+            self._allot_post()
+            self._capture_snapshot()
+            self._bound_keys = (set(self.__dict__) - base_keys) | {'_bound_keys'}
+        except Exception:
+            self.__dict__.clear()
+            self.__dict__.update(old_dict)
+            for pr, _, _, _ in old_pars:
+                pr.mates = set()
+            for pr, val, _, _ in old_pars:
+                pr.val = val
+            for pr, _, mset, post in old_pars:
+                pr.mates = mset
+                pr.post = post
+            raise
 
     def _backfill_legacy_state(self):
         """Migrate v0.4.6 analyzer archives into isolated evaluation snapshots."""
@@ -454,46 +539,6 @@ class SampleAnalyzer(Infer):
         """Completed analyzers preserve their snapshot and never rebind free parameters."""
 
         return
-
-    @property
-    def _ranking_sample(self):
-        """Per-draw score used for ``Post.best`` and best-CI selection."""
-
-        raise NotImplementedError
-
-    def _allot_post(self):
-        """Attach a :class:`Post` to every free parameter and seed the best-fit CI."""
-
-        for par in self.par.values():
-            par.post = None
-
-        self._posts = []
-        for i in range(self.free_nparams):
-            post = Post(self.param_sample[:, i], self._ranking_sample)
-            self._posts.append(post)
-            self.free_par[i + 1].post = post
-
-        self._allot_best_ci(q=0.6827)
-        self.at_par(self.par_best)
-
-    def _allot_best_ci(self, q=0.6827):
-        """Pick the highest-probability draw that lies within every ``q``-interval.
-
-        Args:
-            q: Central credible level (0-1) that the chosen draw must
-                satisfy on every dimension simultaneously.
-        """
-
-        argsort = np.argsort(self._ranking_sample)[::-1]
-        interval = np.asarray(self.par_interval(q), dtype=float)
-        param_sample = np.asarray(self.param_sample, dtype=float)
-        inside = np.all((param_sample >= interval[:, 0]) & (param_sample <= interval[:, 1]), axis=1)
-        candidates = argsort[inside[argsort]]
-        if candidates.size == 0:
-            return
-
-        for post, value in zip(self._posts, param_sample[candidates[0]], strict=False):
-            post.best_ci = value
 
     @property
     def par_statistic(self):
@@ -715,51 +760,6 @@ class SampleAnalyzer(Infer):
             },
             dims={'theta': ['parameter'], 'obs': ['observation']},
         )
-
-    def _get_lock(self):
-        """Return a per-analyzer re-entrant lock stored outside ``__dict__``."""
-
-        with _ANALYZER_LOCKS_GUARD:
-            lock = _ANALYZER_LOCKS.get(self)
-            if lock is None:
-                lock = threading.RLock()
-                _ANALYZER_LOCKS[self] = lock
-            return lock
-
-    @contextmanager
-    def _replay_state(self, theta=None):
-        """Evaluate on this analyzer's isolated snapshot and restore its parameter vector."""
-
-        with self._get_lock():
-            self._sync_live_rebin()
-            with xspec_state_context(getattr(self, '_xspec_snapshot', None)):
-                if theta is None:
-                    yield
-                else:
-                    saved = [pr.val for pr in self._free_par.values()]
-                    try:
-                        self.at_par(theta)
-                        yield
-                    finally:
-                        self.at_par(saved)
-
-    def _sync_live_rebin(self):
-        """Copy post-fit display rebinning tweaks from live ``Data`` onto this snapshot."""
-
-        if '_live_data' not in self.__dict__:
-            return
-
-        synced = self._synced_rebn
-        for i, (live_data, own_data) in enumerate(zip(self._live_data, self.Data, strict=False)):
-            for key, live_unit in live_data.data.items():
-                own_unit = own_data.data.get(key)
-                if own_unit is None:
-                    continue
-                cur_rebn = live_unit.rebn
-                if synced.get((i, key)) != cur_rebn:
-                    synced[(i, key)] = cur_rebn
-                    if own_unit.rebn != cur_rebn:
-                        own_unit.rebn = cur_rebn
 
     def _replay_call(self, name, theta):
         """Call the evaluation clone's ``name(theta)`` with ``theta`` applied to the snapshot."""
@@ -1266,6 +1266,12 @@ class Bootstrap(SampleAnalyzer):
 
         return self.loglike_sample
 
+    def _allot_truth(self):
+        """Store the first bootstrap row (the best fit) as each parameter's truth."""
+
+        for post, value in zip(self._posts, self.param_sample[0].tolist(), strict=False):
+            post.truth = value
+
     def _allot_post(self):
         """Attach a :class:`Post` to every free parameter, plus best-CI and truth."""
 
@@ -1281,12 +1287,6 @@ class Bootstrap(SampleAnalyzer):
             self._max_loglike_snapshot = float(self.loglike_sample[0])
         else:
             self._max_loglike_snapshot = float(super().loglike)
-
-    def _allot_truth(self):
-        """Store the first bootstrap row (the best fit) as each parameter's truth."""
-
-        for post, value in zip(self._posts, self.param_sample[0].tolist(), strict=False):
-            post.truth = value
 
     @property
     def max_loglike(self):

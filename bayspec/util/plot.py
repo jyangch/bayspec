@@ -624,49 +624,6 @@ class Plot:
         return modelplot
 
     @staticmethod
-    def pair(cls, ploter='plotly', style='CE'):
-        """Plot data and model together for a ``Pair``, with residual panel.
-
-        The top panel shows observed and model spectra for every data unit;
-        the bottom panel shows residuals in units of sigma.
-
-        Args:
-            cls: ``Pair`` whose data and model are drawn.
-            ploter: Backend -- ``'plotly'`` or ``'matplotlib'``.
-            style: Display style -- ``'CC'``, ``'CE'``, ``'NE'``, ``'Fv'``/
-                ``'ENE'``, or ``'vFv'``/``'EENE'``.
-
-        Returns:
-            A :class:`Figure` wrapping the plot.
-
-        Raises:
-            TypeError: If ``cls`` is not a ``Pair``.
-            ValueError: If ``ploter`` or ``style`` is not supported.
-        """
-
-        if not isinstance(cls, Pair):
-            raise TypeError('cls is not Pair type, cannot call pair method')
-        _check_ploter(ploter)
-        quantity, ylabel = _get_style_entry(style, _FIT_STYLES)
-
-        x = cls.data.rsp_chbin_mean
-        x_le = [chw / 2 for chw in cls.data.rsp_chbin_width]
-        x_he = [chw / 2 for chw in cls.data.rsp_chbin_width]
-
-        # counts styles compare net data with the folded model; others the unfolded data with the model
-        if style in _CTS_STYLES:
-            y = getattr(cls.data, f'net_{quantity}')
-            y_e = getattr(cls.data, f'net_{quantity}_error')
-            mo_y = getattr(cls, f'conv_{quantity}')
-        else:
-            y = getattr(cls, f'deconv_{quantity}')
-            y_e = getattr(cls, f'deconv_{quantity}_error')
-            mo_y = getattr(cls, f'{quantity}_at_rsp')
-        res_y = [(oi - mi) / si for oi, mi, si in zip(y, mo_y, y_e, strict=True)]
-
-        return Plot._fit_figure(cls.data.names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter)
-
-    @staticmethod
     def _fit_figure(names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter):
         """Draw data, model and sigma residuals per data unit on a two-panel figure.
 
@@ -816,6 +773,49 @@ class Plot:
         return Figure(fig, fig_data, ploter)
 
     @staticmethod
+    def pair(cls, ploter='plotly', style='CE'):
+        """Plot data and model together for a ``Pair``, with residual panel.
+
+        The top panel shows observed and model spectra for every data unit;
+        the bottom panel shows residuals in units of sigma.
+
+        Args:
+            cls: ``Pair`` whose data and model are drawn.
+            ploter: Backend -- ``'plotly'`` or ``'matplotlib'``.
+            style: Display style -- ``'CC'``, ``'CE'``, ``'NE'``, ``'Fv'``/
+                ``'ENE'``, or ``'vFv'``/``'EENE'``.
+
+        Returns:
+            A :class:`Figure` wrapping the plot.
+
+        Raises:
+            TypeError: If ``cls`` is not a ``Pair``.
+            ValueError: If ``ploter`` or ``style`` is not supported.
+        """
+
+        if not isinstance(cls, Pair):
+            raise TypeError('cls is not Pair type, cannot call pair method')
+        _check_ploter(ploter)
+        quantity, ylabel = _get_style_entry(style, _FIT_STYLES)
+
+        x = cls.data.rsp_chbin_mean
+        x_le = [chw / 2 for chw in cls.data.rsp_chbin_width]
+        x_he = [chw / 2 for chw in cls.data.rsp_chbin_width]
+
+        # counts styles compare net data with the folded model; others the unfolded data with the model
+        if style in _CTS_STYLES:
+            y = getattr(cls.data, f'net_{quantity}')
+            y_e = getattr(cls.data, f'net_{quantity}_error')
+            mo_y = getattr(cls, f'conv_{quantity}')
+        else:
+            y = getattr(cls, f'deconv_{quantity}')
+            y_e = getattr(cls, f'deconv_{quantity}_error')
+            mo_y = getattr(cls, f'{quantity}_at_rsp')
+        res_y = [(oi - mi) / si for oi, mi, si in zip(y, mo_y, y_e, strict=True)]
+
+        return Plot._fit_figure(cls.data.names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter)
+
+    @staticmethod
     def emcee_walker(cls):
         """Plot per-parameter emcee walker trajectories.
 
@@ -941,6 +941,56 @@ class Plot:
             res_y = getattr(cls, f'{re_prefix}residual')
 
         return Plot._fit_figure(cls.data_names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter)
+
+    @staticmethod
+    def _overlay_mpl(axes, median, error, truth, y_mark, lw, size, zorder=None):
+        """Overlay median +/- error and the reference point on matplotlib corner axes.
+
+        Args:
+            axes: Square ``(ndim, ndim)`` array of axes; only the diagonal and
+                lower triangle are used.
+            median: Posterior medians, one per parameter.
+            error: ``(low, high)`` errors about ``median``, one per parameter.
+            truth: Reference point drawn as lines and a marker.
+            y_mark: Height of the median marker on the diagonal panels.
+            lw: Width of the error bars and reference lines.
+            size: Area of the reference-point marker (points^2).
+            zorder: If given, z-order of the reference marker and the ticks,
+                to keep both above the filled contours.
+        """
+
+        ndim = len(median)
+        title_fmt = '$%.2f_{-%.2f}^{+%.2f}~(%.2f)$'
+        # pass zorder only when given: zorder=None would demote the marker below the default
+        lift = {} if zorder is None else {'zorder': zorder}
+
+        for i in range(ndim):
+            ax = axes[i, i]
+            ax.set_title(
+                title_fmt % (median[i], error[i][0], error[i][1], truth[i]), math_fontfamily='stix'
+            )
+            ax.errorbar(
+                median[i],
+                y_mark,
+                xerr=[[error[i][0]], [error[i][1]]],
+                fmt='or',
+                ms=2,
+                ecolor='r',
+                elinewidth=lw,
+            )
+
+        for yi in range(ndim):
+            for xi in range(yi):
+                ax = axes[yi, xi]
+                ax.axvline(truth[xi], color='r', lw=lw, ls='-')
+                ax.axhline(truth[yi], color='r', lw=lw, ls='-')
+                ax.scatter(
+                    truth[xi], truth[yi], marker='s', color='r', s=size, linewidths=0, **lift
+                )
+
+        if lift:
+            for ax in axes[np.tril_indices(ndim)]:
+                ax.tick_params(axis='both', which='both', **lift)
 
     @staticmethod
     def post_corner(cls, ploter='plotly', at_par=None, levels=None):
@@ -1102,56 +1152,6 @@ class Plot:
         fig_data = None
 
         return Figure(fig, fig_data, ploter)
-
-    @staticmethod
-    def _overlay_mpl(axes, median, error, truth, y_mark, lw, size, zorder=None):
-        """Overlay median +/- error and the reference point on matplotlib corner axes.
-
-        Args:
-            axes: Square ``(ndim, ndim)`` array of axes; only the diagonal and
-                lower triangle are used.
-            median: Posterior medians, one per parameter.
-            error: ``(low, high)`` errors about ``median``, one per parameter.
-            truth: Reference point drawn as lines and a marker.
-            y_mark: Height of the median marker on the diagonal panels.
-            lw: Width of the error bars and reference lines.
-            size: Area of the reference-point marker (points^2).
-            zorder: If given, z-order of the reference marker and the ticks,
-                to keep both above the filled contours.
-        """
-
-        ndim = len(median)
-        title_fmt = '$%.2f_{-%.2f}^{+%.2f}~(%.2f)$'
-        # pass zorder only when given: zorder=None would demote the marker below the default
-        lift = {} if zorder is None else {'zorder': zorder}
-
-        for i in range(ndim):
-            ax = axes[i, i]
-            ax.set_title(
-                title_fmt % (median[i], error[i][0], error[i][1], truth[i]), math_fontfamily='stix'
-            )
-            ax.errorbar(
-                median[i],
-                y_mark,
-                xerr=[[error[i][0]], [error[i][1]]],
-                fmt='or',
-                ms=2,
-                ecolor='r',
-                elinewidth=lw,
-            )
-
-        for yi in range(ndim):
-            for xi in range(yi):
-                ax = axes[yi, xi]
-                ax.axvline(truth[xi], color='r', lw=lw, ls='-')
-                ax.axhline(truth[yi], color='r', lw=lw, ls='-')
-                ax.scatter(
-                    truth[xi], truth[yi], marker='s', color='r', s=size, linewidths=0, **lift
-                )
-
-        if lift:
-            for ax in axes[np.tril_indices(ndim)]:
-                ax.tick_params(axis='both', which='both', **lift)
 
 
 class ModelPlot:

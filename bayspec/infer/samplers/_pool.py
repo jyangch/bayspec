@@ -500,6 +500,14 @@ class InferPool:
                         'processes. Pass runtime state explicitly or run with n_workers=1.'
                     )
 
+    def _remove_blob(self):
+        """Delete the serialised-infer file handed to workers, if any."""
+
+        if self._blob_path is not None:
+            with suppress(FileNotFoundError):
+                os.remove(self._blob_path)
+            self._blob_path = None
+
     def __enter__(self):
         """Start the worker pool, verify worker parity, and return ``self``."""
 
@@ -555,14 +563,6 @@ class InferPool:
             self._bind_ctx.__exit__(exc_type, exc_val, exc_tb)
             self._bind_ctx = None
         return False
-
-    def _remove_blob(self):
-        """Delete the serialised-infer file handed to workers, if any."""
-
-        if self._blob_path is not None:
-            with suppress(FileNotFoundError):
-                os.remove(self._blob_path)
-            self._blob_path = None
 
     def eval_loglike_batch(self, thetas):
         """Evaluate a 1D ``(D,)`` or 2D ``(N, D)`` batch across the worker pool."""

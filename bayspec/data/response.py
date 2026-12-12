@@ -74,6 +74,55 @@ class Response:
         self._dec = dec if dec is not None else Par(0, frozen=True)
         self._factor = factor if factor is not None else Par(1, frozen=True)
 
+    @staticmethod
+    def _read_matrix(file_obj, ii=None):
+        """Read channel bins, photon bins and the DRM from an OGIP RSP/RMF file.
+
+        ``F_CHAN`` and ``N_CHAN`` may be scalar, fixed-length vector or
+        variable-length (``P``/``Q``) columns. Each ``MATRIX`` row is truncated
+        to the channels its groups cover, so zero-padded fixed-length rows load.
+
+        Args:
+            file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
+            ii: Matrix ``EXTVER`` (1-based) for RSP2 files, or ``None``.
+
+        Returns:
+            ``(chbin, phbin, drm)`` with ``drm`` of shape ``(nphot, nchan)``.
+
+        Raises:
+            ValueError: If no matrix extension is found.
+        """
+
+        with fits.open(file_obj, ignore_missing_simple=True) as hdu:
+            for key in ['SPECRESP MATRIX', 'MATRIX', 'SPECRESP_MATRIX']:
+                if key in hdu:
+                    mat_ext = hdu[key] if ii is None else hdu[key, ii]
+                    break
+            else:
+                raise ValueError('no SPECRESP MATRIX, MATRIX, or SPECRESP_MATRIX extension found')
+
+            ebou_ext = hdu['EBOUNDS']
+            mat_header, mat_data = mat_ext.header, mat_ext.data
+            ebou_data = ebou_ext.data
+
+            chbin = np.array(list(zip(ebou_data.field(1), ebou_data.field(2), strict=False)))
+            phbin = np.array(list(zip(mat_data.field(0), mat_data.field(1), strict=False)))
+
+            fchan, nchan, matrix = mat_data.field(3), mat_data.field(4), mat_data.field(5)
+            first_chan = int(mat_header.get('TLMIN4', 1))
+
+            drm = np.zeros([mat_header['NAXIS2'], ebou_ext.header['NAXIS2']])
+            for i in range(len(drm)):
+                groups = [
+                    np.arange(int(fc) - first_chan, int(fc) + int(nc) - first_chan)
+                    for fc, nc in zip(np.atleast_1d(fchan[i]), np.atleast_1d(nchan[i]), strict=True)
+                ]
+                if groups:
+                    channels = np.concatenate(groups)
+                    drm[i, channels] = np.atleast_1d(matrix[i])[: len(channels)]
+
+        return chbin, phbin, drm
+
     @classmethod
     def from_rsp(cls, rsp_file):
         """Load a single-extension OGIP RSP/RMF file.
@@ -171,55 +220,6 @@ class Response:
         drm = drm * srp
 
         return cls(chbin, phbin, drm)
-
-    @staticmethod
-    def _read_matrix(file_obj, ii=None):
-        """Read channel bins, photon bins and the DRM from an OGIP RSP/RMF file.
-
-        ``F_CHAN`` and ``N_CHAN`` may be scalar, fixed-length vector or
-        variable-length (``P``/``Q``) columns. Each ``MATRIX`` row is truncated
-        to the channels its groups cover, so zero-padded fixed-length rows load.
-
-        Args:
-            file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
-            ii: Matrix ``EXTVER`` (1-based) for RSP2 files, or ``None``.
-
-        Returns:
-            ``(chbin, phbin, drm)`` with ``drm`` of shape ``(nphot, nchan)``.
-
-        Raises:
-            ValueError: If no matrix extension is found.
-        """
-
-        with fits.open(file_obj, ignore_missing_simple=True) as hdu:
-            for key in ['SPECRESP MATRIX', 'MATRIX', 'SPECRESP_MATRIX']:
-                if key in hdu:
-                    mat_ext = hdu[key] if ii is None else hdu[key, ii]
-                    break
-            else:
-                raise ValueError('no SPECRESP MATRIX, MATRIX, or SPECRESP_MATRIX extension found')
-
-            ebou_ext = hdu['EBOUNDS']
-            mat_header, mat_data = mat_ext.header, mat_ext.data
-            ebou_data = ebou_ext.data
-
-            chbin = np.array(list(zip(ebou_data.field(1), ebou_data.field(2), strict=False)))
-            phbin = np.array(list(zip(mat_data.field(0), mat_data.field(1), strict=False)))
-
-            fchan, nchan, matrix = mat_data.field(3), mat_data.field(4), mat_data.field(5)
-            first_chan = int(mat_header.get('TLMIN4', 1))
-
-            drm = np.zeros([mat_header['NAXIS2'], ebou_ext.header['NAXIS2']])
-            for i in range(len(drm)):
-                groups = [
-                    np.arange(int(fc) - first_chan, int(fc) + int(nc) - first_chan)
-                    for fc, nc in zip(np.atleast_1d(fchan[i]), np.atleast_1d(nchan[i]), strict=True)
-                ]
-                if groups:
-                    channels = np.concatenate(groups)
-                    drm[i, channels] = np.atleast_1d(matrix[i])[: len(channels)]
-
-        return chbin, phbin, drm
 
     @property
     def chbin(self):
@@ -553,6 +553,29 @@ class Auxiliary(Response, metaclass=DisableMethodsMeta):
 
         return self._srp
 
+    @staticmethod
+    def _read_specresp(file_obj, ii=None):
+        """Read photon bins and effective area from an OGIP ARF file.
+
+        Args:
+            file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
+            ii: ``SPECRESP`` ``EXTVER`` (1-based) for ARF2 files, or ``None``.
+
+        Returns:
+            ``(phbin, srp)``.
+        """
+
+        with fits.open(file_obj, ignore_missing_simple=True) as hdu:
+            srp_data = (hdu['SPECRESP'] if ii is None else hdu['SPECRESP', ii]).data
+
+            phbin = np.array(list(zip(srp_data.field(0), srp_data.field(1), strict=False)))
+            try:
+                srp = srp_data['SPECRESP'].astype(float)
+            except KeyError:
+                srp = srp_data.field(2).astype(float)
+
+        return phbin, srp
+
     @classmethod
     def from_arf(cls, arf_file):
         """Load a single-extension OGIP ARF file.
@@ -602,29 +625,6 @@ class Auxiliary(Response, metaclass=DisableMethodsMeta):
         """
 
         return dispatch_fits_loader(arf_file, ii, cls.from_arf, cls.from_arf2)
-
-    @staticmethod
-    def _read_specresp(file_obj, ii=None):
-        """Read photon bins and effective area from an OGIP ARF file.
-
-        Args:
-            file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
-            ii: ``SPECRESP`` ``EXTVER`` (1-based) for ARF2 files, or ``None``.
-
-        Returns:
-            ``(phbin, srp)``.
-        """
-
-        with fits.open(file_obj, ignore_missing_simple=True) as hdu:
-            srp_data = (hdu['SPECRESP'] if ii is None else hdu['SPECRESP', ii]).data
-
-            phbin = np.array(list(zip(srp_data.field(0), srp_data.field(1), strict=False)))
-            try:
-                srp = srp_data['SPECRESP'].astype(float)
-            except KeyError:
-                srp = srp_data.field(2).astype(float)
-
-        return phbin, srp
 
     @property
     def info(self):

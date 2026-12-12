@@ -78,18 +78,6 @@ class _TabulatedAbsorber(Multiplicative):
             self.xsect_energy = np.array(xsect_data['energy'], dtype=np.float64)
             self.xsect_sigma = np.array(xsect_data['sigma'], dtype=np.float64)
 
-    def func(self, E, T=None, O=None):  # noqa: E741
-        r"""Return :math:`\exp(-N_H \, \sigma(E))` using the tabulated cross section."""
-
-        redshift = self.config['redshift'].value
-        nh = self.params[r'$N_H$'].value
-
-        sigma = self._get_cached_sigma(E, redshift)
-
-        fracspec = np.exp(-nh * sigma)
-
-        return fracspec
-
     @memoized
     def _get_cached_sigma(self, E, redshift):
         """Interpolate the rest-frame cross section at redshift-corrected ``E``.
@@ -109,6 +97,18 @@ class _TabulatedAbsorber(Multiplicative):
         sigma = np.interp(E, self.xsect_energy, self.xsect_sigma, left=0.0, right=0.0)
 
         return sigma[0] if scalar else sigma
+
+    def func(self, E, T=None, O=None):  # noqa: E741
+        r"""Return :math:`\exp(-N_H \, \sigma(E))` using the tabulated cross section."""
+
+        redshift = self.config['redshift'].value
+        nh = self.params[r'$N_H$'].value
+
+        sigma = self._get_cached_sigma(E, redshift)
+
+        fracspec = np.exp(-nh * sigma)
+
+        return fracspec
 
 
 class wabs(_TabulatedAbsorber):
@@ -180,36 +180,6 @@ class redden(Multiplicative):
 
         self.params = OrderedDict()
         self.params[r'$E(B-V)$'] = Par(0.1, unif(0.0, 5.0))
-
-    def func(self, E, T=None, O=None):  # noqa: E741
-        """Return the CCM89 dust transmission at observed-frame energies ``E``."""
-
-        rv = self.config[r'$R_V$'].value
-        lyman_limit = self.config['lyman_limit'].value
-
-        ebv = self.params[r'$E(B-V)$'].value
-
-        E = np.asarray(E, dtype=np.float64)
-        scalar = E.ndim == 0
-        if scalar:
-            E = E[np.newaxis]
-
-        if ebv < 0 or rv <= 0 or lyman_limit <= 0:
-            fracspec = np.full_like(E, np.nan, dtype=float)
-            return fracspec[0] if scalar else fracspec
-
-        lam_angstrom = HC_KEV_ANGSTROM / E
-        above_lyman_limit = lam_angstrom >= lyman_limit
-
-        fracspec = np.ones_like(E, dtype=float)
-        if not np.any(above_lyman_limit):
-            return fracspec[0] if scalar else fracspec
-
-        a, b = self._get_cached_ccm89_ab(lam_angstrom[above_lyman_limit])
-        a_lambda = ebv * (rv * a + b)
-        fracspec[above_lyman_limit] = 10.0 ** (-0.4 * a_lambda)
-
-        return fracspec[0] if scalar else fracspec
 
     @memoized
     def _get_cached_ccm89_ab(self, lam_angstrom):
@@ -284,6 +254,36 @@ class redden(Multiplicative):
 
         return a, b
 
+    def func(self, E, T=None, O=None):  # noqa: E741
+        """Return the CCM89 dust transmission at observed-frame energies ``E``."""
+
+        rv = self.config[r'$R_V$'].value
+        lyman_limit = self.config['lyman_limit'].value
+
+        ebv = self.params[r'$E(B-V)$'].value
+
+        E = np.asarray(E, dtype=np.float64)
+        scalar = E.ndim == 0
+        if scalar:
+            E = E[np.newaxis]
+
+        if ebv < 0 or rv <= 0 or lyman_limit <= 0:
+            fracspec = np.full_like(E, np.nan, dtype=float)
+            return fracspec[0] if scalar else fracspec
+
+        lam_angstrom = HC_KEV_ANGSTROM / E
+        above_lyman_limit = lam_angstrom >= lyman_limit
+
+        fracspec = np.ones_like(E, dtype=float)
+        if not np.any(above_lyman_limit):
+            return fracspec[0] if scalar else fracspec
+
+        a, b = self._get_cached_ccm89_ab(lam_angstrom[above_lyman_limit])
+        a_lambda = ebv * (rv * a + b)
+        fracspec[above_lyman_limit] = 10.0 ** (-0.4 * a_lambda)
+
+        return fracspec[0] if scalar else fracspec
+
 
 class zdust(Multiplicative):
     """Redshifted MW/LMC/SMC dust extinction using Pei92."""
@@ -328,6 +328,20 @@ class zdust(Multiplicative):
         self.params = OrderedDict()
         self.params[r'$E(B-V)$'] = Par(0.1, unif(0.0, 100.0))
 
+    @memoized
+    def _get_cached_pei92_xi(self, lam_angstrom, method):
+        """Return Pei92 normalized extinction curve for wavelengths in Angstrom."""
+
+        curve = self._PEI92_CURVES[method]
+        lam_micron = lam_angstrom / 1.0e4
+        lam_ratio = lam_micron[:, np.newaxis] / curve['lamb']
+
+        term = lam_ratio ** curve['n']
+        inverse_term = 1.0 / term
+        denominator = term + inverse_term + curve['b']
+
+        return np.sum(curve['a'] / denominator, axis=1)
+
     def func(self, E, T=None, O=None):  # noqa: E741
         """Return Pei92 dust transmission at observed-frame energies ``E``."""
 
@@ -368,20 +382,6 @@ class zdust(Multiplicative):
         fracspec[above_lyman_limit] = 10.0 ** (-0.4 * a_lambda)
 
         return fracspec[0] if scalar else fracspec
-
-    @memoized
-    def _get_cached_pei92_xi(self, lam_angstrom, method):
-        """Return Pei92 normalized extinction curve for wavelengths in Angstrom."""
-
-        curve = self._PEI92_CURVES[method]
-        lam_micron = lam_angstrom / 1.0e4
-        lam_ratio = lam_micron[:, np.newaxis] / curve['lamb']
-
-        term = lam_ratio ** curve['n']
-        inverse_term = 1.0 / term
-        denominator = term + inverse_term + curve['b']
-
-        return np.sum(curve['a'] / denominator, axis=1)
 
 
 class tinvabs(Multiplicative):
