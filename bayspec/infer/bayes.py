@@ -108,10 +108,10 @@ class BayesInfer(Infer):
     def multinest(
         self,
         nlive=500,
-        resume=True,
-        verbose=False,
         max_iter=None,
         ins=True,
+        resume=True,
+        verbose=False,
         savepath='./',
         random_seed=None,
         run_kwargs=None,
@@ -128,12 +128,12 @@ class BayesInfer(Infer):
 
         Args:
             nlive: Number of live points.
-            resume: Resume from any chain already present under ``savepath``.
-            verbose: Forward MultiNest's verbose flag.
             max_iter: Hard cap on nested-sampling iterations; ``None`` caps at
                 ``nlive * 50``, and ``0`` matches MultiNest's unlimited mode.
             ins: Enable Importance Nested Sampling (INS) evidence. Set
                 ``False`` for boundary-pinned fits where INS underflows.
+            resume: Resume from any chain already present under ``savepath``.
+            verbose: Forward MultiNest's verbose flag.
             savepath: Directory for MultiNest outputs and parameter samples.
             random_seed: Optional integer seed forwarded to MultiNest.
             run_kwargs: Optional extra kwargs forwarded to ``pymultinest.run``
@@ -150,10 +150,10 @@ class BayesInfer(Infer):
         return run_multinest(
             self,
             nlive=nlive,
-            resume=resume,
-            verbose=verbose,
             max_iter=max_iter,
             ins=ins,
+            resume=resume,
+            verbose=verbose,
             savepath=savepath,
             random_seed=random_seed,
             run_kwargs=run_kwargs,

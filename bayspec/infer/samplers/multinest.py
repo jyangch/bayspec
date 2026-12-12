@@ -150,10 +150,10 @@ def _make_multinest_callbacks(infer, comm=None, rank=0, size=1, abort_on_mpi_err
 def run_multinest(
     infer,
     nlive=500,
-    resume=True,
-    verbose=False,
     max_iter=None,
     ins=True,
+    resume=True,
+    verbose=False,
     savepath='./',
     random_seed=None,
     run_kwargs=None,
