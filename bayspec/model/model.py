@@ -1496,11 +1496,15 @@ class CompositeModel(Model):
 
     @staticmethod
     def _operand_to_model(operand, op):
-        """Return ``operand`` as a ``Model``, wrapping numeric literals in ``FrozenConst``."""
+        """Return ``operand`` as a ``Model``, wrapping real numbers in ``FrozenConst``.
+
+        Booleans are rejected like elsewhere in the package, although ``bool`` is a
+        ``numbers.Real`` subclass.
+        """
 
         if isinstance(operand, Model):
             return operand
-        if isinstance(operand, (numbers.Real, np.bool_)):
+        if isinstance(operand, numbers.Real) and not isinstance(operand, (bool, np.bool_)):
             return FrozenConst(operand.item() if isinstance(operand, np.generic) else operand)
 
         raise ValueError(f'unsupported model type for {op}')

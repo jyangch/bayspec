@@ -122,19 +122,30 @@ class Par:
 
         self._struct_version += 1
 
-    def _bump_linked_struct_version(self, other=None):
-        """Bump ``struct_version`` on every ``Par`` reachable from ``self``/``other``."""
+    def _collect_linked(self, other=None):
+        """Return every ``Par`` reachable through ``mates`` from ``self``/``other``."""
 
-        visited = set()
+        visited = {}
         stack = [self] if other is None else [self, other]
         while stack:
             cur = stack.pop()
-            cid = id(cur)
-            if cid in visited:
+            if id(cur) in visited:
                 continue
-            visited.add(cid)
-            cur._bump_struct_version()
+            visited[id(cur)] = cur
             stack.extend(cur.mates)
+
+        return list(visited.values())
+
+    def _has_linked_cfg(self, other=None):
+        """Whether a ``Cfg`` is reachable from ``self``/``other``, itself included."""
+
+        return any(isinstance(par, Cfg) for par in self._collect_linked(other))
+
+    def _bump_linked_struct_version(self, other=None):
+        """Bump ``struct_version`` on every ``Par`` reachable from ``self``/``other``."""
+
+        for par in self._collect_linked(other):
+            par._bump_struct_version()
 
     @property
     def struct_version(self):
@@ -150,9 +161,15 @@ class Par:
 
     @frozen.setter
     def frozen(self, new_frozen):
-        """Set the frozen state, propagate to linked mates, and bump ``struct_version``."""
+        """Set the frozen state, propagate to linked mates, and bump ``struct_version``.
+
+        Raises:
+            ValueError: If unfreezing a group that holds a ``Cfg``.
+        """
 
         new_flag = bool(new_frozen)
+        if not new_flag and self._has_linked_cfg():
+            raise ValueError('Cfg parameters cannot be unfrozen')
         if new_flag != self._frozen:
             self._frozen = new_flag
             self._bump_struct_version()
@@ -171,9 +188,12 @@ class Par:
         """Set ``prior`` and propagate it to every linked mate.
 
         Raises:
-            ValueError: If ``new_prior`` is neither a ``Prior`` nor ``None``.
+            ValueError: If ``new_prior`` is neither a ``Prior`` nor ``None``, or
+                is a ``Prior`` for a group that holds a ``Cfg``.
         """
 
+        if new_prior is not None and self._has_linked_cfg():
+            raise ValueError('Cfg parameters cannot take a prior')
         if isinstance(new_prior, (Prior, type(None))):
             changed = self._prior != new_prior
             self._prior = new_prior
@@ -230,15 +250,17 @@ class Par:
         """Link this parameter with ``other`` to keep them synchronized.
 
         After linking, setting ``val``/``frozen``/``prior``/``post`` on either
-        side propagates to every mate in the group. If either side is already
-        frozen, the entire linked component becomes frozen.
+        side propagates to every mate in the group, taking the values of ``self``.
+        If either side is already frozen, the entire linked component becomes
+        frozen. Nothing changes when the link is rejected.
 
         Args:
             other: Another ``Par`` instance to link with.
 
         Raises:
             TypeError: If ``other`` is not a ``Par``.
-            ValueError: If ``other`` is the same instance as ``self``.
+            ValueError: If ``other`` is the same instance as ``self``, or ``self``
+                has a prior and either group holds a ``Cfg``.
         """
 
         if not isinstance(other, Par):
@@ -246,6 +268,9 @@ class Par:
 
         if self is other:
             raise ValueError('cannot link itself')
+
+        if self._prior is not None and self._has_linked_cfg(other):
+            raise ValueError('cannot link a Par with a prior to a Cfg; clear the prior first')
 
         changed = other not in self.mates or self not in other.mates
         self.mates.add(other)
@@ -353,7 +378,8 @@ class Cfg(Par):
     or selected channel) rather than quantities that inference should
     estimate. They accept the same constructor signature as ``Par`` but
     ``prior`` and ``post`` are forced to ``None`` and ``frozen`` to
-    ``True``.
+    ``True``. Setting a prior or unfreezing later raises ``ValueError``,
+    also through a linked ``Par``.
     """
 
     def __init__(

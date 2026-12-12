@@ -29,6 +29,10 @@ _XSPEC_LOCK = threading.RLock()
 _REDSHIFT_LABELS = ('Redshift', 'redshift')
 # nsmax's 'redshift' is the gravitational redshift 1 + zg (XSPEC manual), not a cosmological one.
 _GRAVITATIONAL_REDSHIFT_MODELS = ('nsmax',)
+# models whose 'z' is the cosmological source redshift (XSPEC manual); jet's 'zdiss' is a radius.
+_SOURCE_Z_MODELS = ('grbcomp', 'jet', 'kerrdisk', 'zkerrbb')
+# models whose 'z' is an absorber redshift that XSPEC lets vary, so it stays a free Par.
+_ABSORBER_Z_MODELS = ('heilin', 'lyman', 'zbabs')
 
 
 __all__ = []
@@ -183,9 +187,12 @@ def state_context(xspec_state):
 def make_init(name):
     """Closure that produces the ``__init__`` for the wrapped ``XS_<name>`` class.
 
-    A native cosmological redshift parameter (``Redshift`` or ``redshift``)
-    becomes ``config['redshift']`` and is passed to XSPEC as is; models without
-    one get ``config['redshift']`` applied as an energy shift in ``func``.
+    A native cosmological redshift parameter (``Redshift``, ``redshift``, or
+    ``z`` of the source models in ``_SOURCE_Z_MODELS``) becomes
+    ``config['redshift']`` and is passed to XSPEC as is. The absorber models in
+    ``_ABSORBER_Z_MODELS`` keep ``z`` as a free ``Par`` and get no
+    ``config['redshift']``. Other models get ``config['redshift']`` applied as
+    an energy shift in ``func``.
     Switch and scale parameters without soft limits become ``Cfg`` entries,
     since a uniform prior needs both bounds.
     """
@@ -209,7 +216,8 @@ def make_init(name):
             max_value = pr.softmax
 
             self.xsmodel_plabels.append(pl)
-            if pl in _REDSHIFT_LABELS and name not in _GRAVITATIONAL_REDSHIFT_MODELS:
+            is_redshift = pl in _REDSHIFT_LABELS and name not in _GRAVITATIONAL_REDSHIFT_MODELS
+            if is_redshift or (pl == 'z' and name in _SOURCE_Z_MODELS):
                 self.xsmodel_zlabel = pl
                 self.config['redshift'] = Cfg(value)
             elif min_value is None or max_value is None:
@@ -220,7 +228,7 @@ def make_init(name):
         if self.type == 'add':
             self.params['logNorm'] = Par(0, unif(-10, 10))
 
-        if self.xsmodel_zlabel is None:
+        if self.xsmodel_zlabel is None and name not in _ABSORBER_Z_MODELS:
             self.config['redshift'] = Cfg(0)
 
     return __init__
@@ -249,7 +257,7 @@ def func(self, E, T=None, O=None):  # noqa: E741
     if scalar:
         E = E[np.newaxis]
 
-    if self.xsmodel_zlabel is None:
+    if self.xsmodel_zlabel is None and 'redshift' in self.config:
         redshift = self.config['redshift'].value
         zi = 1 + redshift
         E = E * zi

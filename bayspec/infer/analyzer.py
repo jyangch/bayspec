@@ -287,6 +287,7 @@ class SampleAnalyzer(Infer):
                 ('Data', ['Custom', 'Total']),
                 ('Model', ['Custom', 'Total']),
                 ('Statistic', ['custom_loglike', 'stat/dof']),
+                ('Weight', ['-', '-']),
                 ('Value', [best_stat, f'{best_stat:.3f}/{dof:d}']),
                 ('Bins', [npt, npt]),
             ]

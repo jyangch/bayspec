@@ -44,7 +44,8 @@ class Spectrum:
             errors: 1D array of per-channel errors; same shape as ``counts``.
             exposure: Observing exposure in seconds.
             quality: Optional quality flags; defaults to all-good zeros.
-            grouping: Optional OGIP grouping flags; defaults to all-ones.
+            grouping: Optional OGIP grouping flags; defaults to all-ones. An
+                all-zero array means ungrouped and is read as all-ones.
             backscale: Source-to-background extraction ratio.
             factor: Multiplicative ``Par`` applied during fitting.
 
@@ -74,6 +75,9 @@ class Spectrum:
         else:
             if not (np.shape(grouping) == np.shape(counts)):
                 raise ValueError('grouping must have the same shape with counts')
+            # OGIP/92-007 (Table 1): GROUPING=0 means grouping is undefined for all channels
+            if np.all(np.asarray(grouping) == 0):
+                grouping = np.ones(len(counts)).astype(int)
 
         self._counts = counts
         self._errors = errors

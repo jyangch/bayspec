@@ -871,12 +871,18 @@ class Infer:
 
     @property
     def all_stat(self):
-        """Per-pair statistic summary plus a totals row, ready for ``Info.from_dict``."""
+        """Per-unit statistic summary plus a totals row, ready for ``Info.from_dict``.
+
+        Unit rows hold the unweighted statistic and its likelihood ``Weight``; the
+        ``Total`` row is the weighted sum, marked ``weighted`` in its ``Weight``
+        cell when any weight differs from one.
+        """
 
         all_stat = OrderedDict()
         all_stat['Data'] = ['Total']
         all_stat['Model'] = ['Total']
         all_stat['Statistic'] = ['stat/dof']
+        all_stat['Weight'] = ['weighted' if self.has_nonunit_weights else '-']
         all_stat['Value'] = [f'{self.stat:.3f}/{self.dof:d}']
         all_stat['Bins'] = [self.npoint]
 
@@ -887,6 +893,7 @@ class Infer:
                 all_stat['Model'].insert(-1, mex)
                 all_stat['Statistic'].insert(-1, stat)
 
+        all_stat['Weight'] = [float(weight) for weight in self.weight_list] + all_stat['Weight']
         all_stat['Value'] = [stat for stat in self.stat_list] + all_stat['Value']
         all_stat['Bins'] = [point for point in self.npoint_list] + all_stat['Bins']
 

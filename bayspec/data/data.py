@@ -69,7 +69,8 @@ class Data:
     - ``rsp_chbin``, ``rsp_re_chbin``, ``rsp_chbin_mean``,
       ``rsp_re_chbin_mean``, ``rsp_chbin_width``, ``rsp_re_chbin_width``;
     - ``rsp_drm``, ``rsp_re_drm``, ``corr_rsp_drm``, ``corr_rsp_re_drm``,
-      ``corr_src_efficiency``/``_f64``, ``corr_bkg_efficiency``/``_f64``;
+      ``corr_src_efficiency``/``_f64``, ``corr_bkg_efficiency``/``_f64``,
+      ``corr_alpha``;
     - ``src_ctsrate``/``_error``, ``src_ctsspec``/``_error`` and their
       ``_re_`` variants; matching ``bkg_*`` and ``net_*`` families;
     - ``npoints``.
@@ -619,6 +620,11 @@ class Data:
         ]
 
     @memoized_property(lambda self: self.pvalues)
+    def corr_alpha(self):
+
+        return [unit.corr_alpha for unit in self.data.values()]
+
+    @memoized_property(lambda self: self.pvalues)
     def src_ctsrate(self):
 
         return [unit.src_ctsrate for unit in self.data.values()]
@@ -979,7 +985,7 @@ class DataUnit:
     - ``rsp_drm``/``_re_`` plus ``corr_rsp_drm``/``_re_`` -- response
       matrices (``corr_`` applies the ``rsp`` factor);
     - ``corr_src_efficiency``/``corr_bkg_efficiency`` -- efficiencies
-      multiplied by the relevant ``Par`` factor;
+      multiplied by the relevant ``Par`` factor, and their ratio ``corr_alpha``;
     - ``src_ctsrate``/``_error`` and ``src_ctsspec``/``_error`` plus
       their ``_re_`` variants; matching ``bkg_*`` and ``net_*`` families.
 
@@ -1632,7 +1638,12 @@ class DataUnit:
         return cls._get_grouping_slice(qualifying, noticing, rebining)
 
     def _resolve_grpg(self, grpg, stat, notc, qualifying, noticing):
-        """Build candidate fit grouping flags and slices."""
+        """Build candidate fit grouping flags and slices.
+
+        Raises:
+            ValueError: If no channel is both quality-good and noticed, or no
+                group is left to fit.
+        """
 
         if not np.any(np.array(qualifying) & np.array(noticing)):
             raise ValueError(
@@ -1646,6 +1657,11 @@ class DataUnit:
             else self._build_grouping(grpg, stat, qualifying, noticing)
         )
         grouping_slice = self._get_grouping_slice(qualifying, noticing, grouping)
+        if len(grouping_slice) == 0:
+            raise ValueError(
+                f'no group has all channels quality-good and noticed for notc={notc}; '
+                'a group starts at a channel with GROUPING=1, check the grouping flags'
+            )
 
         return grouping, grouping_slice
 
@@ -2253,6 +2269,16 @@ class DataUnit:
 
         return self.bkg_efficiency * self.params['bf'].value
 
+    @memoized_property(lambda self: self.pvalues[:2])
+    def corr_alpha(self):
+        """Scale background counts to the source region as the likelihood does.
+
+        Equals ``alpha * sf / bf``, so the limits below use the same background
+        rate as ``net_ctsrate`` and the fit.
+        """
+
+        return self.corr_src_efficiency / self.corr_bkg_efficiency
+
     @memoized_property(lambda self: self.pvalues[0])
     def src_ctsrate(self):
 
@@ -2382,8 +2408,8 @@ class DataUnit:
         """Return the Bayesian net-counts upper limit at confidence ``cl``.
 
         Uses the Poisson formulation with the incomplete gamma function
-        inverse; ``alpha`` accounts for the source/background exposure
-        ratio. The posterior tail is inverted through the upper regularized
+        inverse; ``corr_alpha`` scales the background to the source region,
+        including the ``sf``/``bf`` factors. The posterior tail is inverted through the upper regularized
         gamma function, which stays finite when the background exceeds the
         observed counts.
 
@@ -2395,7 +2421,7 @@ class DataUnit:
         """
 
         N = np.sum(self.src_counts)
-        B = np.sum(self.bkg_counts) * self.alpha
+        B = np.sum(self.bkg_counts) * self.corr_alpha
 
         return special.gammainccinv(N + 1, (1 - cl) * special.gammaincc(N + 1, B)) - B
 
@@ -2408,12 +2434,12 @@ class DataUnit:
 
         background = np.sum(self.bkg_counts)
 
-        return ppsig_inv(sig, background, self.alpha) - self.alpha * background
+        return ppsig_inv(sig, background, self.corr_alpha) - self.corr_alpha * background
 
     def _calc_pg_net_counts_significance_limit(self, sig):
 
-        background = np.sum(self.bkg_counts) * self.alpha
-        background_error = np.sqrt(np.sum(self.bkg_errors**2)) * self.alpha
+        background = np.sum(self.bkg_counts) * self.corr_alpha
+        background_error = np.sqrt(np.sum(self.bkg_errors**2)) * self.corr_alpha
 
         return pgsig_inv(sig, background, background_error) - background
 
@@ -2435,8 +2461,8 @@ class DataUnit:
         The inverse significance gives the total source-region count threshold;
         the expected background in that region is then subtracted. For
         ``pgstat``, the summed Gaussian background and its quadrature error are
-        scaled by ``alpha`` before calling :func:`pgsig_inv`. For
-        ``ppstat``/``cstat``, the raw off-region background and ``alpha`` are
+        scaled by ``corr_alpha`` before calling :func:`pgsig_inv`. For
+        ``ppstat``/``cstat``, the raw off-region background and ``corr_alpha`` are
         passed to :func:`ppsig_inv`. ``pstat`` is not supported because it has
         no background measurement from which to define these significances.
 
