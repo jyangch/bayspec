@@ -24,7 +24,7 @@ import astropy.io.fits as fits
 import numpy as np
 from scipy import special
 
-from ..util.group import build_grouping
+from ..util.group import build_grouping, check_grouping_thresholds
 from ..util.info import Info
 from ..util.significance import pgsig_inv, ppsig_inv
 from ..util.tools import (
@@ -318,9 +318,10 @@ class Data:
         """Dump the per-unit info table to ``<savepath>/data.json``.
 
         Args:
-            savepath: Directory path. Created if missing.
+            savepath: Directory path (``str`` or path-like). Created if missing.
         """
 
+        savepath = os.fspath(savepath)
         if not os.path.exists(savepath):
             os.makedirs(savepath)
 
@@ -372,7 +373,9 @@ class Data:
         flux_bands = []
         for name, notc, rsp in zip(self.names, self.notcs, self.rsps, strict=True):
             ph_lo, ph_hi = float(np.min(rsp.phbin)), float(np.max(rsp.phbin))
-            windows = [[float(rsp.chbin[0, 0]), float(rsp.chbin[-1, 1])]] if notc is None else notc
+            windows = (
+                [[float(np.min(rsp.chbin)), float(np.max(rsp.chbin))]] if notc is None else notc
+            )
             bands = [[max(lo, ph_lo), min(hi, ph_hi)] for lo, hi in windows]
             if any(lo >= hi for lo, hi in bands):
                 raise ValueError(
@@ -385,6 +388,9 @@ class Data:
 
     @memoized_property()
     def ebin(self):
+
+        if not self.data:
+            return np.empty((0, 2))
 
         return np.vstack([unit.ebin for unit in self.data.values()])
 
@@ -1171,7 +1177,15 @@ class DataUnit:
 
     @staticmethod
     def _load_input(value, input_cls, label):
-        """Load one input slot into ``(instance, name, file, index)``."""
+        """Load one input slot into ``(instance, name, file, index)``.
+
+        Raises:
+            TypeError: If an :class:`Auxiliary` (an ARF, with no channel axis)
+                is given for any slot but ``arf``.
+        """
+
+        if isinstance(value, Auxiliary) and label != 'arf':
+            raise TypeError(f'{label} should not be an Auxiliary (ARF); pass it as arf')
 
         if isinstance(value, input_cls):
             return value, value.name, None, None
@@ -1184,7 +1198,7 @@ class DataUnit:
         if isinstance(file_obj, BytesIO):
             name = getattr(file_obj, 'name', None)
         elif isinstance(file_obj, str):
-            name = file_obj.split('/')[-1]
+            name = os.path.basename(file_obj)
         else:
             raise ValueError(f'unsupported {label} file type')
 
@@ -1489,10 +1503,11 @@ class DataUnit:
 
     @classmethod
     def _parse_grpg(cls, value, label='grpg'):
-        """Copy a ``grpg`` rule dict, rejecting unknown keys.
+        """Copy a ``grpg`` rule dict, rejecting unknown keys and invalid values.
 
         ``label`` names the option in error messages; :meth:`_parse_rebn` reuses
-        this parser with ``label='rebn'``.
+        this parser with ``label='rebn'``. The values are checked here, before any
+        file is read, with the same rules ``build_grouping`` applies.
         """
 
         if value is None:
@@ -1506,6 +1521,13 @@ class DataUnit:
             raise ValueError(
                 f'unknown <{label}> keys {unknown_keys}; expected keys from {list(cls._GROUPING_DEFAULTS)}'
             )
+
+        rule = {**cls._GROUPING_DEFAULTS, **value}
+        if rule['method'] not in ('threshold', 'optimal'):
+            raise ValueError(f'unsupported grouping method: {rule["method"]}')
+        check_grouping_thresholds(
+            rule['min_sigma'], rule['min_evt'], rule['min_nevt'], rule['max_bin']
+        )
 
         return dict(value)
 
@@ -1961,9 +1983,10 @@ class DataUnit:
         """Dump the unit's info table to ``<savepath>/dataunit.json``.
 
         Args:
-            savepath: Directory path. Created if missing.
+            savepath: Directory path (``str`` or path-like). Created if missing.
         """
 
+        savepath = os.fspath(savepath)
         if not os.path.exists(savepath):
             os.makedirs(savepath)
 
@@ -1997,7 +2020,7 @@ class DataUnit:
                 raise ValueError('SPECTRUM extension has no table data')
 
             if src_ii is not None:
-                if 'GROUPING' in spec_data.names:
+                if any(name.upper() == 'GROUPING' for name in spec_data.names):
                     src_grpg_array = np.asarray(spec_data['GROUPING'], dtype=int)
                 else:
                     src_grpg_array = np.ones((len(spec_data), len(src_grpg)), dtype=int)
@@ -2397,7 +2420,14 @@ class DataUnit:
 
         Returns:
             Upper limit on the net counts.
+
+        Raises:
+            ValueError: If ``cl`` is outside ``(0, 1)`` or the unit is incomplete.
         """
+
+        cl = validate_scalar('cl', cl, float, gt=0, lt=1)
+        if not self.completeness:
+            raise ValueError('upper limit is unavailable for incomplete data unit')
 
         N = np.sum(self.src_counts)
         B = np.sum(self.bkg_counts) * self.corr_alpha
@@ -2444,11 +2474,13 @@ class DataUnit:
             Continuous net-count threshold; no integer rounding is applied.
 
         Raises:
-            ValueError: If ``sig`` is invalid or the unit does not use a
-                supported Poisson-source statistic.
+            ValueError: If ``sig`` is invalid, the unit is incomplete, or it
+                does not use a supported Poisson-source statistic.
         """
 
         sig = validate_scalar('sig', sig, float, gt=0)
+        if not self.completeness:
+            raise ValueError('significance limit is unavailable for incomplete data unit')
 
         calculators = {
             'ppstat': self._calc_pp_net_counts_significance_limit,

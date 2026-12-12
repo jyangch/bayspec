@@ -386,7 +386,7 @@ def phtspec_to_flux_density(E, phtspec, unit='mJy'):
     if unit not in ('mJy', 'cgs'):
         raise ValueError(f"unit must be 'mJy' or 'cgs', got {unit!r}")
 
-    F_nu_cgs = phtspec * H_PLANCK * np.asarray(E, dtype=np.float64)
+    F_nu_cgs = np.asarray(phtspec, dtype=np.float64) * H_PLANCK * np.asarray(E, dtype=np.float64)
     if np.ndim(phtspec) == 0:
         F_nu_cgs = float(F_nu_cgs)
 

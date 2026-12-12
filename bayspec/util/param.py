@@ -36,11 +36,15 @@ class Par:
             scale: ``'linear'`` or ``'log'``.
             unit: Optional unit attached to ``val``.
             frozen: If ``True``, the parameter is fixed during inference.
+
+        Raises:
+            ValueError: If ``prior`` is not a ``Prior`` or ``post`` is not a
+                ``Post`` (``None`` is accepted for both).
         """
 
         self._val = val
-        self._prior = prior
-        self._post = post
+        self._prior = self._check_slot(prior, Prior, 'prior')
+        self._post = self._check_slot(post, Post, 'post')
         self._version = 0
         self._struct_version = 0
         self._frozen = bool(frozen)
@@ -59,6 +63,17 @@ class Par:
             state.pop('frozen', None)
         state.setdefault('_struct_version', 0)
         self.__dict__.update(state)
+
+    @staticmethod
+    def _check_slot(value, slot_cls, name):
+        """Return ``value`` if it is a ``slot_cls`` or ``None``; raise ``ValueError`` otherwise."""
+
+        if not isinstance(value, (slot_cls, type(None))):
+            raise ValueError(
+                f'{name} should be {slot_cls.__name__} or None, got {type(value).__name__}'
+            )
+
+        return value
 
     @staticmethod
     def resolve_par(new_par, default, name='par'):
@@ -194,13 +209,11 @@ class Par:
 
         if new_prior is not None and self._has_linked_cfg():
             raise ValueError('Cfg parameters cannot take a prior')
-        if isinstance(new_prior, (Prior, type(None))):
-            changed = self._prior != new_prior
-            self._prior = new_prior
-            if changed:
-                self._bump_struct_version()
-        else:
-            raise ValueError(f'prior should be Prior or None, got {type(new_prior).__name__}')
+        self._check_slot(new_prior, Prior, 'prior')
+        changed = self._prior != new_prior
+        self._prior = new_prior
+        if changed:
+            self._bump_struct_version()
 
         for mate in self.mates:
             if mate.prior != self.prior:
@@ -228,10 +241,7 @@ class Par:
             ValueError: If ``new_post`` is neither a ``Post`` nor ``None``.
         """
 
-        if isinstance(new_post, (Post, type(None))):
-            self._post = new_post
-        else:
-            raise ValueError(f'post should be Post or None, got {type(new_post).__name__}')
+        self._post = self._check_slot(new_post, Post, 'post')
 
         for mate in self.mates:
             if mate.post != self.post:

@@ -38,6 +38,7 @@ _MEMOIZED_PREFIX = '_memoized_'
 _MEMOIZED_CACHE_SIZE = 10
 _MEMOIZED_PROPERTY_PREFIX = '_cached_'
 _MISSING = object()
+_PLAIN_SCALAR_TYPES = frozenset({int, float, str, np.int64, np.float64})
 
 
 def get_obj_name(obj):
@@ -274,7 +275,9 @@ def get_fingerprint(x):
           in-place modifications correctly invalidate it.
         - ``list`` / ``tuple``: recursed element-wise; the container
           type is preserved in the tag so a list and a tuple with the
-          same items produce different fingerprints.
+          same items produce different fingerprints. A flat sequence of
+          plain ``int``/``float``/``str`` scalars (the common parameter
+          value tuple) skips the recursion and gives the same result.
         - ``set`` / ``frozenset``: recursed element-wise into a
           ``frozenset``, so element order does not matter.
         - ``dict``: recursed key- and value-wise into a ``frozenset`` of
@@ -303,6 +306,8 @@ def get_fingerprint(x):
         )
 
     if isinstance(x, (list, tuple)):
+        if all(type(i) in _PLAIN_SCALAR_TYPES for i in x):
+            return (type(x).__name__, tuple(x))
         return (type(x).__name__, tuple(get_fingerprint(i) for i in x))
 
     if isinstance(x, (set, frozenset)):
@@ -476,11 +481,14 @@ def match_energy_time(E, T):
         promoted to shape ``(1,)``) and whether the inputs were scalars.
 
     Raises:
-        ValueError: If only one of ``E`` and ``T`` is a scalar, or if their
-            shapes differ.
+        ValueError: If ``T`` is or contains ``None`` (a time-dependent model
+            needs numeric times), if only one of ``E`` and ``T`` is a scalar,
+            or if their shapes differ.
     """
 
     E, T = np.asarray(E), np.asarray(T)
+    if T.dtype == object and any(t is None for t in T.ravel()):
+        raise ValueError('T is or contains None; a time-dependent model needs numeric times')
     scalar = E.ndim == 0
     if scalar != (T.ndim == 0):
         raise ValueError('E and T must both be scalars or both be arrays')

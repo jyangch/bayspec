@@ -53,7 +53,10 @@ class Spectrum:
             ValueError: If ``counts``/``errors`` shapes disagree, either is
                 not 1D, ``exposure`` is not numeric, or ``quality``/
                 ``grouping`` shapes disagree with ``counts``.
+            TypeError: If ``factor`` is neither a ``Par`` nor ``None``.
         """
+
+        counts, errors = np.asarray(counts), np.asarray(errors)
 
         if not (np.ndim(counts) == np.ndim(errors) == 1):
             raise ValueError('counts and errors must be 1D arrays')
@@ -82,10 +85,10 @@ class Spectrum:
         self._counts = counts
         self._errors = errors
         self._exposure = exposure
-        self._quality = quality
-        self._grouping = grouping
+        self._quality = np.asarray(quality)
+        self._grouping = np.asarray(grouping)
         self._backscale = backscale
-        self._factor = factor if factor is not None else Par(1, frozen=True)
+        self.factor = factor
 
     @property
     def counts(self):

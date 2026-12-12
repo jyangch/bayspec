@@ -255,7 +255,7 @@ def corner_plotly(
     Args:
         xs: 1D or 2D array-like of samples; a 2D array is treated as rows of
             observations, shape ``(nsample, nparam)``.
-        bins: Positive number of bins used for both 1D and 2D histograms.
+        bins: Number of bins (at least 2) used for both 1D and 2D histograms.
         ranges: Per-parameter ``(min, max)`` plotting ranges, or ``None`` for
             the full data range.
         weights: Optional 1D array of sample weights.
@@ -273,14 +273,14 @@ def corner_plotly(
         The assembled ``plotly.graph_objects.Figure``.
 
     Raises:
-        ValueError: If ``bins`` is not a positive integer, a level is outside
+        ValueError: If ``bins`` is not an integer of at least 2, a level is outside
             ``(0, 1)``, a quantile is outside ``[0, 1]``, or a range is empty
             or holds no samples.
     """
 
     xs = _parse_input(xs)
     nparam = xs.shape[0]
-    bins = validate_scalar('bins', bins, int, gt=0)
+    bins = validate_scalar('bins', bins, int, ge=2)
 
     if ranges is None:
         ranges = [(np.min(x), np.max(x)) for x in xs]

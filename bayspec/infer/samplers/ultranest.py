@@ -144,7 +144,11 @@ def run_ultranest(
         log_dir = savepath_prefix + 'ultranest'
         ensure_dir(log_dir, comm=comm, rank=rank)
 
-    resume_mode = ('resume' if resume else 'overwrite') if isinstance(resume, bool) else str(resume)
+    resume_mode = (
+        ('resume' if resume else 'overwrite')
+        if isinstance(resume, (bool, np.bool_))
+        else str(resume)
+    )
 
     def prior_transform_batch(u):
         return eval_prior_batch(infer, u)

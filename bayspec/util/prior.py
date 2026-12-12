@@ -13,6 +13,9 @@ Example:
 import numpy as np
 from scipy import stats
 
+_SCALAR_TYPES = (int, float)
+_LOG_SQRT_2PI = np.log(np.sqrt(2 * np.pi))
+
 
 class Prior:
     """Base wrapper around a ``scipy.stats`` frozen distribution.
@@ -39,6 +42,16 @@ class Prior:
 
         self.args = args
         self.stat = stat(*args)
+        self._set_closed_form()
+
+    def _set_closed_form(self):
+        """Cache the constants of a subclass's closed-form ``logpdf``; none here."""
+
+    def __setstate__(self, state):
+        """Restore pickled state and rebuild constants missing from older pickles."""
+
+        self.__dict__.update(state)
+        self._set_closed_form()
 
     def pdf(self, x):
         """Return the probability density evaluated at ``x``."""
@@ -138,6 +151,30 @@ class unif(Prior):
         super().__init__(stats.uniform, min, max - min)
         self.args = (min, max)
 
+    def _set_closed_form(self):
+
+        self._loc, self._scale = self.stat.args
+        self._log_scale = np.log(self._scale)
+
+    def logpdf(self, x):
+        """Return the log density at ``x``, in closed form for a scalar.
+
+        The joint log-prior calls this for every free parameter at every
+        likelihood evaluation, where the frozen ``scipy`` call costs about
+        17 us. The scalar branch repeats ``scipy.stats.uniform`` step by step
+        (standardize, closed support ``[0, 1]``, ``-log(scale)``), so it gives
+        the same bits, ``-inf`` off the support and ``NaN`` for ``NaN``.
+        """
+
+        if not isinstance(x, _SCALAR_TYPES):
+            return self.stat.logpdf(x)
+
+        z = (x - self._loc) / self._scale
+        if 0.0 <= z <= 1.0:
+            return 0.0 - self._log_scale
+
+        return np.float64(np.nan) if z != z else np.float64(-np.inf)
+
 
 class logunif(Prior):
     """Log-uniform (reciprocal) prior on ``[min, max]``."""
@@ -172,9 +209,38 @@ class norm(Prior):
         Args:
             loc: Mean of the distribution.
             scale: Standard deviation of the distribution.
+
+        Raises:
+            ValueError: If ``loc`` is not finite or ``scale`` is not finite and positive.
         """
 
+        if not (np.isfinite(loc) and np.isfinite(scale) and scale > 0):
+            raise ValueError(
+                f'normal prior needs finite loc and finite scale > 0, got ({loc}, {scale})'
+            )
         super().__init__(stats.norm, loc, scale)
+
+    def _set_closed_form(self):
+
+        self._loc, self._scale = self.stat.args
+        self._log_scale = np.log(self._scale)
+
+    def logpdf(self, x):
+        r"""Return the log density at ``x``, in closed form for a scalar.
+
+        Same reason and guarantee as :meth:`unif.logpdf`: the scalar branch
+        repeats ``scipy.stats.norm`` step by step,
+        :math:`-z^2/2 - \ln\sqrt{2\pi} - \ln(\mathrm{scale})` with
+        :math:`z = (x - \mathrm{loc}) / \mathrm{scale}`, so it gives the same bits.
+        """
+
+        if not isinstance(x, _SCALAR_TYPES):
+            return self.stat.logpdf(x)
+
+        z = (x - self._loc) / self._scale
+
+        # z * z, not z**2: numpy squares by multiplication, Python's pow can differ by 1 ulp
+        return (-(z * z) / 2.0 - _LOG_SQRT_2PI) - self._log_scale
 
 
 class lognorm(Prior):

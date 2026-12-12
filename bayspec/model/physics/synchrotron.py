@@ -10,6 +10,7 @@ import numba as nb
 import numpy as np
 
 from .electrons import (
+    NORM_MODES,
     _is_valid_grid_count,
     _solve_electrons_on_support_nb,
     convert_injection_norm,
@@ -393,12 +394,14 @@ def calc_uzsync_electrons(
     )
 
     t_arr = np.asarray(t_obs, dtype=np.float64)
+    if t_arr.ndim > 1:
+        raise ValueError(f't_obs must be a scalar or 1-D array, got ndim={t_arr.ndim}')
     scalar = t_arr.ndim == 0
     if scalar:
         t_arr = t_arr[np.newaxis]
 
-    if np.any(t_arr <= 0.0):
-        raise ValueError('t_obs must be strictly positive')
+    if not np.all(np.isfinite(t_arr) & (t_arr > 0.0)):
+        raise ValueError('t_obs must be finite and strictly positive')
 
     R_targets = convert_tobs_to_radius(t_arr, float(Gamma), float(redshift), float(r_start))
     gamma_grid, _, Ne_grid, N_below = solve_electron_distribution(
@@ -1441,9 +1444,13 @@ def calc_eatssync_electrons(
         raise ValueError(f'norm_val must be finite and >= 0, got {norm_val}')
 
     c_arr = np.asarray(coord, dtype=np.float64)
+    if c_arr.ndim > 1:
+        raise ValueError(f'{coord_type} must be a scalar or 1-D array, got ndim={c_arr.ndim}')
     scalar = c_arr.ndim == 0
     if scalar:
         c_arr = c_arr[np.newaxis]
+    if not np.all(np.isfinite(c_arr)):
+        raise ValueError(f'{coord_type} must be finite')
 
     Gamma_f = float(Gamma)
     beta = float(np.sqrt(1.0 - 1.0 / (Gamma_f * Gamma_f)))
@@ -1563,6 +1570,9 @@ def calc_eatssync_phtspec(
     Raises:
         ValueError: If ``norm_mode`` is not ``'rate'``, ``'Q0_cm'`` or ``'Q0_s'``.
     """
+
+    if norm_mode not in NORM_MODES:
+        raise ValueError(f'norm_mode must be one of {NORM_MODES}, got {norm_mode!r}')
 
     E_flat, t_flat, valid, shape, scalar = _flatten_epoch_inputs(E, t_obs)
     if E_flat.size == 0:

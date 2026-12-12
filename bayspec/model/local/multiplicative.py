@@ -267,14 +267,14 @@ class redden(Multiplicative):
         if scalar:
             E = E[np.newaxis]
 
-        if ebv < 0 or rv <= 0 or lyman_limit <= 0:
+        if not (ebv >= 0 and rv > 0 and lyman_limit > 0):
             fracspec = np.full_like(E, np.nan, dtype=float)
             return fracspec[0] if scalar else fracspec
 
         lam_angstrom = HC_KEV_ANGSTROM / E
         above_lyman_limit = lam_angstrom >= lyman_limit
 
-        fracspec = np.ones_like(E, dtype=float)
+        fracspec = np.where(np.isnan(E), np.nan, 1.0)
         if not np.any(above_lyman_limit):
             return fracspec[0] if scalar else fracspec
 
@@ -363,7 +363,7 @@ class zdust(Multiplicative):
 
         rv = self._STANDARD_RV[method] if rv is None else rv
 
-        if ebv < 0 or rv <= 0 or redshift < 0 or lyman_limit <= 0:
+        if not (ebv >= 0 and rv > 0 and redshift >= 0 and lyman_limit > 0):
             fracspec = np.full_like(E, np.nan, dtype=float)
             return fracspec[0] if scalar else fracspec
 
@@ -372,7 +372,7 @@ class zdust(Multiplicative):
         lam_angstrom = HC_KEV_ANGSTROM / E
         above_lyman_limit = lam_angstrom >= lyman_limit
 
-        fracspec = np.ones_like(E, dtype=float)
+        fracspec = np.where(np.isnan(E), np.nan, 1.0)
         if not np.any(above_lyman_limit):
             return fracspec[0] if scalar else fracspec
 
@@ -387,8 +387,8 @@ class zdust(Multiplicative):
 class tinvabs(Multiplicative):
     r"""Exponentially-decaying absorption column :math:`N_H(T) = N_{H,0} e^{-T/\tau}`.
 
-    Delegates the energy-dependent absorption to an inner :class:`tbabs`
-    while updating its :math:`N_H` per unique ``T`` value.
+    Uses the cross section of an inner :class:`tbabs` (without changing its
+    parameters), so the transmission is :math:`\exp(-N_H(T) \, \sigma(E))`.
     """
 
     def __init__(self):
@@ -425,8 +425,6 @@ class tinvabs(Multiplicative):
         NH0 = self.params[r'$N_{H,0}$'].value
         tau = self.params[r'$\tau$'].value
 
-        self.tbabs.config['redshift'].val = redshift
-
         if T is None:
             raise ValueError(f'T is required for {self.expr}')
         E, T, scalar = match_energy_time(E, T)
@@ -435,14 +433,9 @@ class tinvabs(Multiplicative):
             fracspec = np.full_like(E, np.nan, dtype=float)
             return fracspec[0] if scalar else fracspec
 
-        fracspec = np.zeros_like(E, dtype=float)
-
-        for Ti in np.unique(T):
-            idx = Ti == T
-            NH = NH0 * np.exp(-Ti / tau)
-
-            self.tbabs.params[r'$N_H$'].val = NH
-            fracspec[idx] = self.tbabs.func(np.asarray(E[idx], dtype=float))
+        sigma = self.tbabs._get_cached_sigma(np.asarray(E, dtype=float), redshift)
+        NH = NH0 * np.exp(-np.asarray(T, dtype=float) / tau)
+        fracspec = np.exp(-NH * sigma)
 
         return fracspec[0] if scalar else fracspec
 

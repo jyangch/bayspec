@@ -1189,11 +1189,19 @@ class ModelPlot:
                 the peak, with a factor-two headroom.
 
         Raises:
-            ValueError: If ``ploter`` or ``style`` is not supported.
+            ValueError: If ``ploter`` or ``style`` is not supported, or
+                ``yrange`` is not a finite ``(ymin, ymax)`` with ``0 < ymin < ymax``
+                (the y-axis is logarithmic).
         """
 
         _check_ploter(ploter)
         _, ylabel = _get_style_entry(style, _MODEL_STYLES)
+        if yrange is not None:
+            ymin, ymax = (float(value) for value in yrange)
+            if not (np.isfinite(ymax) and 0 < ymin < ymax):
+                raise ValueError(
+                    f'yrange should satisfy 0 < ymin < ymax on the log axis, got {yrange}'
+                )
 
         self.ploter = ploter
         self.style = style

@@ -75,14 +75,14 @@ def abund(val=None):
 
     Args:
         val: One of ``'angr'``, ``'aspl'``, ``'feld'``, ``'aneb'``,
-            ``'grsa'``, ``'wilm'``, ``'lodd'``, ``'lpgp'``. ``None``
-            returns the current table.
+            ``'grsa'``, ``'wilm'``, ``'lodd'``, ``'lpgp'``, ``'lpgs'``.
+            ``None`` returns the current table.
 
     Raises:
         ValueError: If ``val`` is not in the allowed list.
     """
 
-    allowed_abund = ['angr', 'aspl', 'feld', 'aneb', 'grsa', 'wilm', 'lodd', 'lpgp']
+    allowed_abund = ['angr', 'aspl', 'feld', 'aneb', 'grsa', 'wilm', 'lodd', 'lpgp', 'lpgs']
     with _XSPEC_LOCK:
         if val is None:
             return xsp.abundance()
@@ -147,12 +147,16 @@ __all__.append('cosmo')
 def capture_state():
     """Snapshot the abundance, cross-section, and cosmology settings.
 
+    The three reads hold the XSPEC lock together, so another thread cannot
+    change a table between them.
+
     Returns:
         ``(abund, xsect, cosmo)``, or ``None`` if the settings cannot be read.
     """
 
     try:
-        return (abund(), xsect(), dict(cosmo()))
+        with _XSPEC_LOCK:
+            return (abund(), xsect(), dict(cosmo()))
     except Exception:  # NOTE: an unreadable state must not block pickling or posterior snapshots
         return None
 
@@ -172,12 +176,16 @@ def apply_state(xspec_state):
 
 @contextmanager
 def state_context(xspec_state):
-    """Apply ``xspec_state`` while holding the XSPEC lock, then restore the previous one."""
+    """Apply ``xspec_state`` while holding the XSPEC lock, then restore the previous one.
+
+    The previous state is restored even when applying ``xspec_state`` fails
+    part-way, so an invalid snapshot cannot leave a changed table behind.
+    """
 
     with _XSPEC_LOCK:
         prev = capture_state()
-        apply_state(xspec_state)
         try:
+            apply_state(xspec_state)
             yield
         finally:
             if prev is not None:

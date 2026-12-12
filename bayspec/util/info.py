@@ -5,6 +5,7 @@ lists, a header-plus-rows ``list``, and a list of row dicts -- and renders
 the result as text or HTML for CLI and notebook display.
 """
 
+import numpy as np
 from tabulate import tabulate
 
 
@@ -83,7 +84,7 @@ class Info:
         """
 
         return {
-            key: [f'{v:.3f}' if isinstance(v, float) else str(v) for v in values]
+            key: [f'{v:.3f}' if isinstance(v, (float, np.floating)) else str(v) for v in values]
             for key, values in self.data_dict.items()
         }
 
@@ -176,6 +177,9 @@ class Info:
     def list_to_list_dict(data_list):
         """Convert a header-plus-rows list into a list of row dictionaries."""
 
+        if not data_list:
+            return []
+
         keys = data_list[0]
 
         return [dict(zip(keys, item, strict=False)) for item in data_list[1:]]
@@ -184,6 +188,9 @@ class Info:
     def list_dict_to_dict(list_dict):
         """Convert a list of row dictionaries into a column-major dict."""
 
+        if not list_dict:
+            return {}
+
         keys = list(list_dict[0].keys())
         values = [[item[key] for item in list_dict] for key in keys]
 
@@ -191,11 +198,17 @@ class Info:
 
     @staticmethod
     def list_dict_to_list(list_dict):
-        """Convert a list of row dictionaries into a header-plus-rows list."""
+        """Convert a list of row dictionaries into a header-plus-rows list.
+
+        Rows are read by the first row's keys, so key order may differ per row.
+        """
+
+        if not list_dict:
+            return []
 
         keys = list(list_dict[0].keys())
 
-        values = [list(item.values()) for item in list_dict]
+        values = [[row[key] for key in keys] for row in list_dict]
 
         return [keys, *values]
 

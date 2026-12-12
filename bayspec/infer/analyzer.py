@@ -111,6 +111,7 @@ class SampleAnalyzer(Infer):
     sample_attribute = None
     analyzer_type = 'Sample Analysis Results'
     save_prefix = 'sample'
+    _INFER_TYPE = Infer
     _REPLAY_EXTRA_VIEWS = frozenset(
         {
             'residual',
@@ -138,7 +139,8 @@ class SampleAnalyzer(Infer):
                 stored under :attr:`sample_attribute`.
 
         Raises:
-            TypeError: If ``infer`` is not an :class:`Infer`.
+            TypeError: If ``infer`` is not an instance of the class's
+                ``_INFER_TYPE`` (:class:`Infer` here).
             AttributeError/ValueError: If the sample matrix is missing
                 or has the wrong shape.
         """
@@ -259,8 +261,9 @@ class SampleAnalyzer(Infer):
         if copy_posts:
             self._posts = [pr.post for pr in self._free_par.values()]
         self._live_data = list(live_infer.Data)
+        # deep copy: the rebn getter returns the unit's own dict, which a caller may edit
         self._synced_rebn = {
-            (i, key): unit.rebn
+            (i, key): copy.deepcopy(unit.rebn)
             for i, data in enumerate(self._live_data)
             for key, unit in data.data.items()
         }
@@ -406,13 +409,14 @@ class SampleAnalyzer(Infer):
         """Absorb ``new_infer``, then load its sample matrix and wire up posteriors.
 
         Raises:
-            TypeError: If ``new_infer`` is not an :class:`Infer`.
+            TypeError: If ``new_infer`` is not an instance of ``_INFER_TYPE``,
+                so a Posterior cannot be rebound to a MaxLikeFit or the reverse.
             AttributeError/ValueError: If the sample matrix is missing or
                 has the wrong shape.
         """
 
-        if not isinstance(new_infer, Infer):
-            raise TypeError('expected an instance of Infer')
+        if not isinstance(new_infer, self._INFER_TYPE):
+            raise TypeError(f'expected an instance of {self._INFER_TYPE.__name__}')
 
         new_infer._sync_free()
 
@@ -876,7 +880,7 @@ class SampleAnalyzer(Infer):
         """Dump summary tables and a machine-readable IC bundle.
 
         Args:
-            savepath: Directory path. Created if missing.
+            savepath: Directory path (``str`` or path-like). Created if missing.
         """
 
         savepath = os.fspath(savepath)
@@ -937,6 +941,7 @@ class Posterior(SampleAnalyzer):
     sample_attribute = 'posterior_sample'
     analyzer_type = 'Posterior Results'
     save_prefix = 'post'
+    _INFER_TYPE = BayesInfer
 
     def __init__(self, infer):
         """Absorb a :class:`BayesInfer` and attach its ``posterior_sample``.
@@ -944,9 +949,6 @@ class Posterior(SampleAnalyzer):
         Raises:
             TypeError: If ``infer`` is not a :class:`BayesInfer`.
         """
-
-        if not isinstance(infer, BayesInfer):
-            raise TypeError('expected an instance of BayesInfer')
 
         super().__init__(infer)
 
@@ -1044,7 +1046,8 @@ class Posterior(SampleAnalyzer):
                 estimate it.
 
         Raises:
-            ValueError: If ``scale`` is not one of the ArviZ scales.
+            ValueError: If ``scale`` is not one of the ArviZ scales, or there
+                are fewer than 2 posterior samples.
         """
 
         import arviz as az
@@ -1060,6 +1063,8 @@ class Posterior(SampleAnalyzer):
         scale_value = {'log': 1, 'negative_log': -1, 'deviance': -2}[scale]
 
         n_samples, n_data_points = loglike.shape
+        if n_samples < 2:
+            raise ValueError(f'LOO needs at least 2 posterior samples, got {n_samples}')
         nearly_constant = np.ptp(loglike, axis=0) <= np.sqrt(np.finfo(float).eps)
         psis_failed = np.zeros(n_data_points, dtype=bool)
         loo_i_values = np.empty(n_data_points, dtype=float)
@@ -1236,18 +1241,7 @@ class Bootstrap(SampleAnalyzer):
     sample_attribute = 'bootstrap_sample'
     analyzer_type = 'Bootstrap Results'
     save_prefix = 'boot'
-
-    def __init__(self, infer):
-        """Absorb a :class:`MaxLikeFit` and attach its ``bootstrap_sample``.
-
-        Raises:
-            TypeError: If ``infer`` is not a :class:`MaxLikeFit`.
-        """
-
-        if not isinstance(infer, MaxLikeFit):
-            raise TypeError('expected an instance of MaxLikeFit')
-
-        super().__init__(infer)
+    _INFER_TYPE = MaxLikeFit
 
     def _capture_stat_snapshot(self):
         """Freeze the fit-statistic table at the fitted point ``par_truth``."""

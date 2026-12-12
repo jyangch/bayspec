@@ -158,6 +158,12 @@ class Infer:
         if hasattr(self, 'Model') and hasattr(self, 'Data'):
             self._struct_snapshot = self._get_struct_state()
 
+    def _require_free_params(self):
+        """Raise ``ValueError`` before a fit or sampler run that has no free parameter."""
+
+        if self._free_nparams < 1:
+            raise ValueError('no free parameters to fit; unfreeze at least one parameter')
+
     def _extract(self):
 
         self.Data = [pair[0] for pair in self.pairs]
@@ -213,7 +219,7 @@ class Infer:
 
     @property
     def cdicts(self):
-        """Mapping from every model expression to its ``cdicts`` dictionary."""
+        """Mapping from every model and data expression to its ``cdicts`` dictionary."""
 
         return OrderedDict([(md.expr, md.cdicts) for md in (self.Model + self.Data)])
 
@@ -485,11 +491,14 @@ class Infer:
 
     @classmethod
     def _build_par_columns(cls, rows, *extra_hidden):
-        """Turn parameter rows into display columns, dropping internal bookkeeping."""
+        """Turn parameter rows into display columns, dropping internal bookkeeping.
+
+        An empty ``rows`` (no parameters) gives an empty table.
+        """
 
         columns = Info.list_dict_to_dict(rows)
         for key in (*cls._HIDDEN_PAR_COLUMNS, *extra_hidden):
-            del columns[key]
+            columns.pop(key, None)
 
         return columns
 
@@ -538,9 +547,10 @@ class Infer:
         """Dump config and parameter tables under ``savepath``.
 
         Args:
-            savepath: Directory path. Created if missing.
+            savepath: Directory path (``str`` or path-like). Created if missing.
         """
 
+        savepath = os.fspath(savepath)
         if not os.path.exists(savepath):
             os.makedirs(savepath)
 
@@ -797,11 +807,17 @@ class Infer:
                 'Assign par.prior (or freeze the parameter) first.'
             )
 
+    @staticmethod
+    def _stack_per_unit(values, dtype=float):
+        """Concatenate per-pair unit arrays; no pairs gives an empty array."""
+
+        return np.hstack(values) if values else np.empty(0, dtype=dtype)
+
     @property
     def weight_list(self):
         """Concatenated per-unit weights across every pair."""
 
-        return np.hstack([pair.weight_list for pair in self.Pair])
+        return self._stack_per_unit([pair.weight_list for pair in self.Pair])
 
     @property
     def has_nonunit_weights(self):
@@ -831,7 +847,7 @@ class Infer:
     def stat_list(self):
         """Concatenated per-unit statistic across every pair."""
 
-        return np.hstack([pair.stat_list for pair in self.Pair])
+        return self._stack_per_unit([pair.stat_list for pair in self.Pair])
 
     @property
     def stat(self):
@@ -855,13 +871,13 @@ class Infer:
     def npoint_list(self):
         """Concatenated per-unit point counts across every pair."""
 
-        return np.hstack([pair.npoint_list for pair in self.Pair])
+        return self._stack_per_unit([pair.npoint_list for pair in self.Pair], dtype=int)
 
     @property
     def npoint(self):
         """Total number of fitted data points across every pair."""
 
-        return np.sum([pair.npoint for pair in self.Pair])
+        return int(np.sum([pair.npoint for pair in self.Pair], dtype=int))
 
     @property
     def dof(self):
@@ -875,15 +891,25 @@ class Infer:
 
         Unit rows hold the unweighted statistic and its likelihood ``Weight``; the
         ``Total`` row is the weighted sum, marked ``weighted`` in its ``Weight``
-        cell when any weight differs from one.
+        cell when any weight differs from one. The model is convolved once: the
+        total is summed from the unit values rather than read from :attr:`stat`.
         """
+
+        stat_list = self.stat_list
+        weight_list = self.weight_list
+        total_stat = np.sum(
+            [
+                Pair._apply_weight(stat, weight)
+                for stat, weight in zip(stat_list, weight_list, strict=True)
+            ]
+        )
 
         all_stat = OrderedDict()
         all_stat['Data'] = ['Total']
         all_stat['Model'] = ['Total']
         all_stat['Statistic'] = ['stat/dof']
         all_stat['Weight'] = ['weighted' if self.has_nonunit_weights else '-']
-        all_stat['Value'] = [f'{self.stat:.3f}/{self.dof:d}']
+        all_stat['Value'] = [f'{total_stat:.3f}/{self.dof:d}']
         all_stat['Bins'] = [self.npoint]
 
         for dt, mo in zip(self.Data, self.Model, strict=False):
@@ -893,8 +919,8 @@ class Infer:
                 all_stat['Model'].insert(-1, mex)
                 all_stat['Statistic'].insert(-1, stat)
 
-        all_stat['Weight'] = [float(weight) for weight in self.weight_list] + all_stat['Weight']
-        all_stat['Value'] = [stat for stat in self.stat_list] + all_stat['Value']
+        all_stat['Weight'] = [float(weight) for weight in weight_list] + all_stat['Weight']
+        all_stat['Value'] = [stat for stat in stat_list] + all_stat['Value']
         all_stat['Bins'] = [point for point in self.npoint_list] + all_stat['Bins']
 
         return all_stat
@@ -939,7 +965,7 @@ class Infer:
         )
 
     def at_par(self, theta):
-        """Write free-parameter values from the 1-indexed sequence ``theta``."""
+        """Write free-parameter values from ``theta``, in :attr:`free_par` order."""
 
         free_par = self.free_par
         if len(theta) != len(free_par):
@@ -1006,14 +1032,21 @@ class Infer:
             cube: Array-like of length :attr:`free_nparams` in ``[0, 1]``.
 
         Returns:
-            Transformed parameter vector of the same length.
+            Transformed float parameter vector of the same length.
+
+        Raises:
+            ValueError: If ``cube`` is not a 1-D sequence of :attr:`free_nparams` values.
         """
 
         if self.prior_transform_func is None:
             free_par = self.free_par
-            theta = np.array(cube)
+            theta = np.array(cube, dtype=float)
+            if theta.shape != (len(free_par),):
+                raise ValueError(
+                    f'Expected a cube of {len(free_par)} free parameter values, got shape {theta.shape}.'
+                )
 
-            for i, cui in enumerate(cube):
+            for i, cui in enumerate(theta):
                 theta[i] = free_par[i + 1].prior.ppf(cui)
 
             return theta

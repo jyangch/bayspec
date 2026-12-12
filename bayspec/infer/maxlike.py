@@ -204,6 +204,7 @@ class MaxLikeFit(Infer):
         )
 
         if savepath is not None:
+            savepath = os.fspath(savepath)
             os.makedirs(savepath, exist_ok=True)
             savepath_prefix = savepath + '/1-'
             np.savetxt(savepath_prefix + 'bootstrap_sample.txt', self.bootstrap_sample)
@@ -286,9 +287,9 @@ class MaxLikeFit(Infer):
             A :class:`~bayspec.infer.analyzer.Bootstrap`.
 
         Raises:
-            ValueError: With :attr:`prior_penalty`, if :attr:`logprior_func` is
-                set or a free parameter has a prior other than ``unif`` or
-                ``norm``.
+            ValueError: If no parameter is free, or, with :attr:`prior_penalty`,
+                if :attr:`logprior_func` is set or a free parameter has a prior
+                other than ``unif`` or ``norm``.
         """
 
         import re
@@ -296,6 +297,7 @@ class MaxLikeFit(Infer):
         import lmfit
 
         self._rebuild_free_caches()
+        self._require_free_params()
 
         if self.prior_penalty and self.logprior_func is not None:
             raise ValueError(
@@ -368,9 +370,13 @@ class MaxLikeFit(Infer):
 
         Returns:
             A :class:`~bayspec.infer.analyzer.Bootstrap`.
+
+        Raises:
+            ValueError: If no parameter is free.
         """
 
         self._rebuild_free_caches()
+        self._require_free_params()
 
         ranges = self._get_fit_ranges()
         minuit = self._make_minuit(self._clip_start_values(ranges), ranges)
@@ -416,7 +422,10 @@ class MaxLikeFit(Infer):
         to their values before the scan.
 
         Args:
-            label: Free-parameter label, as in :attr:`free_plabels`.
+            label: Free-parameter label, as in :attr:`free_plabels`, or an
+                indexed label from :attr:`free_indexed_plabels` (such as
+                ``'p2(log$A$)'``), which is required when two free
+                parameters share a label.
             values: Values of that parameter, in scan order.
             ncall: Approximate migrad call budget per point.
 
@@ -425,16 +434,28 @@ class MaxLikeFit(Infer):
             ``-2 ln L - 2 ln prior`` with :attr:`prior_penalty`.
 
         Raises:
-            ValueError: If ``label`` is not a free parameter.
+            ValueError: If ``label`` is not a free parameter, or is a plain
+                label shared by several free parameters.
         """
 
         self._rebuild_free_caches()
 
-        if label not in self.free_plabels:
+        indexed_plabels = self.free_indexed_plabels
+        if label in indexed_plabels:
+            profile_idx = indexed_plabels.index(label)
+        elif self.free_plabels.count(label) == 1:
+            profile_idx = self.free_plabels.index(label)
+        elif label in self.free_plabels:
+            matches = [
+                indexed
+                for plain, indexed in zip(self.free_plabels, indexed_plabels, strict=True)
+                if plain == label
+            ]
+            raise ValueError(f'{label} names several free parameters; pass one of {matches}')
+        else:
             raise ValueError(f'{label} is not a free parameter')
 
         theta_before = list(self.free_pvalues)
-        profile_idx = self.free_plabels.index(label)
         profile_name = self.clean_free_indexed_plabels[profile_idx]
 
         ranges = self._get_fit_ranges()

@@ -4,6 +4,7 @@ import numpy as np
 from scipy.special import xlogy
 
 from .significance import pgsig, ppsig
+from .tools import validate_scalar
 
 _POISSON_STATS = ('pstat', 'cstat', 'ppstat')
 _GAUSSIAN_STATS = ('gstat', 'chi2')
@@ -103,24 +104,24 @@ def calculate_optimal_bin_widths(rsp_fwhm, src_cts, valid=None):
     Selected channels share one resolution-element count. Local FWHM windows
     stay within contiguous valid runs, in original channel coordinates. With
     all channels valid, the calculation reproduces HEASP. Excluded channels
-    receive a neutral width of one.
+    receive a neutral width of one, so their FWHM and counts are not checked.
     """
 
     rsp_fwhm = np.asarray(rsp_fwhm, dtype=float)
     src_cts = np.asarray(src_cts)
 
-    if not np.all(np.isfinite(rsp_fwhm)):
-        raise ValueError('FWHM must be finite for optimal grouping')
-    if np.any(rsp_fwhm <= 0):
-        raise ValueError('FWHM must be positive for optimal grouping')
     if len(rsp_fwhm) != len(src_cts):
         raise ValueError('FWHM and counts must have the same length')
-    if not np.all(np.isfinite(src_cts)):
-        raise ValueError('counts must be finite for optimal grouping')
-
     valid = np.ones(len(src_cts), dtype=bool) if valid is None else np.asarray(valid, dtype=bool)
     if valid.shape != rsp_fwhm.shape:
         raise ValueError('valid and FWHM must have the same length and shape')
+
+    if not np.all(np.isfinite(rsp_fwhm[valid])):
+        raise ValueError('FWHM must be finite for optimal grouping')
+    if np.any(rsp_fwhm[valid] <= 0):
+        raise ValueError('FWHM must be positive for optimal grouping')
+    if not np.all(np.isfinite(src_cts[valid])):
+        raise ValueError('counts must be finite for optimal grouping')
 
     n_res = 1.0 + np.sum(1.0 / rsp_fwhm[valid])
     log_n_res = np.log(n_res)
@@ -311,6 +312,18 @@ def _flag_bins(bins, nchan):
     return grouping
 
 
+def check_grouping_thresholds(min_sigma=None, min_evt=None, min_nevt=None, max_bin=None):
+    """Raise ``ValueError`` unless every grouping threshold is ``None`` or valid.
+
+    ``min_sigma``, ``min_evt`` and ``min_nevt`` must be finite reals and
+    ``max_bin`` an integer of at least 1.
+    """
+
+    for name, value in (('min_sigma', min_sigma), ('min_evt', min_evt), ('min_nevt', min_nevt)):
+        validate_scalar(name, value, float, allow_none=True)
+    validate_scalar('max_bin', max_bin, int, allow_none=True, ge=1)
+
+
 def _parse_grouping_inputs(src_cts, bkg_cts, bkg_err, src_err, valid, max_bin, stat):
     """Return the grouping inputs as arrays with ``None`` options resolved.
 
@@ -377,10 +390,11 @@ def build_threshold_grouping(
         Integer OGIP grouping flags, one per channel.
 
     Raises:
-        ValueError: If ``stat`` is unsupported, or ``src_err`` is missing for
-            ``min_sigma`` with a Gaussian statistic.
+        ValueError: If a threshold or ``stat`` is invalid, or ``src_err`` is
+            missing for ``min_sigma`` with a Gaussian statistic.
     """
 
+    check_grouping_thresholds(min_sigma, min_evt, min_nevt, max_bin)
     src_cts, bkg_cts, bkg_err, src_err, valid, max_bin, stat = _parse_grouping_inputs(
         src_cts, bkg_cts, bkg_err, src_err, valid, max_bin, stat
     )
@@ -449,11 +463,12 @@ def build_optimal_threshold_grouping(
         Integer OGIP grouping flags, one per channel.
 
     Raises:
-        ValueError: If ``max_bin`` is smaller than an optimal bin width, if
-            ``stat`` is unsupported, or ``src_err`` is missing for
-            ``min_sigma`` with a Gaussian statistic.
+        ValueError: If a threshold or ``stat`` is invalid, if ``max_bin`` is
+            smaller than an optimal bin width, or if ``src_err`` is missing
+            for ``min_sigma`` with a Gaussian statistic.
     """
 
+    check_grouping_thresholds(min_sigma, min_evt, min_nevt, max_bin)
     src_cts, bkg_cts, bkg_err, src_err, valid, max_bin, stat = _parse_grouping_inputs(
         src_cts, bkg_cts, bkg_err, src_err, valid, max_bin, stat
     )

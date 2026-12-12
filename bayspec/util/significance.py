@@ -16,29 +16,28 @@ __all__ = ['pgsig', 'pgsig_inv', 'ppsig', 'ppsig_inv']
 
 
 def _broadcast_to_n(value, n_arr, name):
-    """Broadcast a scalar or length-``n`` array to the length of ``n_arr``.
+    """Broadcast a scalar or array to the shape of ``n_arr``.
 
     Args:
-        value: Scalar or 1D array.
-        n_arr: Reference 1D array whose length defines ``n``.
+        value: Scalar or array broadcastable to ``n_arr``.
+        n_arr: Reference array whose shape the result takes.
         name: Label used in the error message.
 
     Returns:
-        A 1D float array of the same length as ``n_arr``.
+        A float array with the shape of ``n_arr``.
 
     Raises:
-        ValueError: If ``value`` is neither size 1 nor size ``n``.
+        ValueError: If ``value`` does not broadcast to the shape of ``n_arr``.
     """
 
     value_arr = np.array(value, dtype=float, ndmin=1)
 
-    if value_arr.size == 1:
-        return np.full(n_arr.shape[0], value_arr.item())
-
-    if value_arr.shape[0] != n_arr.shape[0]:
-        raise ValueError(f'{name} must have size 1 or {n_arr.shape[0]}, got {value_arr.shape[0]}')
-
-    return value_arr
+    try:
+        return np.broadcast_to(value_arr, n_arr.shape).copy()
+    except ValueError:
+        raise ValueError(
+            f'{name} must have size 1 or {n_arr.shape[0]}, got {value_arr.shape[0]}'
+        ) from None
 
 
 def pgsig(n, b, sigma):
@@ -59,8 +58,8 @@ def pgsig(n, b, sigma):
 
     Raises:
         ValueError: If any input is not finite, ``n`` is negative,
-            ``sigma`` is not positive, or ``b`` or ``sigma`` has neither size 1
-            nor the size of ``n``. A negative ``b`` is accepted, since a
+            ``sigma`` is not positive, or ``b`` or ``sigma`` does not broadcast
+            to the shape of ``n``. A negative ``b`` is accepted, since a
             fitted Gaussian background can dip below zero.
     """
 
@@ -184,8 +183,8 @@ def ppsig(n, b, alpha, sigma=0, k=0):
     Raises:
         ValueError: If any input is not finite, ``n`` or ``b`` is negative,
             ``alpha`` is not positive, ``sigma`` or ``k`` is negative, or
-            ``b``, ``alpha``, ``sigma`` or ``k`` has neither size 1 nor the
-            size of ``n``.
+            ``b``, ``alpha``, ``sigma`` or ``k`` does not broadcast to the
+            shape of ``n``.
     """
 
     n_ = np.array(n, dtype=float, ndmin=1)
@@ -212,7 +211,7 @@ def ppsig(n, b, alpha, sigma=0, k=0):
 
     sign = np.where(n_ >= alpha_ * b_, 1, -1)
 
-    res = np.zeros(n_.shape[0], dtype=float)
+    res = np.zeros(n_.shape, dtype=float)
 
     idx_lima = (sigma_ == 0) & (k_ == 0)
 

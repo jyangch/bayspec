@@ -1396,6 +1396,8 @@ class hlecpl(Additive):
     def func(self, E, T, O=None):  # noqa: E741
         """Return the time-dependent HLE cutoff-power-law at ``(E, T)``.
 
+        Returns NaN when ``tc <= t0`` or ``alpha <= -2`` (no peak), as ``cpl`` does.
+
         Raises:
             ValueError: If ``T`` is None or does not match ``E``.
         """
@@ -1416,7 +1418,7 @@ class hlecpl(Additive):
             raise ValueError(f'T is required for {self.expr}')
         E, T, scalar = match_energy_time(E, T)
 
-        if tc <= t0:
+        if tc <= t0 or alpha <= -2:
             return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
 
         phtspec = np.full_like(E, np.nan, dtype=float)

@@ -56,7 +56,10 @@ class Response:
 
         Raises:
             ValueError: If the shape invariants above are violated.
+            TypeError: If ``ra``, ``dec`` or ``factor`` is neither a ``Par`` nor ``None``.
         """
+
+        chbin, phbin, drm = np.asarray(chbin), np.asarray(phbin), np.asarray(drm)
 
         if not (np.ndim(chbin) == np.ndim(phbin) == np.ndim(drm) == 2):
             raise ValueError('chbin, phbin and drm must be 2D arrays')
@@ -70,9 +73,9 @@ class Response:
         self._chbin = chbin
         self._phbin = phbin
         self._drm = drm
-        self._ra = ra if ra is not None else Par(0, frozen=True)
-        self._dec = dec if dec is not None else Par(0, frozen=True)
-        self._factor = factor if factor is not None else Par(1, frozen=True)
+        self._ra = Par.resolve_par(ra, Par(0, frozen=True), 'ra')
+        self._dec = Par.resolve_par(dec, Par(0, frozen=True), 'dec')
+        self._factor = Par.resolve_par(factor, Par(1, frozen=True), 'factor')
 
     @staticmethod
     def _read_matrix(file_obj, ii=None):
@@ -208,11 +211,9 @@ class Response:
             ValueError: If the photon-bin dimensions or energy bounds disagree.
         """
 
-        chbin = rmf._chbin
-        phbin = rmf._phbin
-        drm = rmf._drm
+        chbin, phbin, drm = np.asarray(rmf.chbin), np.asarray(rmf.phbin), np.asarray(rmf.drm)
 
-        srp = arf._srp.reshape([-1, 1])
+        srp = np.asarray(arf.srp).reshape([-1, 1])
 
         if not (drm.shape[0] == srp.shape[0]):
             raise ValueError('drm and srp should have same rows')
@@ -421,9 +422,9 @@ class BalrogResponse(Response, metaclass=DisableMethodsMeta):
         """
 
         self._balrog_drm = balrog_drm
-        self._ra = ra if ra is not None else Par(0, unif(0, 360))
-        self._dec = dec if dec is not None else Par(0, unif(-90, 90))
-        self._factor = factor if factor is not None else Par(1, frozen=True)
+        self._ra = Par.resolve_par(ra, Par(0, unif(0, 360)), 'ra')
+        self._dec = Par.resolve_par(dec, Par(0, unif(-90, 90)), 'dec')
+        self._factor = Par.resolve_par(factor, Par(1, frozen=True), 'factor')
 
     @property
     def balrog_drm(self):
@@ -446,13 +447,15 @@ class BalrogResponse(Response, metaclass=DisableMethodsMeta):
 
     @memoized_property(lambda self: (self.ra.value, self.dec.value))
     def drm(self):
-        """Response matrix at the current ``(ra, dec)``; NaNs are coerced to 0."""
+        """Response matrix at the current ``(ra, dec)``; NaNs are coerced to 0.
+
+        Works on a copy, so the provider's own matrix is left unchanged.
+        """
 
         self.balrog_drm.set_location(self.ra.value, self.dec.value)
 
-        drm = self.balrog_drm.matrix
-
-        drm[np.isnan(drm)] = 0.0
+        matrix = np.asarray(self.balrog_drm.matrix, dtype=float)
+        drm = np.where(np.isnan(matrix), 0.0, matrix)
 
         return drm.T
 
@@ -543,10 +546,12 @@ class Auxiliary(Response, metaclass=DisableMethodsMeta):
             ValueError: If the shape invariants above are violated.
         """
 
-        if not np.ndim(phbin) == 2:
-            raise ValueError('phbin must be 2D array')
+        phbin, srp = np.asarray(phbin), np.asarray(srp)
 
-        if not np.ndim(srp) == 1:
+        if not (phbin.ndim == 2 and phbin.shape[1] == 2):
+            raise ValueError('phbin must be a 2-column 2D array')
+
+        if not srp.ndim == 1:
             raise ValueError('srp must be 1D array')
 
         if not (phbin.shape[0] == srp.shape[0]):
@@ -569,17 +574,15 @@ class Auxiliary(Response, metaclass=DisableMethodsMeta):
             ii: ``SPECRESP`` ``EXTVER`` (1-based) for ARF2 files, or ``None``.
 
         Returns:
-            ``(phbin, srp)``.
+            ``(phbin, srp)``, read from the OGIP columns ``ENERG_LO``,
+            ``ENERG_HI`` and ``SPECRESP`` by name.
         """
 
         with fits.open(file_obj, ignore_missing_simple=True) as hdu:
             srp_data = (hdu['SPECRESP'] if ii is None else hdu['SPECRESP', ii]).data
 
-            phbin = np.array(list(zip(srp_data.field(0), srp_data.field(1), strict=False)))
-            try:
-                srp = srp_data['SPECRESP'].astype(float)
-            except KeyError:
-                srp = srp_data.field(2).astype(float)
+            phbin = np.column_stack((srp_data['ENERG_LO'], srp_data['ENERG_HI']))
+            srp = srp_data['SPECRESP'].astype(float)
 
         return phbin, srp
 

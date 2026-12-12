@@ -178,15 +178,19 @@ class mbb(Additive):
         Amp = 10**logA
 
         E = np.asarray(E, dtype=np.float64)
-        scalar = E.ndim == 0
-        if scalar:
-            E = E[np.newaxis]
 
         phtspec = self._calc_phtspec_nb(
-            E, redshift, logkTmin, logkTmax, m, Amp, self._MBB_GAUSS_NODES, self._MBB_GAUSS_WEIGHTS
+            E.ravel(),
+            redshift,
+            logkTmin,
+            logkTmax,
+            m,
+            Amp,
+            self._MBB_GAUSS_NODES,
+            self._MBB_GAUSS_WEIGHTS,
         )
 
-        return phtspec[0] if scalar else phtspec
+        return phtspec[0] if E.ndim == 0 else phtspec.reshape(E.shape)
 
 
 class _SynchrotronAdditive(Additive):

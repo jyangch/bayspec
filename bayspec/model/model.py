@@ -212,9 +212,10 @@ class Model:
         """Dump the config and parameter tables under ``savepath``.
 
         Args:
-            savepath: Directory path. Created if missing.
+            savepath: Directory path (``str`` or path-like). Created if missing.
         """
 
+        savepath = os.fspath(savepath)
         if not os.path.exists(savepath):
             os.makedirs(savepath)
 
@@ -744,6 +745,7 @@ class Model:
             msg = f'flxspec is invalid for {self.type} type model'
             raise TypeError(msg)
         else:
+            E = np.asarray(E, dtype=float)
             return KEV_TO_ERG * E * self.phtspec(E, T)
 
     def ergspec(self, E, T=None):
@@ -757,13 +759,17 @@ class Model:
             msg = f'ergspec is invalid for {self.type} type model'
             raise TypeError(msg)
         else:
+            E = np.asarray(E, dtype=float)
             return KEV_TO_ERG * E * E * self.phtspec(E, T)
 
     def _calc_flux(self, spec_func, emin, emax, negrid, time=None, ntgrid=5):
         """Integrate ``spec_func`` over ``[emin, emax]`` keV on a log grid, time-averaged."""
 
-        if not emin > 0:
-            raise ValueError(f'emin should be > 0 for the log energy grid, got {emin}')
+        if not (np.isfinite(emax) and 0 < emin < emax):
+            raise ValueError(
+                f'energy bounds should satisfy 0 < emin < emax (finite) for the log grid, '
+                f'got ({emin}, {emax})'
+            )
 
         negrid = parse_negrid(negrid)
         ntgrid = parse_ntgrid(ntgrid)
@@ -794,7 +800,7 @@ class Model:
         Args:
             emin: Lower energy bound in keV; must be positive because the
                 energy grid is log-spaced.
-            emax: Upper energy bound in keV.
+            emax: Upper energy bound in keV, finite and above ``emin``.
             negrid: Number of log-spaced energy grid points (>= 2).
             time: Optional scalar time or ``(t1, t2)`` interval.
             ntgrid: Number of Gauss-Legendre time nodes when ``time`` is an
@@ -802,8 +808,8 @@ class Model:
 
         Raises:
             TypeError: If the model type is not ``'add'``.
-            ValueError: If ``emin`` is not positive, or ``negrid``, ``time`` or
-                ``ntgrid`` is invalid.
+            ValueError: If the bounds do not satisfy ``0 < emin < emax``, or
+                ``negrid``, ``time`` or ``ntgrid`` is invalid.
         """
 
         if self.type not in ['add']:
@@ -819,8 +825,8 @@ class Model:
 
         Raises:
             TypeError: If the model type is not ``'add'``.
-            ValueError: If ``emin`` is not positive, or ``negrid``, ``time`` or
-                ``ntgrid`` is invalid.
+            ValueError: If the bounds do not satisfy ``0 < emin < emax``, or
+                ``negrid``, ``time`` or ``ntgrid`` is invalid.
         """
 
         if self.type not in ['add']:
@@ -1176,7 +1182,7 @@ class Model:
         """Summarize ``spec_func(E, T)`` over the posterior; scalar ``E`` gives scalar draws."""
 
         nsample = self.posterior_nsample
-        shape = nsample if np.asarray(E).ndim == 0 else [nsample, len(E)]
+        shape = (nsample, *np.shape(E))
 
         return self._eval_posterior_sample(lambda: spec_func(E, T), shape)
 

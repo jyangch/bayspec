@@ -66,11 +66,16 @@ class BayesInfer(Infer):
             self.__dict__.pop(attr, None)
 
     def _begin_sampler_run(self, sampler_type):
-        """Clear previous sampler outputs, tag ``sampler_type`` and rebuild free caches."""
+        """Clear previous sampler outputs, tag ``sampler_type`` and rebuild free caches.
 
+        Raises:
+            ValueError: If no parameter is free.
+        """
+
+        self._rebuild_free_caches()
+        self._require_free_params()
         self._clear_sampler_outputs()
         self.sampler_type = sampler_type
-        self._rebuild_free_caches()
 
     def multinest(
         self,

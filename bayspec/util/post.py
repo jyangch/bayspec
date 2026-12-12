@@ -44,8 +44,9 @@ class Post:
             ValueError: If ``new_sample`` is not 1D.
         """
 
-        if np.ndim(new_sample) != 1:
-            raise ValueError(f'sample should be 1D, got ndim={np.ndim(new_sample)}')
+        new_sample = np.asarray(new_sample, dtype=float)
+        if new_sample.ndim != 1:
+            raise ValueError(f'sample should be 1D, got ndim={new_sample.ndim}')
 
         self._sample = new_sample
 
@@ -62,8 +63,10 @@ class Post:
             ValueError: If ``new_logprob`` is neither ``None`` nor 1D.
         """
 
-        if new_logprob is not None and np.ndim(new_logprob) != 1:
-            raise ValueError(f'logprob should be None or 1D, got ndim={np.ndim(new_logprob)}')
+        if new_logprob is not None:
+            new_logprob = np.asarray(new_logprob, dtype=float)
+            if new_logprob.ndim != 1:
+                raise ValueError(f'logprob should be None or 1D, got ndim={new_logprob.ndim}')
 
         self._logprob = new_logprob
 
@@ -87,13 +90,21 @@ class Post:
 
     @property
     def best(self):
-        """Draw with the highest log-probability, or ``None`` if unavailable."""
+        """Draw with the highest log-probability, or ``None`` if unavailable.
+
+        Raises:
+            ValueError: If ``logprob`` and ``sample`` differ in length.
+        """
 
         if self.logprob is None:
             return None
 
-        else:
-            return self.sample[np.argmax(self.logprob)]
+        if len(self.logprob) != len(self.sample):
+            raise ValueError(
+                f'logprob length {len(self.logprob)} does not match sample length {len(self.sample)}'
+            )
+
+        return self.sample[np.argmax(self.logprob)]
 
     @property
     def best_ci(self):
@@ -194,3 +205,8 @@ class Post:
                 ('90%', self.ninety_percent),
             ]
         )
+
+    def todict(self):
+        """Return the :attr:`info` summary, so ``json_dump`` can write a ``Par`` with a posterior."""
+
+        return self.info

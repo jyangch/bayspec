@@ -17,6 +17,8 @@ from .radiation import (
     get_gauss_legendre_unit,
 )
 
+NORM_MODES = ('rate', 'Q0_s', 'Q0_cm')
+
 # -- Characteristic cooling trajectory primitives --
 
 
@@ -32,14 +34,18 @@ def _cooling_shift_K(ln_ratio, S_j, alpha):
 
 @nb.njit(cache=True)
 def _invert_cooling_K(K, S_j, alpha):
-    """Invert ``_cooling_shift_K`` to return ``ln(R_k / R_j) <= 0``."""
+    """Invert ``_cooling_shift_K`` to return ``ln(R_k / R_j) <= 0``.
+
+    The series branch covers ``alpha * y`` near zero, ``alpha == 0`` included;
+    elsewhere ``log1p`` stays accurate for any small ``alpha``.
+    """
 
     if K <= 0.0 or S_j <= 0.0:
         return 0.0
 
     y = K / S_j
     ax = alpha * y
-    if abs(alpha) < 1.0e-7 or abs(ax) < 1.0e-6:
+    if abs(ax) < 1.0e-6:
         return -y * (1.0 + ax * (0.5 + ax * (1.0 / 3.0 + ax * 0.25)))
 
     if ax >= 1.0:
@@ -191,10 +197,9 @@ def convert_injection_norm(value, from_mode, to_mode, gamma_m, gamma_max, Gamma,
         ValueError: If ``from_mode`` or ``to_mode`` is unsupported.
     """
 
-    valid_modes = ('rate', 'Q0_s', 'Q0_cm')
-    if from_mode not in valid_modes or to_mode not in valid_modes:
+    if from_mode not in NORM_MODES or to_mode not in NORM_MODES:
         raise ValueError(
-            f'norm_mode must be one of {valid_modes}, got from_mode={from_mode!r}, '
+            f'norm_mode must be one of {NORM_MODES}, got from_mode={from_mode!r}, '
             f'to_mode={to_mode!r}'
         )
 
