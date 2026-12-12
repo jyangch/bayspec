@@ -1016,7 +1016,7 @@ class Infer:
         return lp + self.calc_loglike(theta)
 
 
-__all__ = ['BayesInfer', 'Infer', 'MaxLikeFit']  # noqa: F822  # pyright: ignore[reportUnsupportedDunderAll]
+__all__ = ['BayesInfer', 'Infer', 'MaxLikeFit']  # noqa: F822
 
 
 def __getattr__(name):

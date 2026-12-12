@@ -40,8 +40,6 @@ from ._pool import (
     worker_prior_transform,
 )
 
-# dynesty 3.x replaced the string ``sampler.method`` attribute with sampler instances
-# in ``sampler.sampling``; map built-in classes back to canonical method names.
 _DYNESTY3_SAMPLING_NAMES = {
     'UniformBoundSampler': 'unif',
     'UnitCubeSampler': 'unif',
@@ -184,7 +182,6 @@ def run_dynesty(
     run_opts = dict(run_kwargs or {})
     sampler_opts.setdefault('bound', 'multi')
     if dynamic:
-        # initial and batch live points follow nlive and dlogz unless run_kwargs overrides them
         run_opts.setdefault('nlive_init', nlive)
         run_opts.setdefault('nlive_batch', max(100, nlive // 4))
         run_opts.setdefault('dlogz_init', dlogz)

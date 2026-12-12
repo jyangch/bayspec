@@ -105,7 +105,6 @@ def poisson_relative_loglike(count, mean):
         return -np.inf
 
     if mean < 0.5 * count or count < 0.5 * mean:
-        # use a ratio no larger than one to avoid overflow and loss in ratio - 1.
         ratio = min(mean, count) / max(mean, count)
         if ratio >= np.finfo(np.float64).tiny:
             log_ratio = np.log(ratio)
@@ -264,7 +263,6 @@ def _calc_pgstat_nb(S, B, m, ts, tb, sigma_B):
         sigma = sigma_B[i]
 
         if si == 0.0 and sigma > 0.0 and mi >= 0.0:
-            # profile the zero-count likelihood directly, avoiding b + mi cancellation.
             ratio = ts / tb
             expected = ts * mi + ratio * bi
             variance = (ratio * sigma) ** 2
@@ -276,7 +274,6 @@ def _calc_pgstat_nb(S, B, m, ts, tb, sigma_B):
                 logli = -expected + 0.5 * variance
 
         elif si > 0.0 and sigma > 0.0 and mi >= 0.0:
-            # solve for the total source-region mean instead of the background rate.
             error = (ts / tb) * sigma
             expected = ts * mi + (ts / tb) * bi
             variance = error * error
@@ -367,6 +364,7 @@ class Statistic:
         pointwise_loglike, pointwise_sign = _calc_ppstat_nb(
             kwargs['S'], kwargs['B'], kwargs['m'], kwargs['ts'], kwargs['tb']
         )
+
         return StatisticResult(pointwise_loglike, pointwise_sign)
 
     @staticmethod

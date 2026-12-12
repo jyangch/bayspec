@@ -47,7 +47,6 @@ def _preserve_external_attr(val, memo):
     try:
         memo[id(val)] = copy.deepcopy(val, memo)
     except (TypeError, copy.Error):
-        # unpicklable handles (open files, h5py objects) raise these: share them instead
         memo[id(val)] = val
 
 
@@ -130,8 +129,6 @@ class SampleAnalyzer(Infer):
             'all_stat',
         }
     )
-
-    # ---- snapshot & lifecycle ----
 
     def __init__(self, infer):
         """Absorb ``infer`` and populate the free-parameter posteriors.
@@ -332,7 +329,6 @@ class SampleAnalyzer(Infer):
         self._infer = live_infer
         if copy_posts:
             self._posts = [pr.post for pr in self._free_par.values()]
-        # live Data references, only read by _sync_live_rebin for display rebinning
         self._live_data = list(live_infer.Data)
         self._synced_rebn = {
             (i, key): unit.rebn
@@ -459,8 +455,6 @@ class SampleAnalyzer(Infer):
 
         return
 
-    # ---- sample & point estimates ----
-
     @property
     def _ranking_sample(self):
         """Per-draw score used for ``Post.best`` and best-CI selection."""
@@ -470,7 +464,6 @@ class SampleAnalyzer(Infer):
     def _allot_post(self):
         """Attach a :class:`Post` to every free parameter and seed the best-fit CI."""
 
-        # clear any stale Post on non-free/linked-frozen parameters from earlier fits.
         for par in self.par.values():
             par.post = None
 
@@ -592,8 +585,6 @@ class SampleAnalyzer(Infer):
         ci = self.par_interval(q)
 
         return [np.diff([c[0], p, c[1]]).tolist() for p, c in zip(par, ci, strict=False)]
-
-    # ---- statistics & IC ----
 
     @property
     def npoint(self):
@@ -722,8 +713,6 @@ class SampleAnalyzer(Infer):
             dims={'theta': ['parameter'], 'obs': ['observation']},
         )
 
-    # ---- replay views ----
-
     def _get_lock(self):
         """Return a per-analyzer re-entrant lock stored outside ``__dict__``."""
 
@@ -755,7 +744,6 @@ class SampleAnalyzer(Infer):
         """Copy post-fit display rebinning tweaks from live ``Data`` onto this snapshot."""
 
         if '_live_data' not in self.__dict__:
-            # Bootstrap._allot_post scores its truth through replay views before the snapshot exists
             return
 
         synced = self._synced_rebn
@@ -838,8 +826,6 @@ class SampleAnalyzer(Infer):
             )
             if is_spec_view or name in cls._REPLAY_EXTRA_VIEWS:
                 setattr(cls, name, cls._wrap_replay_property(attr))
-
-    # ---- I/O & display ----
 
     @property
     def free_par_info(self):
@@ -1244,7 +1230,6 @@ class Bootstrap(SampleAnalyzer):
             with self._replay_state(theta=self.par_truth):
                 self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
         except ValueError:
-            # same built-in statistic fallback as in _allot_post
             if self._loglike_func is None:
                 raise
             self._stat_snapshot = self._build_custom_stat_snapshot()
@@ -1270,8 +1255,6 @@ class Bootstrap(SampleAnalyzer):
             try:
                 self._max_loglike_snapshot = float(super().loglike)
             except ValueError:
-                # a loglike_func may pair data the built-in statistic rejects (e.g. a
-                # time-dependent model on units without times): fall back to its scores
                 if self._loglike_func is None:
                     raise
                 self._max_loglike_snapshot = float(self.loglike_sample[0])

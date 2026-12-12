@@ -167,7 +167,6 @@ def run_multinest(
     (the MultiNest value for evidence work) and ``multimodal`` to ``False``.
     """
 
-    # MultiNest takes the seed as a C int
     random_seed = validate_seed(random_seed, upper=2**31 - 1)
     nlive = validate_scalar('nlive', nlive, int, ge=1)
     max_iter = nlive * 50 if max_iter is None else validate_scalar('max_iter', max_iter, int, ge=0)
@@ -279,11 +278,6 @@ def run_multinest(
         try:
             posterior_stats = multinest_analyzer.get_stats()
         except ValueError as e:
-            # get_stats() chokes when INS writes a subnormal evidence without an
-            # exponent marker (e.g. ``0.19...-322``) into stats.dat: a sign the INS
-            # evidence is garbage from a posterior pinned to a prior boundary. the
-            # plain NS evidence is on a separate, well-formed line, so recover that
-            # and carry on rather than failing the whole run.
             posterior_stats = None
             evidence = get_multinest_evidence_from_plain(savepath_prefix + 'stats.dat')
             if evidence is None:
@@ -305,7 +299,6 @@ def run_multinest(
         else:
             logz, logz_err = get_multinest_evidence_from_stats(posterior_stats, ins)
             if ins and _get_ins_evidence(posterior_stats) is None:
-                # INS entry was parseable but non-finite (e.g. NaN); avoid writing NaN JSON.
                 posterior_stats = None
 
         if not (np.isfinite(logz) and np.isfinite(logz_err)):

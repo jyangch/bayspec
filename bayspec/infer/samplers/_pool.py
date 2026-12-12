@@ -44,9 +44,6 @@ _THREAD_ENV_VARS = (
 )
 
 
-# ---- validation and in-process evaluation ----
-
-
 def validate_n_workers(n_workers):
     """Validate and return ``n_workers`` as a positive integer."""
 
@@ -74,7 +71,7 @@ def eval_prior_batch(infer, u):
     arr = np.asarray(u, dtype=float)
     if arr.ndim == 1:
         return np.array(infer.prior_transform(arr.copy()), dtype=float, copy=True)
-    # copy each input and output row so in-place or buffer-reusing transforms stay isolated.
+
     return np.vstack(
         [np.array(infer.prior_transform(row.copy()), dtype=float, copy=True) for row in arr]
     )
@@ -138,9 +135,6 @@ def suppress_blas_warnings():
         yield
 
 
-# ---- worker state ----
-
-
 def _serialize_infer(infer):
     """Serialise ``infer`` with dill (``recurse=True`` preferred), else stdlib pickle."""
 
@@ -183,8 +177,6 @@ def _pin_worker_threads():
 
     numba_loaded = 'numba' in sys.modules
     for var in _THREAD_ENV_VARS:
-        # never rewrite NUMBA_NUM_THREADS once numba is already imported (e.g. under
-        # forkserver), otherwise first-time @njit compilation raises on pool capacity mismatch.
         if var == 'NUMBA_NUM_THREADS' and numba_loaded:
             continue
         os.environ[var] = '1'
@@ -235,7 +227,6 @@ def _init_worker(blob_path, use_dill, nonfinite_loglike, xspec_state=None):
         with open(blob_path, 'rb') as f:
             _WORKER_INFER = _deserialize_infer(f.read(), use_dill)
         apply_xspec_state(xspec_state)
-        # re-apply thread limits in case deserialisation loaded BLAS/OpenMP libs.
         _pin_worker_threads()
     except Exception as e:
         _WORKER_INIT_ERROR = (type(e).__name__, str(e))
@@ -284,9 +275,6 @@ def bind_worker_infer(infer, nonfinite_loglike=-np.inf):
         _THREAD_STATE.infer = prev_infer
         _THREAD_STATE.nonfinite = prev_nonfinite
         _THREAD_STATE.init_error = prev_init_error
-
-
-# ---- worker entry points ----
 
 
 def _probe_worker(args):
@@ -343,9 +331,6 @@ def worker_posterior_eval_batch(thetas):
 
     infer, _ = _ensure_worker_ready()
     return eval_posterior_terms(infer, thetas)
-
-
-# ---- pool lifecycle ----
 
 
 def get_mp_context(start_method=None):
@@ -440,7 +425,6 @@ class InferPool:
             self.infer, self.probe_mode, self.nonfinite_loglike
         )
         payload = (probe_thetas, probe_u, self.probe_mode)
-        # pool silently respawns dead workers, so watch the first ones to fail fast.
         workers = list(getattr(self.pool, '_pool', ()))
         async_res = self.pool.map_async(_probe_worker, [payload] * self.n_workers)
         deadline = time.monotonic() + self.startup_timeout
@@ -490,8 +474,6 @@ class InferPool:
     def __enter__(self):
         """Start the worker pool, verify worker parity, and return ``self``."""
 
-        # set while a spawn/forkserver child re-imports the main script, i.e. the script
-        # reached this call at top level without a ``__main__`` guard.
         if getattr(mp.current_process(), '_inheriting', False):
             raise RuntimeError(
                 'InferPool was started while a worker process re-imported the main script. '
@@ -505,13 +487,9 @@ class InferPool:
         self._bind_ctx.__enter__()
 
         try:
-            # hand the blob to workers through a file: a large ``initargs`` payload blocks the
-            # parent inside ``Pool()`` forever when a spawned child dies before reading it.
             fd, self._blob_path = tempfile.mkstemp(prefix='bayspec_infer_', suffix='.pkl')
             with os.fdopen(fd, 'wb') as f:
                 f.write(blob)
-            # pin thread env vars only under spawn; forkserver workers pin inside _init_worker
-            # without polluting the persistent forkserver daemon for unrelated pools.
             ctx = get_mp_context(self.start_method)
             pin_ctx = _pin_spawn_env() if ctx.get_start_method() == 'spawn' else nullcontext()
             with pin_ctx:
@@ -586,9 +564,6 @@ class InferPool:
         n_chunks = n if n < self.n_workers else min(n, self.n_workers * 4)
         chunks = [chunk for chunk in np.array_split(arr, n_chunks) if len(chunk) > 0]
         return stack_posterior_terms(self.pool.map(worker_posterior_eval_batch, chunks))
-
-
-# ---- posterior hand-off ----
 
 
 def eval_posterior_sample_mpi(infer, param_sample, comm, rank, size):
@@ -703,9 +678,6 @@ def publish_posterior(infer, precomputed):
         return Posterior(infer)
 
 
-# ---- resampling ----
-
-
 def resample_equal_weighted(samples, log_weights, rng=None, n_draws=None):
     """Draw equal-weighted posterior samples via low-variance systematic resampling.
 
@@ -747,8 +719,6 @@ def resample_equal_weighted(samples, log_weights, rng=None, n_draws=None):
     log_weights = log_weights[finite]
 
     max_log_weight = float(np.max(log_weights))
-    # avoid float64 overflow in (log_weights - max_log_weight) when values span >1e308:
-    # if log_weights < 0 < max_log_weight and either magnitude exceeds 750, exp(...) == 0.
     safe_sub = ~(
         (log_weights < 0.0)
         & (max_log_weight > 0.0)

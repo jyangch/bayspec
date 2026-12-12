@@ -37,7 +37,6 @@ from ._pool import (
     validate_seed,
 )
 
-# UltraNest enforces strictly finite log-likelihood values in its pre-check.
 _ULTRANEST_NONFINITE = -1e100
 
 
@@ -125,8 +124,6 @@ def run_ultranest(
     else:
         sampler_opts.pop('comm', None)
         comm, rank, size = get_mpi_context()
-        # UltraNest <= 4.5 discovers MPI.COMM_WORLD automatically and rejects comm=;
-        # only forward comm when running multi-rank MPI and supported by the installed version.
         if comm is not None and size > 1 and _is_comm_supported(ultranest.ReactiveNestedSampler):
             sampler_opts['comm'] = comm
 
@@ -149,7 +146,6 @@ def run_ultranest(
 
     resume_mode = ('resume' if resume else 'overwrite') if isinstance(resume, bool) else str(resume)
 
-    # NOTE: UltraNest draws directly from global np.random and exposes no local RNG.
     if random_seed is not None:
         np.random.seed((random_seed + rank) % (2**32))
 
@@ -216,7 +212,6 @@ def run_ultranest(
 
         run_on_root_and_sync(comm, rank, _write_summary_outputs)
 
-    # pools and multi-rank MPI exclude each other, so at most one of the two precomputes runs
     if precomputed is None:
         precomputed = precompute_posterior(
             infer, infer.posterior_sample, comm=comm, rank=rank, size=size
