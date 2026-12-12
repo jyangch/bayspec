@@ -94,7 +94,11 @@ class _TabulatedAbsorber(Multiplicative):
 
     @memoized
     def _get_cached_sigma(self, E, redshift):
-        """Interpolate the rest-frame cross section at redshift-corrected ``E``."""
+        """Interpolate the rest-frame cross section at redshift-corrected ``E``.
+
+        The tables span 1 eV to 20 keV; outside that range the cross section
+        is taken as zero (no absorption below 1 eV, transparent above 20 keV).
+        """
 
         E = np.asarray(E, dtype=np.float64)
         scalar = E.ndim == 0
@@ -104,7 +108,7 @@ class _TabulatedAbsorber(Multiplicative):
         zi = 1 + redshift
         E = E * zi
 
-        sigma = np.interp(E, self.xsect_energy, self.xsect_sigma, right=0.0)
+        sigma = np.interp(E, self.xsect_energy, self.xsect_sigma, left=0.0, right=0.0)
 
         return sigma[0] if scalar else sigma
 
