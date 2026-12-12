@@ -62,7 +62,6 @@ class BayesInfer(Infer):
             'logevidence_err',
             'mcmc_chain',
             'sampler_type',
-            '_precomputed_posterior_eval',
         ):
             self.__dict__.pop(attr, None)
 

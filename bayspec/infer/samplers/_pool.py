@@ -88,9 +88,8 @@ def eval_prior_batch(infer, u):
     if arr.ndim == 1:
         return np.array(infer.prior_transform(arr.copy()), dtype=float, copy=True)
 
-    return np.vstack(
-        [np.array(infer.prior_transform(row.copy()), dtype=float, copy=True) for row in arr]
-    )
+    # vstack copies, so a transform that returns or reuses its own buffer cannot alias the result
+    return np.vstack([np.asarray(infer.prior_transform(row.copy()), dtype=float) for row in arr])
 
 
 def eval_loglike_serial_batch(infer, thetas, nonfinite=-np.inf):
@@ -747,16 +746,9 @@ def resample_equal_weighted(samples, log_weights, rng=None, n_draws=None):
     points = points[finite]
     log_weights = log_weights[finite]
 
-    max_log_weight = float(np.max(log_weights))
-    safe_sub = ~(
-        (log_weights < 0.0)
-        & (max_log_weight > 0.0)
-        & ((max_log_weight > 750.0) | (log_weights < -750.0))
-    )
-    weights = np.zeros_like(log_weights, dtype=float)
-    if np.any(safe_sub):
-        diff = log_weights[safe_sub] - max_log_weight
-        weights[safe_sub] = np.where(diff >= -750.0, np.exp(np.maximum(diff, -750.0)), 0.0)
+    # a huge spread overflows the difference to -inf, whose weight is exactly 0
+    with np.errstate(over='ignore'):
+        weights = np.exp(log_weights - np.max(log_weights))
     weights /= np.sum(weights)
 
     ess = float(1.0 / np.sum(weights * weights))

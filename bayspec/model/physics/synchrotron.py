@@ -265,7 +265,11 @@ def _eval_uzsync_epochs_nb(
     inv_dlog_x,
     log_exp_F_tab,
 ):
-    """Evaluate Uhm & Zhang (2014) photon flux density across unique observer epochs."""
+    """Evaluate Uhm & Zhang (2014) photon flux density across unique observer epochs.
+
+    Every epoch in ``unique_t`` is positive and has at least one point:
+    ``_flatten_epoch_inputs`` drops non-finite or non-positive times first.
+    """
 
     n_pts = E_kev.shape[0]
     n_ep = unique_t.shape[0]
@@ -279,19 +283,9 @@ def _eval_uzsync_epochs_nb(
     inv_dlog_e_lat = 1.0 / dlog_e_lat
 
     for k in range(n_ep):
-        tk = unique_t[k]
-        if not (tk > 0.0):
-            for i in range(n_pts):
-                if t_idx[i] == k:
-                    out[i] = np.nan
-            continue
-
         E_uniq, E_inv = _get_unique_epoch_energies_nb(E_kev, t_idx, k)
-        if E_uniq.shape[0] == 0:
-            continue
-
         direct, E_eval, log_E_lo = _build_epoch_energy_grid_nb(E_uniq, dlog_e_lat, inv_dlog_e_lat)
-        dRk = dr_per_s * tk
+        dRk = dr_per_s * unique_t[k]
         P_eval = _solve_radius_power_adaptive_nb(
             r_start + dRk,
             dRk,
@@ -701,7 +695,11 @@ def _scan_eatssync_epoch_bounds_nb(
     log_y_anchor,
     dlog_y,
 ):
-    """Map observer epochs to EATS radial spans and lattice index intervals."""
+    """Map observer epochs to EATS radial spans and lattice index intervals.
+
+    Every epoch in ``unique_t`` must be positive; ``_flatten_epoch_inputs``
+    guarantees it.
+    """
 
     n_ep = unique_t.shape[0]
     dR_max_ep = np.empty(n_ep, dtype=np.float64)
@@ -709,13 +707,11 @@ def _scan_eatssync_epoch_bounds_nb(
     R_max_ep = np.empty(n_ep, dtype=np.float64)
     dl_ep = np.empty(n_ep, dtype=np.float64)
     theta_lim_ep = np.zeros(n_ep, dtype=np.uint8)
-    valid_ep = np.zeros(n_ep, dtype=np.uint8)
     lo_ep = np.zeros(n_ep, dtype=np.int64)
     hi_ep = np.zeros(n_ep, dtype=np.int64)
     c_lo_ep = np.zeros(n_ep, dtype=np.int64)
     c_hi_ep = np.zeros(n_ep, dtype=np.int64)
     has_cool_ep = np.zeros(n_ep, dtype=np.uint8)
-    n_valid_ep = 0
     need_inj_knot = False
 
     log_R0 = np.log(R_0)
@@ -725,17 +721,7 @@ def _scan_eatssync_epoch_bounds_nb(
 
     max_ratio = 1.0
     for k in range(n_ep):
-        tk = unique_t[k]
-        if not (tk > 0.0):
-            dR_max_ep[k] = 0.0
-            dR_min_ep[k] = 0.0
-            R_max_ep[k] = R_0
-            dl_ep[k] = 0.0
-            continue
-
-        valid_ep[k] = 1
-        n_valid_ep += 1
-        dRk = dr_per_s * tk
+        dRk = dr_per_s * unique_t[k]
         Rm = R_0 + dRk
         dR_max_ep[k] = dRk
         R_max_ep[k] = Rm
@@ -803,22 +789,18 @@ def _scan_eatssync_epoch_bounds_nb(
         R_max_ep,
         dl_ep,
         theta_lim_ep,
-        valid_ep,
         lo_ep,
         hi_ep,
         c_lo_ep,
         c_hi_ep,
         has_cool_ep,
-        n_valid_ep,
         need_inj_knot,
         max_ratio,
     )
 
 
 @nb.njit(cache=True)
-def _build_comoving_nu_grid_nb(
-    E_kev, t_idx, valid_ep, nu_base, max_ratio, n_energy, inv_dlog_e_lat
-):
+def _build_comoving_nu_grid_nb(E_kev, nu_base, max_ratio, n_energy, inv_dlog_e_lat):
     """Build batch-invariant anchored comoving frequency lattice across valid points.
 
     The span covers the observer-energy lattice nodes that
@@ -827,17 +809,8 @@ def _build_comoving_nu_grid_nb(
     edge of the tabulated spectrum.
     """
 
-    n_pts = E_kev.shape[0]
-    E_min_all = 1.0e300
-    E_max_all = 0.0
-    for i in range(n_pts):
-        if valid_ep[t_idx[i]] == 0:
-            continue
-        Ei = E_kev[i]
-        if Ei < E_min_all:
-            E_min_all = Ei
-        if Ei > E_max_all:
-            E_max_all = Ei
+    E_min_all = np.min(E_kev)
+    E_max_all = np.max(E_kev)
 
     # universally anchored fixed-density comoving frequency lattice: adding other epochs
     # or changing the batch energy bandpass never shifts any node of nu_grid.
@@ -866,7 +839,6 @@ def _build_eatssync_lattice_grid_nb(
     dR_inj,
     lo_ep,
     hi_ep,
-    valid_ep,
     dlog_dR,
     c_lo_ep,
     c_hi_ep,
@@ -885,7 +857,7 @@ def _build_eatssync_lattice_grid_nb(
     shifts any existing node.
     """
 
-    m_lo, m_hi = _merge_int_intervals_nb(lo_ep, hi_ep, valid_ep)
+    m_lo, m_hi = _merge_int_intervals_nb(lo_ep, hi_ep, np.ones(lo_ep.shape[0], dtype=np.uint8))
     cm_lo, cm_hi = _merge_int_intervals_nb(c_lo_ep, c_hi_ep, has_cool_ep)
 
     n_seg = m_lo.shape[0]
@@ -984,13 +956,12 @@ def _build_eatssync_lattice_grid_nb(
     log_dR_grid = log_dR_grid[:idx]
     y_post_grid = y_post_grid[:idx]
 
-    n_ep = valid_ep.shape[0]
+    n_ep = lo_ep.shape[0]
     start_idx_ep = np.zeros(n_ep, dtype=np.int64)
     end_idx_ep = np.zeros(n_ep, dtype=np.int64)
     for k in range(n_ep):
-        if valid_ep[k] != 0:
-            start_idx_ep[k] = _find_nearest_sorted_nb(log_dR_grid, log_R0 + lo_ep[k] * dlog_dR)
-            end_idx_ep[k] = _find_nearest_sorted_nb(log_dR_grid, log_R0 + hi_ep[k] * dlog_dR)
+        start_idx_ep[k] = _find_nearest_sorted_nb(log_dR_grid, log_R0 + lo_ep[k] * dlog_dR)
+        end_idx_ep[k] = _find_nearest_sorted_nb(log_dR_grid, log_R0 + hi_ep[k] * dlog_dR)
 
     return R_grid, dR_grid, log_dR_grid, y_post_grid, start_idx_ep, end_idx_ep
 
@@ -1106,7 +1077,11 @@ def _integrate_eats_epoch_spectrum_nb(
     log_nu_min,
     inv_dlog_nu,
 ):
-    """Bracket radial nodes and integrate 2D log-interpolated ``P'(nu', R)``."""
+    """Bracket radial nodes and integrate 2D log-interpolated ``P'(nu', R)``.
+
+    Radial fractions are not clamped here: ``geom_interp_nb`` already returns
+    the end value for a fraction outside ``[0, 1]``.
+    """
 
     n_tot_q = dR_q.shape[0]
     n_ek = E_eval.shape[0]
@@ -1129,12 +1104,7 @@ def _integrate_eats_epoch_spectrum_nb(
                     cur += 1
                 r_idx_q[qi] = cur
                 denom = log_dR_grid[cur + 1] - log_dR_grid[cur]
-                f = (ldq - log_dR_grid[cur]) / denom if denom > 0.0 else 0.0
-                if f < 0.0:
-                    f = 0.0
-                elif f > 1.0:
-                    f = 1.0
-                r_frac_q[qi] = f
+                r_frac_q[qi] = (ldq - log_dR_grid[cur]) / denom if denom > 0.0 else 0.0
         else:
             while cur < e_idx - 1 and y_post_grid[cur + 1] < yq:
                 cur += 1
@@ -1147,10 +1117,6 @@ def _integrate_eats_epoch_spectrum_nb(
                 f = yq / y1
             else:
                 f = 0.0
-            if f < 0.0:
-                f = 0.0
-            elif f > 1.0:
-                f = 1.0
             r_frac_q[qi] = f
 
     N_eval = np.empty(n_ek, dtype=np.float64)
@@ -1222,7 +1188,11 @@ def _eval_eatssync_epochs_nb(
     inv_dlog_x,
     log_exp_F_tab,
 ):
-    """Evaluate spherical-shell EATS photon spectra across unique epochs."""
+    """Evaluate spherical-shell EATS photon spectra across unique epochs.
+
+    Every epoch in ``unique_t`` is positive and has at least one point:
+    ``_flatten_epoch_inputs`` drops non-finite or non-positive times first.
+    """
 
     n_pts = E_kev.shape[0]
     n_ep = unique_t.shape[0]
@@ -1262,13 +1232,11 @@ def _eval_eatssync_epochs_nb(
         R_max_ep,
         dl_ep,
         theta_lim_ep,
-        valid_ep,
         lo_ep,
         hi_ep,
         c_lo_ep,
         c_hi_ep,
         has_cool_ep,
-        n_valid_ep,
         need_inj_knot,
         max_ratio,
     ) = _scan_eatssync_epoch_bounds_nb(
@@ -1283,17 +1251,13 @@ def _eval_eatssync_epochs_nb(
         log_y_anchor,
         dlog_y,
     )
-    if n_valid_ep == 0:
-        for i in range(n_pts):
-            out[i] = np.nan
-        return out
 
     # 2. build anchored comoving frequency grid and radial lattice, then tabulate P'(nu', R_i)
     nu_base = KEV_TO_HZ * (1.0 + redshift) / (Gamma * (1.0 + beta))
     dlog_e_lat = _calc_log_step_nb(n_energy / 3.0, 30.0)
     inv_dlog_e_lat = 1.0 / dlog_e_lat
     nu_grid, log_nu_min, inv_dlog_nu = _build_comoving_nu_grid_nb(
-        E_kev, t_idx, valid_ep, nu_base, max_ratio, n_energy, inv_dlog_e_lat
+        E_kev, nu_base, max_ratio, n_energy, inv_dlog_e_lat
     )
     n_nu = nu_grid.shape[0]
 
@@ -1303,7 +1267,6 @@ def _eval_eatssync_epochs_nb(
             dR_inj,
             lo_ep,
             hi_ep,
-            valid_ep,
             dlog_dR,
             c_lo_ep,
             c_hi_ep,
@@ -1347,16 +1310,7 @@ def _eval_eatssync_epochs_nb(
     )
 
     for k in range(n_ep):
-        if valid_ep[k] == 0:
-            for i in range(n_pts):
-                if t_idx[i] == k:
-                    out[i] = np.nan
-            continue
-
         E_uniq, E_inv = _get_unique_epoch_energies_nb(E_kev, t_idx, k)
-        if E_uniq.shape[0] == 0:
-            continue
-
         direct, E_eval, log_E_lo = _build_epoch_energy_grid_nb(E_uniq, dlog_e_lat, inv_dlog_e_lat)
         dRk = dR_max_ep[k]
         dR_lo_k = dR_min_ep[k]
@@ -1371,11 +1325,6 @@ def _eval_eatssync_epochs_nb(
         else:
             has_post = dy_b > 1.0e-12 * span_dR
             has_pre = span_dR > dy_b + 1.0e-12 * span_dR
-            if (not has_pre) and (not has_post):
-                if dy_b > 0.5 * span_dR:
-                    has_post = True
-                else:
-                    has_pre = True
 
         dR_q, y_q, W_q, nu_fac_q = _build_eats_epoch_quad_nb(
             dRk,

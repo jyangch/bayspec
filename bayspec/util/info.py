@@ -92,11 +92,8 @@ class Info:
         """Build an ``Info`` from a column-major dictionary.
 
         Raises:
-            TypeError: If ``data_dict`` is not a ``dict``.
+            TypeError: If ``data_dict`` is not a ``dict`` (raised by the setter).
         """
-
-        if not isinstance(data_dict, dict):
-            raise TypeError('expected an instance of dict')
 
         return cls(data_dict)
 

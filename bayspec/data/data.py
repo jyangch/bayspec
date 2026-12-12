@@ -1515,11 +1515,6 @@ class DataUnit:
 
         return cls._parse_grpg(value, label='rebn')
 
-    def _resolve_qual(self):
-        """Compute per-channel quality flags from the loaded source spectrum."""
-
-        return list(np.array(self.src_ins.quality) == 0)
-
     @staticmethod
     def _notice(chbin, notc=None):
         """Return per-channel ``True``/``False`` flags for inclusion in the fit.
@@ -1541,16 +1536,8 @@ class DataUnit:
 
         return flag.tolist()
 
-    def _resolve_notc(self, notc):
-        """Compute per-channel noticing flags for the normalised ``notc`` windows."""
-
-        return self._notice(self.rsp_ins.chbin, notc)
-
     def _build_grouping(self, grpg, stat, qualifying, noticing):
-        """Build fit grouping flags from a ``grpg`` rule dict via ``build_grouping``.
-
-        :meth:`_build_rebining` reuses it for the ``rebn`` rule.
-        """
+        """Build grouping flags from a ``grpg`` or ``rebn`` rule dict via ``build_grouping``."""
 
         rule = {**self._GROUPING_DEFAULTS, **grpg}
         if isinstance(getattr(self, 'params', None), dict):
@@ -1587,18 +1574,13 @@ class DataUnit:
             src_err=self.src_ins.errors,
         )
 
-    def _build_rebining(self, rebn, stat, qualifying, noticing):
-        """Build plot rebinning flags from a ``rebn`` rule dict; it groups like ``grpg``."""
-
-        return self._build_grouping(rebn, stat, qualifying, noticing)
-
     @staticmethod
     def _get_grouping_slice(qualifying, noticing, grouping):
         """Return the ``[start, stop)`` slices of the groups whose channels are all valid.
 
         A group starts at a channel flagged ``1`` and runs over the following
         channels flagged ``-1``. It is kept only if every channel in it is both
-        qualifying and noticed. :meth:`_get_rebining_slice` reuses it for the
+        qualifying and noticed. It serves both the ``grouping`` and the
         ``rebining`` flags.
 
         Args:
@@ -1630,12 +1612,6 @@ class DataUnit:
             i = stop
 
         return np.array(group_slices, dtype=int).reshape(-1, 2)
-
-    @classmethod
-    def _get_rebining_slice(cls, qualifying, noticing, rebining):
-        """Return the ``[start, stop)`` slices of the valid plot rebinning groups."""
-
-        return cls._get_grouping_slice(qualifying, noticing, rebining)
 
     def _resolve_grpg(self, grpg, stat, notc, qualifying, noticing):
         """Build candidate fit grouping flags and slices.
@@ -1669,9 +1645,9 @@ class DataUnit:
         """Build candidate plot rebinning flags and slices."""
 
         rebining = (
-            grouping if rebn is None else self._build_rebining(rebn, stat, qualifying, noticing)
+            grouping if rebn is None else self._build_grouping(rebn, stat, qualifying, noticing)
         )
-        rebining_slice = self._get_rebining_slice(qualifying, noticing, rebining)
+        rebining_slice = self._get_grouping_slice(qualifying, noticing, rebining)
 
         return rebining, rebining_slice
 
@@ -1719,8 +1695,8 @@ class DataUnit:
             or ('stat' in assigned_names and options['rebn'] is not None)
         )
 
-        qualifying = self._resolve_qual() if rebuild_all else self.qualifying
-        noticing = self._resolve_notc(options['notc']) if need_notc else self.noticing
+        qualifying = list(np.array(self.src_ins.quality) == 0) if rebuild_all else self.qualifying
+        noticing = self._notice(self.rsp_ins.chbin, options['notc']) if need_notc else self.noticing
         grouping, grouping_slice = (
             self._resolve_grpg(
                 options['grpg'], options['stat'], options['notc'], qualifying, noticing
@@ -1912,27 +1888,20 @@ class DataUnit:
 
     def _has_bound_containers(self):
 
-        if not hasattr(self, '_containers'):
-            return False
         return any(
             any(unit is self for unit in container._data.values()) for container in self._containers
         )
 
     def _register_container(self, container):
 
-        if not hasattr(self, '_containers'):
-            self._containers = WeakRefSet()
         self._containers.add(container)
 
     def _unregister_container(self, container):
 
-        if hasattr(self, '_containers'):
-            self._containers.discard(container)
+        self._containers.discard(container)
 
     def _notify_containers(self):
 
-        if not hasattr(self, '_containers'):
-            return
         for container in self._containers:
             container._handle_unit_update(self)
 
@@ -2453,18 +2422,6 @@ class DataUnit:
 
         return pgsig_inv(sig, background, background_error) - background
 
-    @property
-    def _significance_limit_calculators(self):
-        """Read-only map from ``stat`` to its net-counts significance-limit method."""
-
-        return MappingProxyType(
-            {
-                'ppstat': self._calc_pp_net_counts_significance_limit,
-                'cstat': self._calc_pp_net_counts_significance_limit,
-                'pgstat': self._calc_pg_net_counts_significance_limit,
-            }
-        )
-
     def net_counts_significance_limit(self, sig=3):
         """Return the net counts required to reach significance ``sig``.
 
@@ -2491,23 +2448,20 @@ class DataUnit:
                 supported Poisson-source statistic.
         """
 
-        if (
-            isinstance(sig, (bool, np.bool_))
-            or not isinstance(sig, Real)
-            or not np.isfinite(sig)
-            or sig <= 0
-        ):
-            raise ValueError('sig must be positive and finite')
+        sig = validate_scalar('sig', sig, float, gt=0)
 
-        try:
-            calculator = self._significance_limit_calculators[self.stat]
-        except KeyError as exc:
+        calculators = {
+            'ppstat': self._calc_pp_net_counts_significance_limit,
+            'cstat': self._calc_pp_net_counts_significance_limit,
+            'pgstat': self._calc_pg_net_counts_significance_limit,
+        }
+        if self.stat not in calculators:
             raise ValueError(
                 'net-count significance limits require a Poisson source statistic '
                 "with a background significance model ('ppstat', 'cstat' or 'pgstat')"
-            ) from exc
+            )
 
-        return calculator(sig)
+        return calculators[self.stat](sig)
 
     def net_ctsrate_significance_limit(self, sig=3):
         """Return the net count rate required to reach significance ``sig``.

@@ -279,6 +279,9 @@ def get_fingerprint(x):
           ``frozenset``, so element order does not matter.
         - ``dict``: recursed key- and value-wise into a ``frozenset`` of
           pairs, so insertion order and mixed key types do not matter.
+        - ``bool`` / ``np.bool_``: tagged, so ``True`` and ``1`` (equal and
+          equally hashed) give different fingerprints and a validated
+          ``True`` cannot let ``1`` skip validation.
         - Anything else: returned as-is. The caller is responsible for
           ensuring it is hashable; unhashable values will raise when
           the fingerprint is used as a key.
@@ -307,6 +310,9 @@ def get_fingerprint(x):
 
     if isinstance(x, dict):
         return ('dict', frozenset((get_fingerprint(k), get_fingerprint(v)) for k, v in x.items()))
+
+    if isinstance(x, (bool, np.bool_)):
+        return ('bool', bool(x))
 
     return x
 

@@ -25,7 +25,6 @@ from ..util.tools import (
     build_energy_time_grid,
     build_time_quadrature,
     json_dump,
-    memoized_property,
     parse_negrid,
     parse_ntgrid,
     parse_time,
@@ -1352,9 +1351,13 @@ class _ModeParamsMixin:
             tables[legacy_mode] = OrderedDict(legacy_table)
             self._active_mode = legacy_mode
 
-    @memoized_property(lambda self: self.config[self._MODE_KEY].value)
+    @property
     def params(self):
-        """Return the parameter table chosen by the ``_MODE_KEY`` config value."""
+        """Return the parameter table chosen by the ``_MODE_KEY`` config value.
+
+        Not memoized: the mode is validated on every access, so a value equal
+        to a cached one (``1`` for ``True``) cannot slip past the check.
+        """
 
         if not hasattr(self, '_mode_params'):
             self._init_mode_params()

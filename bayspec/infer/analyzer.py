@@ -1284,10 +1284,9 @@ class Bootstrap(SampleAnalyzer):
         elif self._has_source_override('calc_pseudo_residual'):
             resid = np.asarray(self._infer.calc_pseudo_residual(self.par_truth), dtype=float)
             self._max_loglike_snapshot = -0.5 * float(np.sum(resid * resid))
-        elif self._has_custom_likelihood():
-            self._max_loglike_snapshot = float(self.loglike_sample[0])
         else:
-            self._max_loglike_snapshot = float(super().loglike)
+            # row 0 of the bootstrap sample is the truth, already evaluated
+            self._max_loglike_snapshot = float(self.loglike_sample[0])
 
     @property
     def max_loglike(self):

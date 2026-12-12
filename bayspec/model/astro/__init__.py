@@ -20,8 +20,6 @@ from ..model import Model
 
 __all__ = []
 
-astromodel_dict = astromodels.list_functions()
-
 add_model_list = [
     'Blackbody',
     'ModifiedBlackbody',
@@ -156,7 +154,7 @@ def func(self, E, T=None, O=None):  # noqa: E741
                 pl = 'pivot_energy'
             pr.value = self.config[pl].value
 
-    E = np.asarray(E)
+    E = np.asarray(E, dtype=float)
     scalar = E.ndim == 0
     if scalar:
         E = E[np.newaxis]
@@ -166,7 +164,7 @@ def func(self, E, T=None, O=None):  # noqa: E741
         zi = 1 + redshift
         E = E * zi
 
-    asres = np.asarray(self.asmodel(np.array(E, dtype=float)), dtype=float).reshape(E.shape)
+    asres = np.asarray(self.asmodel(E), dtype=float).reshape(E.shape)
 
     return asres[0] if scalar else asres
 
