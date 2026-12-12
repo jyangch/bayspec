@@ -1457,7 +1457,7 @@ class CompositeModel(Model):
     """Binary combination of two models under ``+``/``-``/``*``/``/``/``()``.
 
     The composite's type follows the rules of :meth:`_resolve_type`; invalid
-    combinations raise ``ValueError``. Duplicate
+    combinations raise ``ValueError`` at construction. Duplicate
     component names are made unique with a numeric suffix.
     """
 
@@ -1472,12 +1472,15 @@ class CompositeModel(Model):
             m2: Right operand -- a ``Model`` or numeric literal.
 
         Raises:
-            ValueError: If either operand has an unsupported type.
+            ValueError: If either operand has an unsupported type, or the two
+                operand types cannot be combined with ``op``.
+            TypeError: If either operand has an unknown type tag.
         """
 
         self.op = op
         self.m1 = self._operand_to_model(m1, op)
         self.m2 = self._operand_to_model(m2, op)
+        self.type  # noqa: B018 -- reject an illegal combination before renaming components
 
         for ex in set(self.m1.mdicts.keys()) & set(self.m2.mdicts.keys()):
             if self.m1.mdicts[ex] is self.m2.mdicts[ex]:
@@ -1603,6 +1606,21 @@ class CompositeModel(Model):
 
     @property
     def mdicts(self):
-        """Merged component mapping from both operands."""
+        """Merged component mapping from both operands.
 
-        return OrderedDict({**self.m1.mdicts, **self.m2.mdicts})
+        Raises:
+            ValueError: If two different component objects share one name. This
+                happens when a component used in an earlier composite is renamed
+                by a later composite and then collides with another component.
+        """
+
+        merged = OrderedDict(self.m1.mdicts)
+        for expr, component in self.m2.mdicts.items():
+            if merged.get(expr, component) is not component:
+                raise ValueError(
+                    f'two different components share the name {expr!r}; give each '
+                    'component a unique expr before using it in several composite models'
+                )
+            merged[expr] = component
+
+        return merged

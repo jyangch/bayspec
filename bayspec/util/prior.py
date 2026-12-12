@@ -10,6 +10,7 @@ Example:
     p.pdf(0.5)
 """
 
+import numpy as np
 from scipy import stats
 
 
@@ -107,6 +108,16 @@ class Prior:
         return f'{self.expr}{self.args}'
 
 
+def _validate_bounds(min, max, positive=False):
+    """Raise ``ValueError`` unless ``min < max`` are finite (and ``min > 0`` if ``positive``)."""
+
+    if not (np.isfinite(min) and np.isfinite(max) and min < max):
+        raise ValueError(f'prior bounds should be finite with min < max, got ({min}, {max})')
+
+    if positive and not min > 0:
+        raise ValueError(f'log-uniform prior bounds should be positive, got ({min}, {max})')
+
+
 class unif(Prior):
     """Uniform prior on the closed interval ``[min, max]``."""
 
@@ -118,8 +129,12 @@ class unif(Prior):
         Args:
             min: Lower bound of the support.
             max: Upper bound of the support.
+
+        Raises:
+            ValueError: If the bounds are not finite with ``min < max``.
         """
 
+        _validate_bounds(min, max)
         super().__init__(stats.uniform, min, max - min)
         self.args = (min, max)
 
@@ -137,8 +152,12 @@ class logunif(Prior):
             max: Upper bound of the support.
             loc: Location shift forwarded to ``scipy.stats.loguniform``.
             scale: Scale factor forwarded to ``scipy.stats.loguniform``.
+
+        Raises:
+            ValueError: If the bounds are not finite with ``0 < min < max``.
         """
 
+        _validate_bounds(min, max, positive=True)
         super().__init__(stats.loguniform, min, max, loc, scale)
 
 

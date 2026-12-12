@@ -1175,7 +1175,11 @@ class band(Additive):
         self.params[r'log$A$'] = Par(0, unif(-10, 10))
 
     def func(self, E, T=None, O=None):  # noqa: E741
-        """Return the Band-function photon spectrum; piecewise below/above ``Ebreak``."""
+        """Return the Band-function photon spectrum; piecewise below/above ``Ebreak``.
+
+        Returns NaN when ``alpha <= -2`` or ``alpha < beta``, where the break
+        energy is not positive.
+        """
 
         redshift = self.config['redshift'].value
         epiv = self.config['pivot_energy'].value
@@ -1192,6 +1196,9 @@ class band(Additive):
         scalar = E.ndim == 0
         if scalar:
             E = E[np.newaxis]
+
+        if not (alpha > -2 and alpha >= beta):
+            return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
 
         zi = 1 + redshift
         E = E * zi
@@ -1231,7 +1238,12 @@ class cband(Additive):
         self.params[r'log$A$'] = Par(0, unif(-10, 10))
 
     def func(self, E, T=None, O=None):  # noqa: E741
-        """Return the cband spectrum: Band function with exponential cutoff."""
+        """Return the cband spectrum: Band function with exponential cutoff.
+
+        The cutoffs enter through their inverses ``1/Ec``, so a vanishing
+        inverse (an infinite cutoff energy) gives a pure power law instead of
+        a division by zero.
+        """
 
         redshift = self.config['redshift'].value
         epiv = self.config['pivot_energy'].value
@@ -1254,19 +1266,19 @@ class cband(Additive):
         zi = 1 + redshift
         E = E * zi
 
-        Ec2 = Ep / (2 + alpha2)
-        Ec1 = 1 / (1 / Ec2 + (alpha1 - alpha2) / Eb)
-        phtspec = np.zeros_like(E, dtype=float)
+        inv_Ec2 = (2 + alpha2) / Ep
+        inv_Ec1 = inv_Ec2 + (alpha1 - alpha2) / Eb
+        phtspec = np.full_like(E, np.nan, dtype=float)
 
         i1 = Eb >= E
         i2 = Eb < E
-        phtspec[i1] = Amp * (E[i1] / epiv) ** alpha1 * np.exp(-E[i1] / Ec1)
+        phtspec[i1] = Amp * (E[i1] / epiv) ** alpha1 * np.exp(-E[i1] * inv_Ec1)
         phtspec[i2] = (
             Amp
             * (Eb / epiv) ** (alpha1 - alpha2)
             * np.exp(alpha2 - alpha1)
             * (E[i2] / epiv) ** alpha2
-            * np.exp(-E[i2] / Ec2)
+            * np.exp(-E[i2] * inv_Ec2)
         )
 
         return phtspec[0] if scalar else phtspec
@@ -1294,7 +1306,11 @@ class dband(Additive):
         self.params[r'log$A$'] = Par(0, unif(-10, 10))
 
     def func(self, E, T=None, O=None):  # noqa: E741
-        """Return the dband spectrum with three piecewise Band-like segments."""
+        """Return the dband spectrum with three piecewise Band-like segments.
+
+        Returns NaN unless ``alpha2 > -2`` and the second break ``Eb2`` lies
+        above ``Eb``; otherwise the segments would overlap.
+        """
 
         redshift = self.config['redshift'].value
         epiv = self.config['pivot_energy'].value
@@ -1319,21 +1335,24 @@ class dband(Additive):
         E = E * zi
 
         Eb1 = Eb
-        Ec2 = Ep / (2 + alpha2)
-        Ec1 = 1 / (1 / Ec2 + (alpha1 - alpha2) / Eb1)
-        Eb2 = Ec2 * (alpha2 - beta)
-        phtspec = np.zeros_like(E, dtype=float)
+        Eb2 = Ep * (alpha2 - beta) / (2 + alpha2) if alpha2 > -2 else np.nan
+        if not Eb2 > Eb1:
+            return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
+
+        inv_Ec2 = (2 + alpha2) / Ep
+        inv_Ec1 = inv_Ec2 + (alpha1 - alpha2) / Eb1
+        phtspec = np.full_like(E, np.nan, dtype=float)
 
         i1 = Eb1 >= E
         i2 = (Eb1 < E) & (Eb2 >= E)
         i3 = Eb2 < E
-        phtspec[i1] = Amp * (E[i1] / epiv) ** alpha1 * np.exp(-E[i1] / Ec1)
+        phtspec[i1] = Amp * (E[i1] / epiv) ** alpha1 * np.exp(-E[i1] * inv_Ec1)
         phtspec[i2] = (
             Amp
             * (Eb1 / epiv) ** (alpha1 - alpha2)
             * np.exp(alpha2 - alpha1)
             * (E[i2] / epiv) ** alpha2
-            * np.exp(-E[i2] / Ec2)
+            * np.exp(-E[i2] * inv_Ec2)
         )
         phtspec[i3] = (
             Amp
@@ -1435,7 +1454,10 @@ class hleband(Additive):
         return bool(tc > t0 and t1 >= tc)
 
     def func(self, E, T, O=None):  # noqa: E741
-        """Return the time-dependent HLE Band-function at ``(E, T)``."""
+        """Return the time-dependent HLE Band-function at ``(E, T)``.
+
+        Returns NaN when ``tc <= t0``, ``alpha <= -2`` or ``alpha < beta``.
+        """
 
         redshift = self.config['redshift'].value
         epiv = self.config['pivot_energy'].value
@@ -1452,7 +1474,7 @@ class hleband(Additive):
 
         E, T, scalar = match_energy_time(E, T)
 
-        if tc <= t0:
+        if not (tc > t0 and alpha > -2 and alpha >= beta):
             return np.nan if scalar else np.full_like(E, np.nan, dtype=float)
 
         phtspec = np.full_like(E, np.nan, dtype=float)

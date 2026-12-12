@@ -6,7 +6,6 @@ and external radiation-kernel wrappers (``zxhsync``, ``katu``).
 """
 
 from collections import OrderedDict
-import os
 from os.path import abspath, dirname
 import subprocess as sp
 
@@ -940,7 +939,6 @@ class katu(Additive):
         self.expr = 'katu'
         self.comment = 'katu model'
 
-        self.pwd = os.getcwd()
         self.mo_prefix = docs_path + '/katu'
         self.mo_dir = self.mo_prefix + '/GRB_MZ'
         self.cfg_dir = self.mo_prefix + '/prompt.toml'
@@ -1003,27 +1001,28 @@ class katu(Additive):
         E_split_list = [E_list[i : i + 10000] for i in range(0, len(E_list), 10000)]
         T_split_list = [T_list[i : i + 10000] for i in range(0, len(T_list), 10000)]
 
-        # the binary resolves prompt.toml relative to its own folder; always change back, even on failure
-        os.chdir(self.mo_prefix)
-        try:
-            sed_split_list = []
-            for E_split, T_split in zip(E_split_list, T_split_list, strict=False):
-                cmd = [self.mo_dir, 'prompt.toml', '--energy', *E_split, '--time', *T_split]
-                process = sp.Popen(
-                    cmd, shell=False, stdout=sp.PIPE, stderr=sp.PIPE, universal_newlines=True
-                )
-                (out, err) = process.communicate()
-                if out == '':
-                    print('+++++ Error Message +++++')
-                    print('out: ', out)
-                    print('err: ', err)
-                    print('cmd: ', cmd)
-                    print('+++++ +++++++++++++ +++++')
-                    raise RuntimeError('Katu model execution failed')
-                sed_split = np.array([float(val) for val in out.split()[3::4]])
-                sed_split_list.append(sed_split)
-        finally:
-            os.chdir(self.pwd)
+        # the binary resolves prompt.toml relative to its own folder, so run it there
+        sed_split_list = []
+        for E_split, T_split in zip(E_split_list, T_split_list, strict=False):
+            cmd = [self.mo_dir, 'prompt.toml', '--energy', *E_split, '--time', *T_split]
+            process = sp.Popen(
+                cmd,
+                shell=False,
+                cwd=self.mo_prefix,
+                stdout=sp.PIPE,
+                stderr=sp.PIPE,
+                universal_newlines=True,
+            )
+            (out, err) = process.communicate()
+            if out == '':
+                print('+++++ Error Message +++++')
+                print('out: ', out)
+                print('err: ', err)
+                print('cmd: ', cmd)
+                print('+++++ +++++++++++++ +++++')
+                raise RuntimeError('Katu model execution failed')
+            sed_split = np.array([float(val) for val in out.split()[3::4]])
+            sed_split_list.append(sed_split)
 
         sed = np.concatenate(sed_split_list)  # in unit of erg/cm^2/s
         phtspec = sed / (E * E * KEV_TO_ERG)  # in unit of photons/s/cm^2/keV
@@ -1031,14 +1030,19 @@ class katu(Additive):
         return phtspec[0] if scalar else phtspec
 
     def set_cfg(self, key, value):
-        """Set a nested KATU TOML key ``a.b.c`` in ``mo_cfg`` to ``value``."""
+        """Set a nested KATU TOML key ``a.b.c`` in ``mo_cfg`` to ``value``.
+
+        Raises:
+            KeyError: If any part of ``key`` is missing from the TOML config.
+        """
 
         key_list = key.split('.')
         n_key = len(key_list)
 
         cfg_ = self.mo_cfg
         for i, key_i in enumerate(key_list):
-            assert key_i in cfg_, f'no key ({key_i}) in cfg'
+            if key_i not in cfg_:
+                raise KeyError(f'no key ({key_i}) in cfg')
             if i < n_key - 1:
                 cfg_ = cfg_[key_i]
             else:

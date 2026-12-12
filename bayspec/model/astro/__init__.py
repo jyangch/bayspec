@@ -82,7 +82,12 @@ __all__.append('list_astro_models')
 
 
 def make_init(name):
-    """Closure that produces the ``__init__`` for the wrapped ``AS_<name>`` class."""
+    """Closure that produces the ``__init__`` for the wrapped ``AS_<name>`` class.
+
+    Free parameters without astromodels limits get a uniform prior spanning a
+    factor of 10 around the default value on each side, ordered by sign, or
+    ``[-1, 1]`` when the default value is zero.
+    """
 
     def __init__(self):
 
@@ -110,10 +115,13 @@ def make_init(name):
                         np.log10(value), unif(np.log10(min_value), np.log10(max_value))
                     )
                 else:
+                    default_min, default_max = (
+                        sorted((value / 10, value * 10)) if value != 0 else (-1.0, 1.0)
+                    )
                     if min_value is None:
-                        min_value = value / 10
+                        min_value = default_min
                     if max_value is None:
-                        max_value = value * 10
+                        max_value = default_max
                     if pl == 'NH':
                         self.params[pl] = Par(value, unif(min_value, 20))
                     else:
@@ -131,7 +139,11 @@ def make_init(name):
 
 
 def func(self, E, T=None, O=None):  # noqa: E741
-    """Push parameters to the astromodels instance and evaluate at ``E``."""
+    """Push parameters to the astromodels instance and evaluate at ``E``.
+
+    The result is reshaped to ``E``, since some astromodels functions return a
+    bare float for a one-element input.
+    """
 
     for pl, pr in self.asmodel.parameters.items():
         if pr.free:
@@ -154,7 +166,7 @@ def func(self, E, T=None, O=None):  # noqa: E741
         zi = 1 + redshift
         E = E * zi
 
-    asres = self.asmodel(np.array(E, dtype=float))
+    asres = np.asarray(self.asmodel(np.array(E, dtype=float)), dtype=float).reshape(E.shape)
 
     return asres[0] if scalar else asres
 

@@ -26,6 +26,10 @@ from ..model import Model
 # guard process-global XSPEC tables (abundance/cross-section/cosmology) and C++ model calls.
 _XSPEC_LOCK = threading.RLock()
 
+_REDSHIFT_LABELS = ('Redshift', 'redshift')
+# nsmax's 'redshift' is the gravitational redshift 1 + zg (XSPEC manual), not a cosmological one.
+_GRAVITATIONAL_REDSHIFT_MODELS = ('nsmax',)
+
 
 __all__ = []
 
@@ -173,7 +177,14 @@ def state_context(xspec_state):
 
 
 def make_init(name):
-    """Closure that produces the ``__init__`` for the wrapped ``XS_<name>`` class."""
+    """Closure that produces the ``__init__`` for the wrapped ``XS_<name>`` class.
+
+    A native cosmological redshift parameter (``Redshift`` or ``redshift``)
+    becomes ``config['redshift']`` and is passed to XSPEC as is; models without
+    one get ``config['redshift']`` applied as an energy shift in ``func``.
+    Switch and scale parameters without soft limits become ``Cfg`` entries,
+    since a uniform prior needs both bounds.
+    """
 
     def __init__(self):
 
@@ -186,6 +197,7 @@ def make_init(name):
         self.config = OrderedDict()
 
         self.xsmodel_plabels = []
+        self.xsmodel_zlabel = None
         for pr in xsp.info(name).parameters:
             pl = pr.name
             value = pr.default
@@ -193,15 +205,18 @@ def make_init(name):
             max_value = pr.softmax
 
             self.xsmodel_plabels.append(pl)
-            if pl == 'Redshift':
+            if pl in _REDSHIFT_LABELS and name not in _GRAVITATIONAL_REDSHIFT_MODELS:
+                self.xsmodel_zlabel = pl
                 self.config['redshift'] = Cfg(value)
+            elif min_value is None or max_value is None:
+                self.config[pl] = Cfg(value)
             else:
                 self.params[pl] = Par(value, unif(min_value, max_value), frozen=pr.frozen)
 
         if self.type == 'add':
             self.params['logNorm'] = Par(0, unif(-10, 10))
 
-        if 'Redshift' not in self.xsmodel_plabels:
+        if self.xsmodel_zlabel is None:
             self.config['redshift'] = Cfg(0)
 
     return __init__
@@ -215,7 +230,9 @@ def func(self, E, T=None, O=None):  # noqa: E741
     """Gather parameters, invoke the XSPEC backend, and rescale the result."""
 
     pars = [
-        self.config['redshift'].value if pl == 'Redshift' else self.params[pl].value
+        self.config['redshift'].value
+        if pl == self.xsmodel_zlabel
+        else (self.params[pl] if pl in self.params else self.config[pl]).value
         for pl in self.xsmodel_plabels
     ]
 
@@ -226,7 +243,7 @@ def func(self, E, T=None, O=None):  # noqa: E741
     if scalar:
         E = E[np.newaxis]
 
-    if 'Redshift' not in self.xsmodel_plabels:
+    if self.xsmodel_zlabel is None:
         redshift = self.config['redshift'].value
         zi = 1 + redshift
         E = E * zi
