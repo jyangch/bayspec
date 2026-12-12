@@ -33,7 +33,10 @@ derived from them.
 Likewise, a custom ``Infer.loglike_func`` must return one log-likelihood value
 per fitted channel rather than a summed scalar. ``calc_loglike(theta)`` derives
 the total by summing that vector. This guarantees that posterior sampling and
-WAIC/LOO use the same likelihood definition.
+WAIC/LOO use the same likelihood definition. ``MaxLikeFit`` follows the same
+callbacks: ``calc_stat`` is ``-2 calc_loglike`` and, with ``prior_penalty``, the
+penalty is ``-2 calc_logprior``. ``lmfit`` needs non-positive pointwise values to
+form residuals; use ``iminuit`` otherwise.
 
 ``posterior_sample`` and ``bootstrap_sample`` contain parameter draws only,
 with shape ``(nsample, nfree)``. Constructing ``Posterior`` or ``Bootstrap``

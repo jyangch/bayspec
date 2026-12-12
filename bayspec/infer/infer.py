@@ -70,7 +70,17 @@ class Infer:
 
         self.inference_type = 'Inference'
 
-    def _add_pair(self, *pair):
+    @staticmethod
+    def _resolve_pair(pair):
+        """Return ``pair`` as ``(data, model)``, accepting either order.
+
+        Raises:
+            TypeError: If ``pair`` is not a two-element tuple or list.
+            ValueError: If the two elements are not one ``Data`` and one ``Model``.
+        """
+
+        if not (isinstance(pair, (tuple, list)) and len(pair) == 2):
+            raise TypeError(f'pairs entries should be (Data, Model) tuples, got {pair!r}')
 
         p1, p2 = pair
 
@@ -91,7 +101,7 @@ class Infer:
         else:
             raise ValueError('unsupported pair type')
 
-        self._pairs.append((data, model))
+        return data, model
 
     @property
     def pairs(self):
@@ -100,26 +110,24 @@ class Infer:
 
     @pairs.setter
     def pairs(self, new_pairs):
-        """Replace all pairs from a list of tuples, then :meth:`_extract`.
+        """Replace all pairs from ``None`` or a list of tuples, then :meth:`_extract`.
+
+        Every entry is resolved before anything is replaced, so a failed
+        assignment leaves the previous pairs and views intact.
 
         Raises:
-            ValueError: If ``new_pairs`` is not ``None`` or a list.
+            ValueError: If ``new_pairs`` is not ``None`` or a list, or an entry
+                is not one ``Data`` and one ``Model``.
+            TypeError: If an entry is not a two-element tuple or list.
         """
 
-        self._pairs = list()
-
         if new_pairs is None:
-            pass
-
-        elif isinstance(new_pairs, list):
-            for pair in new_pairs:
-                if isinstance(pair, (tuple, list)):
-                    self._add_pair(*pair)
-
-            self._extract()
-
-        else:
+            new_pairs = []
+        elif not isinstance(new_pairs, list):
             raise ValueError('unsupported pair type')
+
+        self._pairs = [self._resolve_pair(pair) for pair in new_pairs]
+        self._extract()
 
     def append(self, *pair):
         """Append a ``(Data, Model)`` or ``(Model, Data)`` pair and re-extract.
@@ -129,7 +137,7 @@ class Infer:
                 in either order.
         """
 
-        self._add_pair(*pair)
+        self._pairs.append(self._resolve_pair(pair))
         self._extract()
 
     def _get_struct_state(self):
@@ -181,7 +189,6 @@ class Infer:
                 claimed.update(param['Mates'])
 
         self._free_plabels = [param['Parameter'] for param in self._free_params]
-        self._free_pvalues = [param['Value'] for param in self._free_params]
         self._free_pranges = [par.range for par in self._free_par.values()]
         self._free_nparams = len(self._free_plabels)
 
@@ -396,11 +403,18 @@ class Infer:
 
     @property
     def free_params(self):
-        """Rows from :attr:`all_params` restricted to the free parameters."""
+        """Rows from :attr:`all_params` restricted to the free parameters.
+
+        The ``Value`` column holds each parameter's current value; the rows are
+        fresh copies, so editing them does not touch the cached structure.
+        """
 
         self._sync_free()
 
-        return self._free_params
+        return [
+            dict(row, Value=par.val)
+            for row, par in zip(self._free_params, self._free_par.values(), strict=True)
+        ]
 
     @property
     def free_plabels(self):
@@ -441,9 +455,7 @@ class Infer:
     def free_pvalues(self):
         """Current values of every free parameter."""
 
-        self._sync_free()
-
-        return self._free_pvalues
+        return [par.val for par in self.free_par.values()]
 
     @property
     def free_pranges(self):
@@ -743,6 +755,46 @@ class Infer:
 
         return np.sum([par.prior.logpdf(par.val) for par in self.free_par.values()])
 
+    def _validate_free_priors(self, *, need_transform=True):
+        """Ensure every free parameter has a prior when the built-in prior hooks are used.
+
+        Args:
+            need_transform: Whether the built-in :meth:`prior_transform` is used
+                too; ``False`` checks only what :meth:`calc_logprior` needs.
+
+        Raises:
+            ValueError: If a free parameter used by a built-in hook has no prior.
+        """
+
+        self._sync_free()
+        if not (hasattr(self, '_free_par') and hasattr(self, '_free_params')):
+            return
+
+        has_custom_logprior = (
+            getattr(self, '_logprior_func', None) is not None
+            or type(self).calc_logprior is not Infer.calc_logprior
+        )
+        has_custom_ppf = (
+            getattr(self, '_prior_transform_func', None) is not None
+            or type(self).prior_transform is not Infer.prior_transform
+        )
+        need_logprior = not has_custom_logprior
+        need_ppf = need_transform and not has_custom_ppf
+        if not (need_logprior or need_ppf):
+            return
+
+        missing = [
+            f'#{row["par#"]} ({row["Component"]}.{row["Parameter"]})'
+            for row, par in zip(self.free_params, self.free_par.values(), strict=True)
+            if par.prior is None
+        ]
+        if missing:
+            raise ValueError(
+                'a prior is required for every free parameter; '
+                f'missing prior on {", ".join(missing)}. '
+                'Assign par.prior (or freeze the parameter) first.'
+            )
+
     @property
     def weight_list(self):
         """Concatenated per-unit weights across every pair."""
@@ -884,8 +936,8 @@ class Infer:
         if len(theta) != len(free_par):
             raise ValueError(f'Expected {len(free_par)} free parameter values, got {len(theta)}.')
 
-        for i, thi in enumerate(theta):
-            free_par[i + 1].val = thi
+        for par, thi in zip(free_par.values(), theta, strict=True):
+            par.val = thi
 
     @property
     def logprior_func(self):
@@ -992,18 +1044,43 @@ class Infer:
         return np.sum(self.calc_pointwise_loglike(theta))
 
     def calc_stat(self, theta):
-        """Apply ``theta`` and return the summed fit statistic."""
+        """Apply ``theta`` and return the summed fit statistic ``-2 ln L``.
+
+        With :attr:`loglike_func` set, the statistic is ``-2`` times
+        :meth:`calc_loglike`, so fits and samplers use the same likelihood.
+        """
+
+        if self.loglike_func is not None:
+            return -2.0 * self.calc_loglike(theta)
 
         self.at_par(theta)
 
         return self.stat
 
     def calc_pseudo_residual(self, theta):
-        """Apply ``theta`` and return the concatenated pseudo-residual vector."""
+        """Apply ``theta`` and return the concatenated pseudo-residual vector.
 
-        self.at_par(theta)
+        With :attr:`loglike_func` set, the residuals are ``sqrt(-2 ln L_i)`` of
+        its pointwise values, whose squares sum to :meth:`calc_stat`.
 
-        return self.pseudo_residual
+        Raises:
+            ValueError: If :attr:`loglike_func` returns a positive pointwise
+                value, which has no real residual; use ``iminuit`` instead.
+        """
+
+        if self.loglike_func is None:
+            self.at_par(theta)
+
+            return self.pseudo_residual
+
+        pointwise = self.calc_pointwise_loglike(theta)
+        if (pointwise > 0).any():
+            raise ValueError(
+                'loglike_func returned positive pointwise values, which have no '
+                'pseudo-residual; fit with iminuit instead of lmfit'
+            )
+
+        return np.sqrt(-2.0 * pointwise)
 
     def calc_logprob(self, theta):
         """Return the unnormalised log-posterior; ``-inf`` outside the prior support."""

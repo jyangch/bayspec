@@ -55,20 +55,23 @@ class Pair:
             ValueError: If either argument is not of the expected type.
         """
 
-        self._data = data
-        self._model = model
+        self._bind_pair(data, model)
 
-        self._bind_pair()
+    def _bind_pair(self, data, model):
+        """Validate ``data`` and ``model``, then store them and wire ``fit_with``.
 
-    def _bind_pair(self):
+        Both are checked before anything is assigned, so a rejected value
+        leaves the existing pair unchanged.
+        """
 
-        if not isinstance(self.data, Data):
+        if not isinstance(data, Data):
             raise ValueError('data argument should be Data type')
 
-        if not isinstance(self.model, Model):
+        if not isinstance(model, Model):
             raise ValueError('model argument should be Model type')
 
-        self.data.fit_with = self.model
+        self._data, self._model = data, model
+        data.fit_with = model
 
     @property
     def data(self):
@@ -77,11 +80,9 @@ class Pair:
 
     @data.setter
     def data(self, new_data):
-        """Replace the bound ``Data`` and re-run :meth:`_bind_pair` to revalidate."""
+        """Replace the bound ``Data`` through :meth:`_bind_pair`."""
 
-        self._data = new_data
-
-        self._bind_pair()
+        self._bind_pair(new_data, self._model)
 
     @property
     def model(self):
@@ -90,11 +91,9 @@ class Pair:
 
     @model.setter
     def model(self, new_model):
-        """Replace the bound ``Model`` and re-run :meth:`_bind_pair` to revalidate."""
+        """Replace the bound ``Model`` through :meth:`_bind_pair`."""
 
-        self._model = new_model
-
-        self._bind_pair()
+        self._bind_pair(self._data, new_model)
 
     def _convolve_f64(self):
         """Fold the model through the paired responses; the statistics hot path.

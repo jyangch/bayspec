@@ -73,38 +73,6 @@ class BayesInfer(Infer):
         self.sampler_type = sampler_type
         self._rebuild_free_caches()
 
-    def _validate_free_priors(self, *, need_transform=True):
-        """Ensure every free parameter has a prior when default prior hooks are used."""
-
-        self._sync_free()
-        if not (hasattr(self, '_free_par') and hasattr(self, '_free_params')):
-            return
-
-        has_custom_logprior = (
-            getattr(self, '_logprior_func', None) is not None
-            or type(self).calc_logprior is not Infer.calc_logprior
-        )
-        has_custom_ppf = (
-            getattr(self, '_prior_transform_func', None) is not None
-            or type(self).prior_transform is not Infer.prior_transform
-        )
-        need_logprior = not has_custom_logprior
-        need_ppf = need_transform and not has_custom_ppf
-        if not (need_logprior or need_ppf):
-            return
-
-        missing = [
-            f'#{row["par#"]} ({row["Component"]}.{row["Parameter"]})'
-            for row, par in zip(self.free_params, self.free_par.values(), strict=True)
-            if par.prior is None
-        ]
-        if missing:
-            raise ValueError(
-                'Bayesian sampling requires a prior for every free parameter; '
-                f'missing prior on {", ".join(missing)}. '
-                'Assign par.prior (or freeze the parameter) before sampling.'
-            )
-
     def multinest(
         self,
         nlive=500,

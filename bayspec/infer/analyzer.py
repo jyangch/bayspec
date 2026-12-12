@@ -610,11 +610,13 @@ class SampleAnalyzer(Infer):
 
     @property
     def aicc(self):
-        """Finite-sample corrected AIC."""
+        """Finite-sample corrected AIC; NaN (undefined) when ``npoint <= k + 1``."""
 
-        return self.aic + 2 * self.free_nparams * (self.free_nparams + 1) / (
-            self.npoint - self.free_nparams - 1
-        )
+        denominator = self.npoint - self.free_nparams - 1
+        if denominator <= 0:
+            return np.nan
+
+        return self.aic + 2 * self.free_nparams * (self.free_nparams + 1) / denominator
 
     @property
     def bic(self):
@@ -920,6 +922,7 @@ class SampleAnalyzer(Infer):
             f'<summary style="margin-bottom: 10px;"><b>Information Criterias</b></summary>'
             f'{self.IC_info.html_table}'
             f'</details>'
+            f'</details>'
         )
 
 
@@ -1222,17 +1225,14 @@ class Bootstrap(SampleAnalyzer):
     def _capture_stat_snapshot(self):
         """Freeze the fit-statistic table at the fitted point ``par_truth``."""
 
-        if self._has_source_override('calc_stat', 'calc_pseudo_residual') or not self.Pair:
+        if self._has_custom_likelihood() or self._has_source_override(
+            'calc_stat', 'calc_pseudo_residual'
+        ):
             self._stat_snapshot = self._build_custom_stat_snapshot()
             return
 
-        try:
-            with self._replay_state(theta=self.par_truth):
-                self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
-        except ValueError:
-            if self._loglike_func is None:
-                raise
-            self._stat_snapshot = self._build_custom_stat_snapshot()
+        with self._replay_state(theta=self.par_truth):
+            self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
 
     @property
     def _ranking_sample(self):
@@ -1251,15 +1251,10 @@ class Bootstrap(SampleAnalyzer):
         elif self._has_source_override('calc_pseudo_residual'):
             resid = np.asarray(self._infer.calc_pseudo_residual(self.par_truth), dtype=float)
             self._max_loglike_snapshot = -0.5 * float(np.sum(resid * resid))
-        elif self.Pair:
-            try:
-                self._max_loglike_snapshot = float(super().loglike)
-            except ValueError:
-                if self._loglike_func is None:
-                    raise
-                self._max_loglike_snapshot = float(self.loglike_sample[0])
-        else:
+        elif self._has_custom_likelihood():
             self._max_loglike_snapshot = float(self.loglike_sample[0])
+        else:
+            self._max_loglike_snapshot = float(super().loglike)
 
     def _allot_truth(self):
         """Store the first bootstrap row (the best fit) as each parameter's truth."""

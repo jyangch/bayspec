@@ -53,16 +53,15 @@ class MaxLikeFit(Infer):
             self.inference_type = 'Maximum Likelihood Estimation'
 
     def calc_prior_penalty(self, theta):
-        """Apply ``theta`` and return ``-2`` times :attr:`logprior`.
+        """Apply ``theta`` and return ``-2`` times :meth:`calc_logprior`.
 
-        :attr:`logprior` sums the per-parameter log densities (no product of
-        densities), so many parameters do not underflow; the penalty is ``inf``
-        outside a prior's support.
+        :meth:`calc_logprior` follows :attr:`logprior_func` when it is set, and
+        the built-in :attr:`logprior` sums per-parameter log densities, so many
+        parameters do not underflow; the penalty is ``inf`` outside a prior's
+        support.
         """
 
-        self.at_par(theta)
-
-        return -2 * self.logprior
+        return -2 * self.calc_logprior(theta)
 
     def _get_fit_ranges(self):
         """Per-parameter ``(low, high)`` bounds for the minimisers and the bootstrap.
@@ -71,13 +70,23 @@ class MaxLikeFit(Infer):
         support of uniform priors, the central 95% of the others), which turn a
         non-uniform prior into a hard range. With it the prior is already in the
         cost, so each parameter gets its prior's full support (unbounded for a
-        normal prior) and the fit is not cut at the 95% edges.
+        normal prior) and the fit is not cut at the 95% edges; a parameter
+        without a prior (allowed only with :attr:`logprior_func`) is unbounded.
+
+        Raises:
+            ValueError: With :attr:`prior_penalty`, if a free parameter has no
+                prior and the built-in log-prior is used.
         """
 
         if not self.prior_penalty:
             return list(self.free_pranges)
 
-        return [tuple(par.prior.interval(1.0)) for par in self.free_par.values()]
+        self._validate_free_priors(need_transform=False)
+
+        return [
+            par.range if par.prior is None else tuple(par.prior.interval(1.0))
+            for par in self.free_par.values()
+        ]
 
     def _clip_start_values(self, ranges, margin=1e-3):
         """Free-parameter start values, moved inside ``ranges`` with a warning.
@@ -277,8 +286,9 @@ class MaxLikeFit(Infer):
             A :class:`~bayspec.infer.analyzer.Bootstrap`.
 
         Raises:
-            ValueError: With :attr:`prior_penalty`, if a free parameter has a
-                prior other than ``unif`` or ``norm``.
+            ValueError: With :attr:`prior_penalty`, if :attr:`logprior_func` is
+                set or a free parameter has a prior other than ``unif`` or
+                ``norm``.
         """
 
         import re
@@ -287,6 +297,13 @@ class MaxLikeFit(Infer):
 
         self._rebuild_free_caches()
 
+        if self.prior_penalty and self.logprior_func is not None:
+            raise ValueError(
+                'lmfit with prior_penalty cannot use logprior_func; fit with iminuit instead'
+            )
+
+        ranges = self._get_fit_ranges()
+
         if self.prior_penalty:
             for pl, par in zip(self.clean_free_plabels, self.free_par.values(), strict=False):
                 if par.prior.expr not in ('unif', 'norm'):
@@ -294,7 +311,6 @@ class MaxLikeFit(Infer):
                         f'lmfit with prior_penalty supports only unif and norm priors, got {par.prior.expr} for {pl}'
                     )
 
-        ranges = self._get_fit_ranges()
         starts = self._clip_start_values(ranges)
 
         lmfit_params = lmfit.Parameters()
@@ -427,17 +443,18 @@ class MaxLikeFit(Infer):
 
         cost = []
         invalid = []
-        for value in values:
-            minuit.values[profile_name] = value
-            minuit.migrad(ncall=ncall)
-            cost.append(minuit.fval)
-            if not minuit.valid:
-                invalid.append(value)
+        try:
+            for value in values:
+                minuit.values[profile_name] = value
+                minuit.migrad(ncall=ncall)
+                cost.append(minuit.fval)
+                if not minuit.valid:
+                    invalid.append(value)
+        finally:
+            self.at_par(theta_before)
 
         if invalid:
             msg = f'migrad not valid at {len(invalid)} of {len(cost)} values of {label}'
             warnings.warn(msg, UserWarning, stacklevel=2)
-
-        self.at_par(theta_before)
 
         return np.array(cost)

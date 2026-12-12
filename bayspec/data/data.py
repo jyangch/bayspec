@@ -161,7 +161,7 @@ class Data:
         if new_data is None:
             entries = []
         elif isinstance(new_data, list):
-            entries = [item for item in new_data if isinstance(item, tuple)]
+            entries = list(new_data)
         elif isinstance(new_data, dict):
             entries = list(new_data.items())
         else:
@@ -169,7 +169,7 @@ class Data:
 
         candidate = OrderedDict()
         for item in entries:
-            if len(item) != 2:
+            if not (isinstance(item, (tuple, list)) and len(item) == 2):
                 raise ValueError('data entries should be (key, DataUnit) pairs')
             key, unit = item
             self._validate_unit(key, unit)
