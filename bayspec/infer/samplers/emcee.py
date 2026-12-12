@@ -45,10 +45,10 @@ def run_emcee(
     infer,
     nstep=1000,
     discard=100,
+    n_workers=1,
     resume=True,
     savepath='./',
     random_seed=None,
-    n_workers=1,
     sampler_kwargs=None,
     run_kwargs=None,
 ):

@@ -352,10 +352,10 @@ class BayesInfer(Infer):
         self,
         nstep=1000,
         discard=100,
+        n_workers=1,
         resume=True,
         savepath='./',
         random_seed=None,
-        n_workers=1,
         sampler_kwargs=None,
         run_kwargs=None,
     ):
@@ -371,11 +371,11 @@ class BayesInfer(Infer):
         Args:
             nstep: Number of MCMC steps per walker.
             discard: Burn-in steps discarded before flattening.
+            n_workers: Number of worker processes (keep ``1`` on fast models;
+                use ``> 1`` for expensive likelihoods).
             resume: Reuse an existing chain cached under ``savepath``.
             savepath: Directory for chain outputs.
             random_seed: Optional integer seed for reproducible runs.
-            n_workers: Number of worker processes (keep ``1`` on fast models;
-                use ``> 1`` for expensive likelihoods).
             sampler_kwargs: Optional extra kwargs for ``emcee.EnsembleSampler``
                 (e.g. ``moves``); the worker ``pool`` follows ``n_workers``.
             run_kwargs: Optional extra kwargs for ``sampler.run_mcmc`` (e.g.
@@ -390,10 +390,10 @@ class BayesInfer(Infer):
             self,
             nstep=nstep,
             discard=discard,
+            n_workers=n_workers,
             resume=resume,
             savepath=savepath,
             random_seed=random_seed,
-            n_workers=n_workers,
             sampler_kwargs=sampler_kwargs,
             run_kwargs=run_kwargs,
         )
