@@ -50,6 +50,22 @@ def validate_n_workers(n_workers):
     return validate_scalar('n_workers', n_workers, int, ge=1)
 
 
+def validate_savepath(savepath, sampler):
+    """Return ``savepath`` after checking it names a directory path.
+
+    Used by samplers that always write their chain to disk (emcee, MultiNest);
+    the others accept ``savepath=None`` and run in memory.
+
+    Raises:
+        ValueError: If ``savepath`` is not a ``str`` or ``os.PathLike`` path.
+    """
+
+    if not isinstance(savepath, (str, os.PathLike)):
+        raise ValueError(f'{sampler} needs a savepath directory for its chain, got {savepath!r}')
+
+    return savepath
+
+
 def validate_seed(random_seed, upper=2**32 - 1):
     """Validate and return ``random_seed`` as ``None`` or an integer in ``[0, upper]``."""
 
@@ -408,6 +424,19 @@ class InferPool:
         probe_mode='loglike',
         startup_timeout=120.0,
     ):
+        """Store the pool options; workers start on ``__enter__``.
+
+        Args:
+            infer: ``BayesInfer`` serialised once and shared with every worker.
+            n_workers: Number of worker processes (positive integer).
+            nonfinite_loglike: Value that replaces a non-finite log-likelihood.
+            start_method: Optional multiprocessing start method; ``None``
+                picks the platform default of :func:`get_mp_context`.
+            probe_mode: ``'loglike'`` or ``'logprob'``, the quantity workers
+                are checked against the parent on startup.
+            startup_timeout: Seconds to wait for every worker to start (s).
+        """
+
         self.infer = infer
         self.n_workers = validate_n_workers(n_workers)
         self.nonfinite_loglike = float(nonfinite_loglike)
@@ -709,11 +738,11 @@ def resample_equal_weighted(samples, log_weights, rng=None, n_draws=None):
         )
 
     if np.any(np.isnan(log_weights)) or np.any(np.isposinf(log_weights)):
-        raise ValueError('log_weights contains invalid NaN or +inf values.')
+        raise ValueError('log_weights contains NaN or +inf, expected finite values or -inf')
 
     finite = np.isfinite(log_weights)
     if not np.any(finite):
-        raise RuntimeError('Sampler produced no finite posterior weights.')
+        raise RuntimeError('sampler produced no finite posterior weights')
 
     points = points[finite]
     log_weights = log_weights[finite]

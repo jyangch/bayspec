@@ -117,7 +117,11 @@ class Pair:
 
     @property
     def conv_ctsrate_f64(self):
-        """Same as :attr:`conv_ctsrate` but cast to ``float64`` for statistics."""
+        """Same values as :attr:`conv_ctsrate`, which is already ``float64``.
+
+        Kept for compatibility; the statistics read it through
+        :meth:`_convolve_f64`.
+        """
 
         return self._convolve_f64()
 

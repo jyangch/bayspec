@@ -180,7 +180,7 @@ class Par:
             if changed:
                 self._bump_struct_version()
         else:
-            raise ValueError('Unsupported prior type')
+            raise ValueError(f'prior should be Prior or None, got {type(new_prior).__name__}')
 
         for mate in self.mates:
             if mate.prior != self.prior:
@@ -211,7 +211,7 @@ class Par:
         if isinstance(new_post, (Post, type(None))):
             self._post = new_post
         else:
-            raise ValueError('Unsupported post type')
+            raise ValueError(f'post should be Post or None, got {type(new_post).__name__}')
 
         for mate in self.mates:
             if mate.post != self.post:

@@ -36,6 +36,7 @@ from .radiation import (
     eval_synchrotron_F,
     get_gauss_legendre_unit,
     get_synchrotron_F_table,
+    phtspec_to_flux_density,
 )
 from .synchrotron import (
     calc_eatssync_electrons,
@@ -76,5 +77,6 @@ __all__ = [
     'eval_synchrotron_F',
     'get_gauss_legendre_unit',
     'get_synchrotron_F_table',
+    'phtspec_to_flux_density',
     'solve_electron_distribution',
 ]

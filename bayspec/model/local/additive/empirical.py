@@ -1394,7 +1394,11 @@ class hlecpl(Additive):
         return bool(tc > t0 and t1 >= tc)
 
     def func(self, E, T, O=None):  # noqa: E741
-        """Return the time-dependent HLE cutoff-power-law at ``(E, T)``."""
+        """Return the time-dependent HLE cutoff-power-law at ``(E, T)``.
+
+        Raises:
+            ValueError: If ``T`` is None or does not match ``E``.
+        """
 
         redshift = self.config['redshift'].value
         epiv = self.config['pivot_energy'].value
@@ -1408,6 +1412,8 @@ class hlecpl(Additive):
         Epc = 10**logEpc
         Ac = 10**logAc
 
+        if T is None:
+            raise ValueError(f'T is required for {self.expr}')
         E, T, scalar = match_energy_time(E, T)
 
         if tc <= t0:
@@ -1457,6 +1463,9 @@ class hleband(Additive):
         """Return the time-dependent HLE Band-function at ``(E, T)``.
 
         Returns NaN when ``tc <= t0``, ``alpha <= -2`` or ``alpha < beta``.
+
+        Raises:
+            ValueError: If ``T`` is None or does not match ``E``.
         """
 
         redshift = self.config['redshift'].value
@@ -1472,6 +1481,8 @@ class hleband(Additive):
         Epc = 10**logEpc
         Ac = 10**logAc
 
+        if T is None:
+            raise ValueError(f'T is required for {self.expr}')
         E, T, scalar = match_energy_time(E, T)
 
         if not (tc > t0 and alpha > -2 and alpha >= beta):

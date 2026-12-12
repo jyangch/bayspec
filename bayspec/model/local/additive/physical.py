@@ -6,7 +6,6 @@ and external radiation-kernel wrappers (``zxhsync``, ``katu``).
 """
 
 from collections import OrderedDict
-from os.path import abspath, dirname
 import subprocess as sp
 
 from astropy.cosmology import Planck18
@@ -41,8 +40,7 @@ from ...physics.synchrotron import (
     calc_uzsync_electrons,
     calc_uzsync_phtspec,
 )
-
-docs_path = dirname(dirname(dirname(dirname(abspath(__file__))))) + '/docs'
+from .._paths import docs_path
 
 
 class bb(Additive):
@@ -256,6 +254,26 @@ class _SynchrotronAdditive(Additive):
 
         return T_arr - t0
 
+    def flux_density(self, E, T=None, unit='mJy'):
+        r"""Return the synchrotron flux density :math:`F_\nu` at ``(E, T)``.
+
+        Args:
+            E: Photon energies in keV.
+            T: Observer time(s) in s, as accepted by ``func``.
+            unit: ``'mJy'`` or ``'cgs'`` (erg cm^-2 s^-1 Hz^-1).
+
+        Returns:
+            Flux density in ``unit``, shaped like ``func(E, T)``.
+
+        Raises:
+            ValueError: If ``unit`` is neither ``'mJy'`` nor ``'cgs'``.
+        """
+
+        if unit not in ('mJy', 'cgs'):
+            raise ValueError(f"unit must be 'mJy' or 'cgs', got {unit!r}")
+
+        return phtspec_to_flux_density(E, self.func(E, T), unit=unit)
+
 
 class uzsync(_ModeParamsMixin, _SynchrotronAdditive):
     """Fast-cooling synchrotron emission in a decaying magnetic field.
@@ -444,14 +462,6 @@ class uzsync(_ModeParamsMixin, _SynchrotronAdditive):
             'N_below': N_below,
         }
 
-    def flux_density(self, E, T=None, unit='mJy'):
-        r"""Return synchrotron flux density :math:`F_\nu` in ``'mJy'`` or ``'cgs'``."""
-
-        if unit not in ('mJy', 'cgs'):
-            raise ValueError("unit must be 'mJy' or 'cgs'.")
-
-        return phtspec_to_flux_density(E, self.func(E, T), unit=unit)
-
 
 class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
     r"""Time-evolving spherical-shell synchrotron model with EATS integration.
@@ -545,9 +555,7 @@ class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
     def _validated_cfgs(self):
         """Validated static numerical and cosmology configuration dictionary."""
 
-        norm_mode = self.config['norm_mode'].value
-        if not isinstance(norm_mode, str) or norm_mode not in self._mode_params:
-            raise ValueError("Invalid norm_mode config; expected 'rate', 'Q0_cm', or 'Q0_s'.")
+        self.params  # noqa: B018 -- validate norm_mode through the mode-table getter
 
         return {
             'redshift': validate_scalar('redshift', self.config['redshift'].value, float, gt=0.0),
@@ -558,7 +566,7 @@ class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
                 'theta_j', self.config['theta_j'].value, float, allow_none=True, gt=0.0, le=np.pi
             ),
             'adiabatic': validate_scalar('adiabatic', self.config['adiabatic'].value, bool),
-            'norm_mode': norm_mode,
+            'norm_mode': self.config['norm_mode'].value,
             'n_gamma': validate_scalar(
                 'n_gamma', self.config['n_gamma'].value, int, ge=MIN_N_GAMMA
             ),
@@ -582,7 +590,7 @@ class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
         return 10.0 ** self.params[r'log$Q_0$'].value
 
     def _get_source_pars(self):
-        """Return ``(B0, alpha_B, gamma_m, Gamma, p, q, t_inj, R_0, norm)`` in solver argument order."""
+        """Return ``(B0, alpha_B, gamma_m, Gamma, p, q, t_inj, R_0, norm)`` in solver order."""
 
         return (
             10.0 ** self.params[r'log$B_0$'].value,
@@ -636,7 +644,7 @@ class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
 
         n_given = sum(arg is not None for arg in (t_obs, t_src, R))
         if n_given != 1:
-            raise ValueError('Provide exactly one of t_obs, t_src, or R.')
+            raise ValueError(f'give exactly one of t_obs, t_src or R, got {n_given}')
 
         if t_obs is not None:
             coord_arr = np.asarray(t_obs, dtype=float) - self.params[r'$t_0$'].value
@@ -672,14 +680,6 @@ class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
             'N_below': N_below,
         }
 
-    def flux_density(self, E, T=None, unit='mJy'):
-        r"""Return EATS synchrotron flux density :math:`F_\nu` in ``'mJy'`` or ``'cgs'``."""
-
-        if unit not in ('mJy', 'cgs'):
-            raise ValueError("unit must be 'mJy' or 'cgs'.")
-
-        return phtspec_to_flux_density(E, self.func(E, T), unit=unit)
-
     def lightcurve(self, response_list, time_list, t_obs):
         """Return model-predicted detector count-rate spectra across ``t_obs``.
 
@@ -690,11 +690,14 @@ class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
         """
 
         if len(response_list) == 0 or len(response_list) != len(time_list):
-            raise ValueError('response_list and time_list must be non-empty with equal length.')
+            raise ValueError(
+                'response_list and time_list should be non-empty with equal length, '
+                f'got {len(response_list)} and {len(time_list)}'
+            )
 
         t_obs_arr = np.atleast_1d(np.asarray(t_obs, dtype=float))
         if t_obs_arr.ndim != 1:
-            raise ValueError('t_obs must be a scalar or 1D sequence of observer times.')
+            raise ValueError(f't_obs should be a scalar or 1-D sequence, got ndim={t_obs_arr.ndim}')
         if t_obs_arr.size == 0:
             return []
 
@@ -702,7 +705,9 @@ class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
         for entry in time_list:
             parsed = parse_time(entry)
             if parsed is None:
-                raise ValueError('time_list entries must be finite scalars or (t1, t2) intervals.')
+                raise ValueError(
+                    f'time_list entries should be finite scalars or (t1, t2), got {entry!r}'
+                )
             bounds.append(parsed if isinstance(parsed, tuple) else (parsed, parsed))
         bounds_arr = np.asarray(bounds, dtype=float)
         lo, hi = bounds_arr[:, 0], bounds_arr[:, 1]
@@ -778,7 +783,10 @@ class zxhsync(_SynchrotronAdditive):
         self.params[r'log$Q_0$'] = Par(40, unif(30, 50))
 
     def _get_source_pars(self):
-        """Return ``(B0, alpha_B, gamma_min, gamma_max, Gamma, p, t_inj, q, R0, Q0)``, ``Q0`` in s^-1."""
+        """Return ``(B0, alpha_B, gamma_min, gamma_max, Gamma, p, t_inj, q, R0, Q0)``.
+
+        ``Q0`` is in s^-1.
+        """
 
         return (
             10 ** self.params[r'log$B_0$'].value,
@@ -859,7 +867,7 @@ class zxhsync(_SynchrotronAdditive):
                 print('err: ', err)
                 print('cmd: ', cmd)
                 print('+++++ +++++++++++++ +++++')
-                raise RuntimeError('ZXHSYNC model execution failed')
+                raise RuntimeError('zxhsync model execution failed')
             Fd = np.array([float(Fdi) for Fdi in Fd_str])  # in unit of mJy
             phtspec[idx] = Fd / ERG_S_CM2_HZ_TO_MJY / (H_PLANCK * E[idx])
 
@@ -904,7 +912,7 @@ class zxhsync(_SynchrotronAdditive):
                 print('err: ', err)
                 print('cmd: ', cmd)
                 print('+++++ +++++++++++++ +++++')
-                raise RuntimeError('ZXHSYNC model execution failed')
+                raise RuntimeError('zxhsync model execution failed')
             ge = np.array([float(gei) for gei in ge_str])
             Ne = np.array([float(Nei) for Nei in Ne_str])
 
@@ -1020,7 +1028,7 @@ class katu(Additive):
                 print('err: ', err)
                 print('cmd: ', cmd)
                 print('+++++ +++++++++++++ +++++')
-                raise RuntimeError('Katu model execution failed')
+                raise RuntimeError('katu model execution failed')
             sed_split = np.array([float(val) for val in out.split()[3::4]])
             sed_split_list.append(sed_split)
 

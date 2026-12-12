@@ -51,20 +51,21 @@ def pgsig(n, b, sigma):
 
     Args:
         n: Observed counts; scalar or array.
-        b: Background expectation; same shape as ``n``.
+        b: Background expectation; scalar or same shape as ``n``.
         sigma: Background uncertainty; broadcasts against ``n``.
 
     Returns:
         Signed significance (``z`` score); negative when ``n < b``.
 
     Raises:
-        ValueError: If any input is not finite, ``n`` is negative, or
-            ``sigma`` is not positive. A negative ``b`` is accepted, since a
+        ValueError: If any input is not finite, ``n`` is negative,
+            ``sigma`` is not positive, or ``b`` or ``sigma`` has neither size 1
+            nor the size of ``n``. A negative ``b`` is accepted, since a
             fitted Gaussian background can dip below zero.
     """
 
     n_ = np.array(n, dtype=float, ndmin=1)
-    b_ = np.array(b, dtype=float, ndmin=1)
+    b_ = _broadcast_to_n(b, n_, 'b')
 
     sigma_ = _broadcast_to_n(sigma, n_, 'sigma')
 
@@ -168,7 +169,8 @@ def ppsig(n, b, alpha, sigma=0, k=0):
 
     Args:
         n: Observed counts; scalar or array.
-        b: Expected background counts under the null; same shape as ``n``.
+        b: Expected background counts under the null; scalar or same shape
+            as ``n``.
         alpha: Ratio of source to background observation efficiencies;
             scalar or same shape as ``n``.
         sigma: Gaussian systematic standard deviation; scalar or matching ``n``.
@@ -181,11 +183,13 @@ def ppsig(n, b, alpha, sigma=0, k=0):
 
     Raises:
         ValueError: If any input is not finite, ``n`` or ``b`` is negative,
-            ``alpha`` is not positive, or ``sigma`` or ``k`` is negative.
+            ``alpha`` is not positive, ``sigma`` or ``k`` is negative, or
+            ``b``, ``alpha``, ``sigma`` or ``k`` has neither size 1 nor the
+            size of ``n``.
     """
 
     n_ = np.array(n, dtype=float, ndmin=1)
-    b_ = np.array(b, dtype=float, ndmin=1)
+    b_ = _broadcast_to_n(b, n_, 'b')
 
     k_ = _broadcast_to_n(k, n_, 'k')
 

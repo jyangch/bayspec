@@ -51,11 +51,15 @@ __all__.append('list_xspec_models')
 
 
 def chatter(val=None):
-    """Read or write XSPEC's verbosity level; returns the current value when called with no argument."""
+    """Read or set the XSPEC chatter (verbosity) level.
 
-    if val is None:
-        return xsp.chatter()
-    else:
+    Args:
+        val: New chatter level; ``None`` returns the current level.
+    """
+
+    with _XSPEC_LOCK:
+        if val is None:
+            return xsp.chatter()
         xsp.chatter(val)
 
 
@@ -223,6 +227,8 @@ def make_init(name):
 
 
 def get_xsmodel(self):
+    """Return the ``xspec_models_cxc`` callable that evaluates this wrapped model."""
+
     return model_classes[self.xsexpr]
 
 

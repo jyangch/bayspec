@@ -193,7 +193,10 @@ def convert_injection_norm(value, from_mode, to_mode, gamma_m, gamma_max, Gamma,
 
     valid_modes = ('rate', 'Q0_s', 'Q0_cm')
     if from_mode not in valid_modes or to_mode not in valid_modes:
-        raise ValueError(f'norm_mode must be one of {valid_modes}.')
+        raise ValueError(
+            f'norm_mode must be one of {valid_modes}, got from_mode={from_mode!r}, '
+            f'to_mode={to_mode!r}'
+        )
 
     if from_mode == to_mode:
         return float(value)
@@ -692,6 +695,10 @@ def validate_electron_domain(
         raise ValueError(
             f'require finite 1 <= gamma_m < gamma_max, got gamma_m={gamma_m}, gamma_max={gamma_max}'
         )
+    if not gamma_min < gamma_max:
+        raise ValueError(
+            f'gamma_min must be < gamma_max, got gamma_min={gamma_min}, gamma_max={gamma_max}'
+        )
     if not (np.isfinite(r_0) and r_0 > 0.0 and np.isfinite(r_start) and r_start > 0.0):
         raise ValueError(
             f'r_0 and r_start must be finite and > 0, got r_0={r_0}, r_start={r_start}'
@@ -726,16 +733,21 @@ def solve_electron_distribution(
     r"""Solve electron cooling and injection via exact analytic-split characteristics.
 
     Integrates the exact cooling trajectories of
-    :math:`\mathrm{d}(1/\gamma'_e)/\mathrm{d}R = c_{\rm syn} B'(R)^2 + \frac{2\eta_{\rm adi}}{3R}(1/\gamma'_e)`
+
+    .. math::
+
+        \mathrm{d}(1/\gamma'_e)/\mathrm{d}R
+        = c_{\rm syn} B'(R)^2 + \frac{2\eta_{\rm adi}}{3R}(1/\gamma'_e)
+
     for power-law injection :math:`Q(\gamma'_e, t') \propto (\gamma'_e/\gamma'_m)^{-p}`
     with total injection rate :math:`R_{\rm inj}(t') = R_{\rm inj,0} (t'/t'_0)^q`
     over ``[r_start, min(R_j, R_inj_stop)]``.
 
     Returns ``(gamma_grid, dgamma, Ne_grid)`` (or ``(gamma_grid, dgamma,
     Ne_grid, N_below)`` when ``return_below=True``) where ``Ne_grid`` has shape
-    ``(len(R_targets), n_gamma)`` and stores cell-averaged :math:`\mathrm{d}N'_e/\mathrm{d}\gamma'_e`,
-    and ``N_below`` stores the number of electrons that have cooled below the
-    lowest cell edge ``g_edge[0]``.
+    ``(len(R_targets), n_gamma)`` and stores cell-averaged
+    :math:`\mathrm{d}N'_e/\mathrm{d}\gamma'_e`, and ``N_below`` stores the number
+    of electrons that have cooled below the lowest cell edge ``g_edge[0]``.
     """
 
     validate_electron_domain(

@@ -102,7 +102,8 @@ class BayesInfer(Infer):
                 ``False`` for boundary-pinned fits where INS underflows.
             resume: Resume from any chain already present under ``savepath``.
             verbose: Forward MultiNest's verbose flag.
-            savepath: Directory for MultiNest outputs and parameter samples.
+            savepath: Directory for MultiNest outputs and parameter samples
+                (required; MultiNest always writes to disk).
             random_seed: Optional integer seed forwarded to MultiNest.
             run_kwargs: Optional extra kwargs forwarded to ``pymultinest.run``
                 (MultiNest has a single entry point, so there is no
@@ -344,7 +345,8 @@ class BayesInfer(Infer):
             n_workers: Number of worker processes (keep ``1`` on fast models;
                 use ``> 1`` for expensive likelihoods).
             resume: Reuse an existing chain cached under ``savepath``.
-            savepath: Directory for chain outputs.
+            savepath: Directory for chain outputs (required; emcee always
+                writes its chain to disk).
             random_seed: Optional integer seed for reproducible runs.
             sampler_kwargs: Optional extra kwargs for ``emcee.EnsembleSampler``
                 (e.g. ``moves``); the worker ``pool`` follows ``n_workers``.

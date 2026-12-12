@@ -26,7 +26,7 @@ import numpy as np
 
 from ...util.tools import json_dump, validate_scalar
 from ._mpi import ensure_dir, get_mpi_context, mpi_barrier, run_on_root_and_sync
-from ._pool import precompute_posterior, publish_posterior, validate_seed
+from ._pool import precompute_posterior, publish_posterior, validate_savepath, validate_seed
 
 
 def get_multinest_evidence_from_plain(stats_file):
@@ -168,6 +168,7 @@ def run_multinest(
     """
 
     random_seed = validate_seed(random_seed, upper=2**31 - 1)
+    savepath = validate_savepath(savepath, 'MultiNest')
     nlive = validate_scalar('nlive', nlive, int, ge=1)
     max_iter = nlive * 50 if max_iter is None else validate_scalar('max_iter', max_iter, int, ge=0)
 

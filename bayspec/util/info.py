@@ -5,7 +5,6 @@ lists, a header-plus-rows ``list``, and a list of row dicts -- and renders
 the result as text or HTML for CLI and notebook display.
 """
 
-import pandas as pd
 from tabulate import tabulate
 
 
@@ -70,6 +69,8 @@ class Info:
     @property
     def data_frame(self):
         """Return the data as a ``pandas.DataFrame``."""
+
+        import pandas as pd
 
         return pd.DataFrame(self.data_dict)
 

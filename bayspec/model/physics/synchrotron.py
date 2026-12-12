@@ -404,7 +404,7 @@ def calc_uzsync_electrons(
         t_arr = t_arr[np.newaxis]
 
     if np.any(t_arr <= 0.0):
-        raise ValueError('t_obs must be strictly positive.')
+        raise ValueError('t_obs must be strictly positive')
 
     R_targets = convert_tobs_to_radius(t_arr, float(Gamma), float(redshift), float(r_start))
     gamma_grid, _, Ne_grid, N_below = solve_electron_distribution(
@@ -592,7 +592,7 @@ def calc_uzsync_flux_density(
     """
 
     if unit not in ('mJy', 'cgs'):
-        raise ValueError("unit must be 'mJy' or 'cgs'.")
+        raise ValueError(f"unit must be 'mJy' or 'cgs', got {unit!r}")
 
     phtspec = calc_uzsync_phtspec(
         E,
@@ -661,7 +661,7 @@ def _merge_int_intervals_nb(lo_arr, hi_arr, mask_arr):
             seg_hi[pos] = hi_arr[k]
             pos += 1
 
-    # every interval has hi >= lo, so the merged result does not depend on how ties in lo are ordered
+    # every interval has hi >= lo, so the merge does not depend on the order of ties in lo
     order = np.argsort(seg_lo, kind='mergesort')
     seg_lo = seg_lo[order]
     seg_hi = seg_hi[order]
@@ -1446,8 +1446,9 @@ def calc_eatssync_electrons(
 
     Args:
         coord: Scalar or array of epochs/radii interpreted by ``coord_type``:
-            ``'t_src'`` (source-frame elapsed time since ``R_0`` in s, as in Yan et al. 2024 Fig. 2d),
-            ``'t_obs'`` (observer-frame elapsed time since injection onset in s),
+            ``'t_src'`` (source-frame elapsed time since ``R_0`` in s, as in Yan
+            et al. 2024 Fig. 2d), ``'t_obs'`` (observer-frame elapsed time since
+            injection onset in s),
             or ``'R'`` (shell radius in cm, strictly ``> R_0``).
         gamma_min: Lower edge of the electron Lorentz-factor grid.
         coord_type: Interpretation of ``coord``, see above.
@@ -1467,7 +1468,7 @@ def calc_eatssync_electrons(
     """
 
     if coord_type not in ('t_src', 't_obs', 'R'):
-        raise ValueError("coord_type must be 't_src', 't_obs', or 'R'.")
+        raise ValueError(f"coord_type must be 't_src', 't_obs' or 'R', got {coord_type!r}")
 
     validate_electron_domain(
         B0=float(B0),
@@ -1501,15 +1502,15 @@ def calc_eatssync_electrons(
 
     if coord_type == 't_src':
         if np.any(c_arr <= 0.0):
-            raise ValueError('t_src must be strictly positive.')
+            raise ValueError('t_src must be strictly positive')
         R_targets = R_0_f + beta * C_LIGHT * c_arr
     elif coord_type == 't_obs':
         if np.any(c_arr <= 0.0):
-            raise ValueError('t_obs must be strictly positive.')
+            raise ValueError('t_obs must be strictly positive')
         R_targets = convert_tobs_to_radius(c_arr, Gamma_f, float(redshift), R_0_f)
     else:
         if np.any(c_arr <= R_0_f):
-            raise ValueError('R must be strictly greater than R_0.')
+            raise ValueError('R must be strictly greater than R_0')
         R_targets = c_arr.copy()
 
     R_inj_stop = convert_tobs_to_radius(float(t_inj), Gamma_f, float(redshift), R_0_f)
@@ -1607,8 +1608,11 @@ def calc_eatssync_phtspec(
 
     Returns:
         Photon flux density in ph cm^-2 s^-1 keV^-1, shaped like the broadcast
-        of ``E`` and ``t_obs`` (a float for scalar inputs). Invalid parameters
-        give NaN instead of raising.
+        of ``E`` and ``t_obs`` (a float for scalar inputs). Out-of-domain
+        parameter values give NaN instead of raising.
+
+    Raises:
+        ValueError: If ``norm_mode`` is not ``'rate'``, ``'Q0_cm'`` or ``'Q0_s'``.
     """
 
     E_flat, t_flat, valid, shape, scalar = _flatten_epoch_inputs(E, t_obs)
@@ -1736,7 +1740,7 @@ def calc_eatssync_flux_density(
     """
 
     if unit not in ('mJy', 'cgs'):
-        raise ValueError("unit must be 'mJy' or 'cgs'.")
+        raise ValueError(f"unit must be 'mJy' or 'cgs', got {unit!r}")
 
     phtspec = calc_eatssync_phtspec(
         E,

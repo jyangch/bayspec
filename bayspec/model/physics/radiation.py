@@ -172,9 +172,9 @@ def build_synchrotron_F_table(n_pts=3000, x_min=_F_TABLE_X_MIN, x_max=_F_TABLE_X
     x_min = float(x_min)
     x_max = float(x_max)
     if n_pts < 2:
-        raise ValueError('n_pts must be at least 2.')
+        raise ValueError(f'n_pts must be at least 2, got {n_pts}')
     if not (np.isfinite(x_min) and np.isfinite(x_max) and 0.0 < x_min < x_max):
-        raise ValueError('Require finite 0 < x_min < x_max.')
+        raise ValueError(f'require finite 0 < x_min < x_max, got x_min={x_min}, x_max={x_max}')
 
     log_x_min = float(np.log(x_min))
     log_x_max = float(np.log(x_max))
@@ -384,7 +384,7 @@ def phtspec_to_flux_density(E, phtspec, unit='mJy'):
     """
 
     if unit not in ('mJy', 'cgs'):
-        raise ValueError("unit must be 'mJy' or 'cgs'.")
+        raise ValueError(f"unit must be 'mJy' or 'cgs', got {unit!r}")
 
     F_nu_cgs = phtspec * H_PLANCK * np.asarray(E, dtype=np.float64)
     if np.ndim(phtspec) == 0:

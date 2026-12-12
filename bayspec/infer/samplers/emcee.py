@@ -29,6 +29,7 @@ from ._pool import (
     publish_posterior,
     safe_loglike_value,
     validate_n_workers,
+    validate_savepath,
     validate_seed,
     worker_logprob,
 )
@@ -60,6 +61,7 @@ def run_emcee(
     """
 
     random_seed = validate_seed(random_seed)
+    savepath = validate_savepath(savepath, 'emcee')
     n_workers = validate_n_workers(n_workers)
     nstep = validate_scalar('nstep', nstep, int, ge=1)
     discard = validate_scalar('discard', discard, int, ge=0)

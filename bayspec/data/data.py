@@ -288,13 +288,17 @@ class Data:
 
     @property
     def par_info(self):
-        """Tabular :class:`Info` view of parameters, posterior column dropped."""
+        """Tabular :class:`Info` view of parameters, posterior column dropped.
 
-        all_params = Info.list_dict_to_dict(self.all_params)
+        An empty :class:`Data` yields an empty :class:`Info`.
+        """
 
-        del all_params['Posterior']
+        all_params = [
+            {key: value for key, value in row.items() if key != 'Posterior'}
+            for row in self.all_params
+        ]
 
-        return Info.from_dict(all_params)
+        return Info.from_list_dict(all_params)
 
     @property
     def info(self):
@@ -945,7 +949,9 @@ class DataUnit:
     accepts either an already-constructed domain object (``Source``,
     ``Background``, ``Redistribution``, ``Auxiliary``, ``Response``) or a
     file handle. File handles may be a path string, a ``BytesIO``, or a
-    ``(file, index)`` tuple for multi-row PHA2/RSP2/ARF2 archives.
+    ``(file, index)`` tuple for multi-row PHA2/RSP2/ARF2 archives. The index
+    is a 0-based row index for PHA2 (``src``/``bkg``) but the 1-based
+    ``EXTVER`` of the matrix or ``SPECRESP`` extension for RSP2/RMF2/ARF2.
 
     Updates follow a three-layer hierarchy and push changes to bound ``Data``
     containers: replacing raw inputs (``src``/``bkg``/``rmf``/``arf``/``rsp``)
@@ -1393,6 +1399,19 @@ class DataUnit:
 
     @staticmethod
     def _validate_notc_pair(pair):
+        """Validate one ``[low, high]`` noticing pair and return it as plain numbers.
+
+        Args:
+            pair: Two-element list, tuple or 1D array of finite real bounds.
+
+        Returns:
+            ``[low, high]`` with floats kept as ``float`` and integers as ``int``.
+
+        Raises:
+            ValueError: If ``pair`` is not a two-element pair, a bound is not a
+                finite real number, or ``low >= high``.
+        """
+
         if (
             not isinstance(pair, (list, tuple, np.ndarray))
             or (isinstance(pair, np.ndarray) and pair.ndim != 1)
@@ -1722,13 +1741,10 @@ class DataUnit:
             if len(zero_sigma) > 0:
                 rsp_chbin = self._group_chbin(self.rsp_ins.chbin, grouping_slice)
                 raise ValueError(
-                    f"stat='{stat}' (Gaussian statistic) requires nonzero error "
-                    f'in every noticed bin, but bin(s) {zero_sigma.tolist()} have zero '
-                    'source and background counts/error after grouping (energy range '
-                    f'{rsp_chbin[zero_sigma].tolist()}). Adjust <notc> to exclude '
-                    'these empty bins, or supply <grpg> to merge them with a '
-                    'neighbouring bin, or use a Poisson-based stat (e.g. pgstat) '
-                    'instead.'
+                    f"stat='{stat}' requires nonzero error in every noticed bin, got zero "
+                    f'source and background error in grouped bin(s) {zero_sigma.tolist()} '
+                    f'(energy range {rsp_chbin[zero_sigma].tolist()}); exclude them via '
+                    '<notc>, merge them via <grpg>, or use a Poisson stat such as pgstat'
                 )
 
     def _commit_binning(self, options, binning_state, rebuild_all):
@@ -2403,6 +2419,8 @@ class DataUnit:
 
     @property
     def _significance_limit_calculators(self):
+        """Read-only map from ``stat`` to its net-counts significance-limit method."""
+
         return MappingProxyType(
             {
                 'ppstat': self._calc_pp_net_counts_significance_limit,

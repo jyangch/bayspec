@@ -14,12 +14,10 @@ from itertools import chain
 import sys
 import warnings
 
-import corner
-from getdist import MCSamples, plots
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
-import plotly.express as px
+from plotly import colors as plotly_colors
 import plotly.graph_objs as go
 from plotly.subplots import make_subplots
 
@@ -78,11 +76,11 @@ def apply_plt_legend(ax, inline_max=8, max_rows=40):
 
 
 _COLORS = (
-    px.colors.qualitative.Plotly
-    + px.colors.qualitative.D3
-    + px.colors.qualitative.G10
-    + px.colors.qualitative.T10
-    + px.colors.qualitative.Alphabet
+    plotly_colors.qualitative.Plotly
+    + plotly_colors.qualitative.D3
+    + plotly_colors.qualitative.G10
+    + plotly_colors.qualitative.T10
+    + plotly_colors.qualitative.Alphabet
 )
 
 # display style -> (spectrum quantity used in attribute names, y-axis label)
@@ -1059,6 +1057,8 @@ class Plot:
                     )
 
         elif ploter == 'getdist':
+            from getdist import MCSamples, plots
+
             fig = plots.get_subplot_plotter()
             fig.settings.num_plot_contours = 2 if levels is None else len(levels)
             fig.settings.num_shades = 30
@@ -1075,6 +1075,8 @@ class Plot:
             )
 
         elif ploter == 'cornerpy':
+            import corner
+
             apply_plt_rcparams()
             fig = corner.corner(
                 data,

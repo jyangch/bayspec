@@ -197,8 +197,6 @@ class Infer:
 
     def _extract(self):
 
-        self._EXTRACT = object()
-
         self.Data = [pair[0] for pair in self.pairs]
         self.Model = [pair[1] for pair in self.pairs]
         self.Pair = [Pair(*pair) for pair in self.pairs]
@@ -309,7 +307,11 @@ class Infer:
 
     @property
     def all_params(self):
-        """List of per-parameter rows, with linked-parameter mates resolved."""
+        """List of per-parameter rows, with linked-parameter mates resolved.
+
+        ``Mates`` lists the ``par#`` of every other slot linked to the row's
+        parameter, sorted numerically so tables and JSON output are stable.
+        """
 
         pid = 0
         all_params = list()
@@ -327,11 +329,11 @@ class Infer:
                     mates = set(idpid[str(id(pr))])
                     while stack:
                         cur = stack.pop()
-                        cid = id(cur)
-                        if cid in visited:
+                        cur_id = id(cur)
+                        if cur_id in visited:
                             continue
-                        visited.add(cid)
-                        key = str(cid)
+                        visited.add(cur_id)
+                        key = str(cur_id)
                         if key in idpid:
                             mates.update(idpid[key])
                         stack.extend(cur.mates)
@@ -347,7 +349,7 @@ class Infer:
                             'Value': pr.val,
                             'Prior': f'{pr.prior_info}',
                             'Frozen': pr.frozen,
-                            'Mates': mates,
+                            'Mates': sorted(mates, key=int),
                             'Posterior': f'{pr.post_info}',
                         }
                     )
@@ -358,7 +360,7 @@ class Infer:
         """Refresh cached ``free_*`` views if any bound config, freeze, or link changed."""
 
         if not hasattr(self, '_struct_snapshot'):
-            if '_EXTRACT' in self.__dict__ and hasattr(self, 'Model') and hasattr(self, 'Data'):
+            if hasattr(self, 'Model') and hasattr(self, 'Data'):
                 self._rebuild_free_caches()
             return
 

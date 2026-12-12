@@ -101,11 +101,12 @@ class Response:
     def from_rsp2(cls, rsp_file, ii=None):
         """Load extension ``ii`` of a multi-extension RSP2 file.
 
-        Accepts the row index via ``ii`` or via ``"path:ii"``.
+        Accepts the extension version via ``ii`` or via ``"path:ii"``.
 
         Args:
             rsp_file: Path or ``BytesIO`` to the RSP2 file.
-            ii: Extension index within ``SPECRESP MATRIX``/``MATRIX``.
+            ii: ``EXTVER`` (1-based) of the ``SPECRESP MATRIX``/``MATRIX``
+                extension, not a 0-based position.
 
         Returns:
             A new ``Response`` instance.
@@ -126,7 +127,7 @@ class Response:
 
         Args:
             rsp_file: Path (optionally ``"path:ii"``) or ``BytesIO``.
-            ii: Extension index; forces the RSP2 loader when given.
+            ii: Matrix ``EXTVER`` (1-based); forces the RSP2 loader when given.
 
         Returns:
             A new ``Response`` instance.
@@ -181,7 +182,7 @@ class Response:
 
         Args:
             file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
-            ii: Matrix extension version for RSP2 files, or ``None``.
+            ii: Matrix ``EXTVER`` (1-based) for RSP2 files, or ``None``.
 
         Returns:
             ``(chbin, phbin, drm)`` with ``drm`` of shape ``(nphot, nchan)``.
@@ -363,18 +364,24 @@ class DisableMethodsMeta(type):
 
         for method in methods_to_disable:
             if hasattr(cls_to_create, method):
-                setattr(cls_to_create, method, cls.disable_method(method))
+                setattr(cls_to_create, method, cls.disable_method(method, name))
 
         return cls_to_create
 
     @staticmethod
-    def disable_method(method_name):
-        """Return a function that raises ``AttributeError`` for ``method_name``."""
+    def disable_method(method_name, class_name=None):
+        """Return a function that raises ``AttributeError`` for ``method_name``.
+
+        Args:
+            method_name: Name of the disabled method, quoted in the message.
+            class_name: Name of the owning class, quoted in the message.
+                Defaults to a generic wording when ``None``.
+        """
+
+        owner = class_name if class_name is not None else 'this class'
 
         def method(*args, **kwargs):
-            raise AttributeError(
-                f"'{args[0].__class__.__name__}' object has no attribute '{method_name}'"
-            )
+            raise AttributeError(f'{method_name} is not supported by {owner}')
 
         return method
 
@@ -462,13 +469,19 @@ class Redistribution(Response, metaclass=DisableMethodsMeta):
 
     @classmethod
     def from_rmf2(cls, rmf_file, ii=None):
-        """Alias for :meth:`Response.from_rsp2` that returns an RMF."""
+        """Alias for :meth:`Response.from_rsp2` that returns an RMF.
+
+        ``ii`` is the matrix ``EXTVER`` (1-based), as in :meth:`Response.from_rsp2`.
+        """
 
         return cls.from_rsp2(rmf_file, ii)
 
     @classmethod
     def from_plain(cls, rmf_file, ii=None):
-        """Dispatch to ``from_rmf`` or ``from_rmf2`` based on ``rmf_file`` form."""
+        """Dispatch to ``from_rmf`` or ``from_rmf2`` based on ``rmf_file`` form.
+
+        ``ii`` is the matrix ``EXTVER`` (1-based); it forces the RMF2 loader when given.
+        """
 
         return dispatch_fits_loader(rmf_file, ii, cls.from_rmf, cls.from_rmf2)
 
@@ -565,7 +578,8 @@ class Auxiliary(Response, metaclass=DisableMethodsMeta):
         Args:
             arf_file: Path or ``BytesIO`` to the ARF2 file; may use the
                 ``"path:ii"`` convention.
-            ii: Extension index within ``SPECRESP``.
+            ii: ``EXTVER`` (1-based) of the ``SPECRESP`` extension, not a
+                0-based position.
 
         Returns:
             A new ``Auxiliary`` instance.
@@ -581,7 +595,11 @@ class Auxiliary(Response, metaclass=DisableMethodsMeta):
 
     @classmethod
     def from_plain(cls, arf_file, ii=None):
-        """Dispatch to ``from_arf`` or ``from_arf2`` based on ``arf_file`` form."""
+        """Dispatch to ``from_arf`` or ``from_arf2`` based on ``arf_file`` form.
+
+        ``ii`` is the ``SPECRESP`` ``EXTVER`` (1-based); it forces the ARF2 loader
+        when given.
+        """
 
         return dispatch_fits_loader(arf_file, ii, cls.from_arf, cls.from_arf2)
 
@@ -591,7 +609,7 @@ class Auxiliary(Response, metaclass=DisableMethodsMeta):
 
         Args:
             file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
-            ii: ``SPECRESP`` extension version for ARF2 files, or ``None``.
+            ii: ``SPECRESP`` ``EXTVER`` (1-based) for ARF2 files, or ``None``.
 
         Returns:
             ``(phbin, srp)``.

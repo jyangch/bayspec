@@ -10,6 +10,7 @@ multi-component expressions.
 """
 
 from collections import OrderedDict
+import numbers
 import os
 import warnings
 
@@ -75,7 +76,7 @@ class Model:
         """Evaluate the model at energies ``E`` and optional time ``T``.
 
         Additive models return a photon flux density in
-        photons/cm²/s/keV; multiplicative and mathematical models return
+        photons cm^-2 s^-1 keV^-1; multiplicative and mathematical models return
         a dimensionless factor. ``O`` is a nested model argument used by
         convolution operators.
 
@@ -461,7 +462,7 @@ class Model:
 
     @property
     def conv_ctsrate_f64(self):
-        """Same as :attr:`conv_ctsrate`, which is already ``float64`` for statistics."""
+        """Return :attr:`conv_ctsrate`; kept for compatibility with bayspec <= 0.4.6."""
 
         return self._convolve()
 
@@ -487,7 +488,7 @@ class Model:
         """Evaluate ``spec_func`` at channel midpoints, time-averaged per unit."""
 
         if self.type != 'add':
-            spec_func(np.empty(0, dtype=float), np.empty(0, dtype=float))
+            raise TypeError(f'{spec_func.__name__} is invalid for {self.type} type model')
 
         chbin_mean = data.rsp_re_chbin_mean if rebin else data.rsp_chbin_mean
 
@@ -666,7 +667,7 @@ class Model:
         Args:
             E: Energy in keV.
             T: Optional time.
-            unit: ``'NE'`` (photons/cm²/s/keV), ``'Fv'`` (erg/cm²/s/keV),
+            unit: ``'NE'`` (photons cm^-2 s^-1 keV^-1), ``'Fv'`` (erg cm^-2 s^-1 keV^-1),
                 or ``'Jy'``.
 
         Raises:
@@ -712,7 +713,7 @@ class Model:
         return [fluxdensity / rate for rate in ctsrate]
 
     def phtspec(self, E, T=None):
-        """Photon flux density :math:`N(E)` in photons/cm²/s/keV.
+        """Photon flux density :math:`N(E)` in photons cm^-2 s^-1 keV^-1.
 
         Raises:
             TypeError: If the model type is not ``'add'``.
@@ -738,7 +739,7 @@ class Model:
             return self.func(E, T)
 
     def flxspec(self, E, T=None):
-        r"""Energy flux density :math:`F_\nu = E \, N(E)` in erg/cm²/s/keV.
+        r"""Energy flux density :math:`F_\nu = E \, N(E)` in erg cm^-2 s^-1 keV^-1.
 
         Raises:
             TypeError: If the model type is not ``'add'``.
@@ -751,7 +752,7 @@ class Model:
             return KEV_TO_ERG * E * self.phtspec(E, T)
 
     def ergspec(self, E, T=None):
-        r"""Energy spectrum :math:`\nu F_\nu = E^2 \, N(E)` in erg/cm²/s.
+        r"""Energy spectrum :math:`\nu F_\nu = E^2 \, N(E)` in erg cm^-2 s^-1.
 
         Raises:
             TypeError: If the model type is not ``'add'``.
@@ -793,7 +794,7 @@ class Model:
         return float(np.sum(flux * tweights))
 
     def phtflux(self, emin, emax, negrid, time=None, ntgrid=5):
-        """Integrated photon flux over ``[emin, emax]`` in photons/cm²/s.
+        """Integrated photon flux over ``[emin, emax]`` in photons cm^-2 s^-1.
 
         Args:
             emin: Lower energy bound in keV; must be positive because the
@@ -817,7 +818,7 @@ class Model:
         return self._calc_flux(self.phtspec, emin, emax, negrid, time, ntgrid)
 
     def ergflux(self, emin, emax, negrid, time=None, ntgrid=5):
-        """Integrated energy flux over ``[emin, emax]`` in erg/cm²/s.
+        """Integrated energy flux over ``[emin, emax]`` in erg cm^-2 s^-1.
 
         Arguments are as in :meth:`phtflux`; ``emin`` must be positive.
 
@@ -1364,8 +1365,8 @@ class _ModeParamsMixin:
         mode = self.config[self._MODE_KEY].value
         if not isinstance(mode, self._MODE_TYPES) or mode not in self._mode_params:
             raise ValueError(
-                f'Invalid value for {self._MODE_KEY} config; '
-                f'expected one of {list(self._mode_params)}.'
+                f'invalid value for {self._MODE_KEY} config, expected one of '
+                f'{list(self._mode_params)}, got {mode!r}'
             )
 
         table = self._mode_params[mode]
@@ -1499,8 +1500,8 @@ class CompositeModel(Model):
 
         if isinstance(operand, Model):
             return operand
-        if isinstance(operand, (int, float)):
-            return FrozenConst(operand)
+        if isinstance(operand, (numbers.Real, np.bool_)):
+            return FrozenConst(operand.item() if isinstance(operand, np.generic) else operand)
 
         raise ValueError(f'unsupported model type for {op}')
 
@@ -1598,7 +1599,7 @@ class CompositeModel(Model):
         elif self.op == '()':
             return self.m1.func(E, T, self.m2)
         else:
-            raise ValueError(f'Unknown operation: {self.op}')
+            raise ValueError(f'unknown operation: {self.op}')
 
     def _is_in_domain(self, t1, t2):
 
@@ -1618,8 +1619,7 @@ class CompositeModel(Model):
         for expr, component in self.m2.mdicts.items():
             if merged.get(expr, component) is not component:
                 raise ValueError(
-                    f'two different components share the name {expr!r}; give each '
-                    'component a unique expr before using it in several composite models'
+                    f'two different components share the name {expr!r}, expected unique expr'
                 )
             merged[expr] = component
 

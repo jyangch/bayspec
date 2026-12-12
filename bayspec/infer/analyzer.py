@@ -20,7 +20,6 @@ import types
 import warnings
 from weakref import WeakKeyDictionary
 
-import arviz as az
 import numpy as np
 from scipy.special import logsumexp
 
@@ -129,6 +128,7 @@ class SampleAnalyzer(Infer):
             'all_stat',
         }
     )
+    _IC_SCALES = ('log', 'negative_log', 'deviance')
 
     def __init__(self, infer):
         """Absorb ``infer`` and populate the free-parameter posteriors.
@@ -174,9 +174,9 @@ class SampleAnalyzer(Infer):
             cur = stack.pop()
             if id(cur) in seen:
                 continue
-            mset = set(cur.mates)
-            seen[id(cur)] = (cur, cur.val, mset, cur.post)
-            stack.extend(mset)
+            mates = set(cur.mates)
+            seen[id(cur)] = (cur, cur.val, mates, cur.post)
+            stack.extend(mates)
         old_pars = list(seen.values())
 
         try:
@@ -485,16 +485,15 @@ class SampleAnalyzer(Infer):
         """
 
         argsort = np.argsort(self._ranking_sample)[::-1]
-        sort_param_sample = self.param_sample[argsort]
+        interval = np.asarray(self.par_interval(q), dtype=float)
+        param_sample = np.asarray(self.param_sample, dtype=float)
+        inside = np.all((param_sample >= interval[:, 0]) & (param_sample <= interval[:, 1]), axis=1)
+        candidates = argsort[inside[argsort]]
+        if candidates.size == 0:
+            return
 
-        for sample in sort_param_sample:
-            if np.array(
-                [(ci[0] <= sample[i] <= ci[1]) for i, ci in enumerate(self.par_interval(q))]
-            ).all():
-                for post, value in zip(self._posts, sample, strict=False):
-                    post.best_ci = value
-
-                break
+        for post, value in zip(self._posts, param_sample[candidates[0]], strict=False):
+            post.best_ci = value
 
     @property
     def par_statistic(self):
@@ -701,16 +700,18 @@ class SampleAnalyzer(Infer):
         sampler_type = getattr(self, 'sampler_type', 'independent')
         nwalkers = self.mcmc_chain.shape[1] if sampler_type == 'mcmc' else None
         reshaped_param_sample = self._reshape_draws(self.param_sample, sampler_type, nwalkers)
-        reshaped_loglikel_sample = self._reshape_draws(
+        reshaped_loglike_sample = self._reshape_draws(
             self.pointwise_loglike_sample, sampler_type, nwalkers
         )
 
+        import arviz as az
+
         return az.from_dict(
             posterior={'theta': reshaped_param_sample},
-            log_likelihood={'obs': reshaped_loglikel_sample},
+            log_likelihood={'obs': reshaped_loglike_sample},
             coords={
                 'parameter': list(self.clean_free_indexed_plabels),
-                'observation': np.arange(reshaped_loglikel_sample.shape[-1]),
+                'observation': np.arange(reshaped_loglike_sample.shape[-1]),
             },
             dims={'theta': ['parameter'], 'obs': ['observation']},
         )
@@ -896,7 +897,7 @@ class SampleAnalyzer(Infer):
             f'{self.free_par_info.text_table}\n'
             f'*** Statistics ***\n'
             f'{self.stat_info.text_table}\n'
-            f'*** Information Criterias ***\n'
+            f'*** Information Criteria ***\n'
             f'{self.IC_info.text_table}'
         )
 
@@ -919,7 +920,7 @@ class SampleAnalyzer(Infer):
             f'{self.stat_info.html_table}'
             f'</details>'
             f'<details open style="margin-top: 10px;">'
-            f'<summary style="margin-bottom: 10px;"><b>Information Criterias</b></summary>'
+            f'<summary style="margin-bottom: 10px;"><b>Information Criteria</b></summary>'
             f'{self.IC_info.html_table}'
             f'</details>'
             f'</details>'
@@ -984,6 +985,21 @@ class Posterior(SampleAnalyzer):
                 stacklevel=3,
             )
 
+    @classmethod
+    def _validate_ic_scale(cls, scale):
+        """Return ``scale`` lowercased after checking it is an ArviZ scale.
+
+        Raises:
+            ValueError: If ``scale`` is not ``'log'``, ``'negative_log'`` or
+                ``'deviance'`` (case-insensitive).
+        """
+
+        normalized = scale.lower() if isinstance(scale, str) else scale
+        if normalized not in cls._IC_SCALES:
+            raise ValueError(f'scale should be one of {", ".join(cls._IC_SCALES)}, got {scale!r}')
+
+        return normalized
+
     @memoized
     def waic(self, scale='log', pointwise=True):
         """Compute WAIC from fitted-channel log-likelihoods using ArviZ.
@@ -995,8 +1011,14 @@ class Posterior(SampleAnalyzer):
             scale: ArviZ output scale: ``'log'``, ``'negative_log'``, or
                 ``'deviance'``. Log scale is larger-is-better.
             pointwise: Include the per-channel ``waic_i`` values.
+
+        Raises:
+            ValueError: If ``scale`` is not one of the ArviZ scales.
         """
 
+        import arviz as az
+
+        scale = self._validate_ic_scale(scale)
         self._warn_power_likelihood()
 
         return az.waic(self.to_arviz(), var_name='obs', scale=scale, pointwise=pointwise)
@@ -1016,10 +1038,17 @@ class Posterior(SampleAnalyzer):
             scale: ArviZ output scale: ``'log'``, ``'negative_log'``, or
                 ``'deviance'``. Log scale is larger-is-better.
             pointwise: Include per-channel ``loo_i`` and ``pareto_k`` values.
-            reff: Relative MCMC efficiency. Equal-weight MultiNest samples
-                default to one; emcee samples let ArviZ estimate it.
+            reff: Relative MCMC efficiency. Equal-weight samples from any
+                nested sampler default to one; emcee samples let ArviZ
+                estimate it.
+
+        Raises:
+            ValueError: If ``scale`` is not one of the ArviZ scales.
         """
 
+        import arviz as az
+
+        scale = self._validate_ic_scale(scale)
         self._warn_power_likelihood()
 
         if reff is None and getattr(self, 'sampler_type', None) == 'nested':
@@ -1027,10 +1056,7 @@ class Posterior(SampleAnalyzer):
 
         idata = self.to_arviz()
         loglike = np.asarray(self.pointwise_loglike_sample, dtype=float)
-        scale = scale.lower()
-        scale_value = {'log': 1, 'negative_log': -1, 'deviance': -2}.get(scale)
-        if scale_value is None:
-            raise TypeError('Valid scale values are "deviance", "log", "negative_log"')
+        scale_value = {'log': 1, 'negative_log': -1, 'deviance': -2}[scale]
 
         n_samples, n_data_points = loglike.shape
         nearly_constant = np.ptp(loglike, axis=0) <= np.sqrt(np.finfo(float).eps)

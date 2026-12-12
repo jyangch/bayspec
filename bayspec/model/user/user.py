@@ -14,7 +14,7 @@ copy this file and edit:
 - the body of ``func``: read the entries above and compute the spectrum. Drop
   the redshift lines together with the ``redshift`` config if the model has none.
 
-``func`` returns the photon spectrum N(E, T) in photons/cm²/s/keV for an
+``func`` returns the photon spectrum N(E, T) in photons cm^-2 s^-1 keV^-1 for an
 ``add`` model, or the dimensionless F(E, T) for ``mul`` and ``math`` models.
 """
 
@@ -54,7 +54,7 @@ class user(Model):
             O: Nested model passed by a convolution operator; unused here.
 
         Returns:
-            Photon spectrum N(E, T) in photons/cm²/s/keV for the ``add`` type,
+            Photon spectrum N(E, T) in photons cm^-2 s^-1 keV^-1 for the ``add`` type,
             or dimensionless F(E, T) for the ``mul``/``math`` types.
         """
 

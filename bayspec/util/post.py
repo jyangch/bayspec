@@ -22,10 +22,14 @@ class Post:
             sample: 1D array of posterior draws.
             logprob: Matching log-probability for each draw. Required for
                 ``best`` to be defined.
+
+        Raises:
+            ValueError: If ``sample`` is not 1D, or ``logprob`` is neither
+                ``None`` nor 1D.
         """
 
-        self._sample = sample
-        self._logprob = logprob
+        self.sample = sample
+        self.logprob = logprob
 
     @property
     def sample(self):
@@ -34,12 +38,16 @@ class Post:
 
     @sample.setter
     def sample(self, new_sample):
+        """Set the posterior draws.
 
-        if not (np.ndim(new_sample) == 1):
-            raise ValueError('sample must be 1D arrays')
+        Raises:
+            ValueError: If ``new_sample`` is not 1D.
+        """
 
-        else:
-            self._sample = new_sample
+        if np.ndim(new_sample) != 1:
+            raise ValueError(f'sample should be 1D, got ndim={np.ndim(new_sample)}')
+
+        self._sample = new_sample
 
     @property
     def logprob(self):
@@ -48,12 +56,16 @@ class Post:
 
     @logprob.setter
     def logprob(self, new_logprob):
+        """Set the per-draw log-probabilities; ``None`` leaves ``best`` undefined.
 
-        if not (np.ndim(new_logprob) == 1):
-            raise ValueError('logprob must be 1D arrays')
+        Raises:
+            ValueError: If ``new_logprob`` is neither ``None`` nor 1D.
+        """
 
-        else:
-            self._logprob = new_logprob
+        if new_logprob is not None and np.ndim(new_logprob) != 1:
+            raise ValueError(f'logprob should be None or 1D, got ndim={np.ndim(new_logprob)}')
+
+        self._logprob = new_logprob
 
     @property
     def nsample(self):

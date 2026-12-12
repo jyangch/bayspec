@@ -27,7 +27,7 @@ from itertools import islice
 import json
 from numbers import Integral
 import operator
-from pathlib import Path
+import os
 import warnings
 import weakref
 
@@ -90,7 +90,8 @@ def resolve_fits_input(file_obj, ii=None, label='file', indexed=False):
 
     Args:
         file_obj: Path string or ``BytesIO`` holding the FITS bytes.
-        ii: Row or extension index for indexed inputs; ignored otherwise.
+        ii: 0-based row index (PHA2) or 1-based ``EXTVER`` (RSP2/ARF2) for
+            indexed inputs; ignored otherwise.
         label: Input name used in error messages, e.g. ``'src_file'``.
         indexed: Whether the input is a multi-row (type II) file.
 
@@ -186,10 +187,11 @@ def json_dump(data, filepath, indent=4, ensure_ascii=False):
         ensure_ascii: When ``True``, escape non-ASCII characters.
     """
 
-    path = Path(filepath)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    dirpath = os.path.dirname(os.fspath(filepath))
+    if dirpath:
+        os.makedirs(dirpath, exist_ok=True)
 
-    with open(path, 'w', encoding='utf-8') as f:
+    with open(filepath, 'w', encoding='utf-8') as f:
         json.dump(data, f, indent=indent, ensure_ascii=ensure_ascii, cls=JsonEncoder)
 
 
@@ -1028,7 +1030,7 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
         ValueError: Invalid inputs or inconsistent point counts, directions,
             scales, or pointwise sums.
 
-    Notes:
+    Note:
         Callers must ensure identical data/channel ordering and comparable
         likelihoods; data metadata is not checked. WAIC/LOOIC require at least
         two points and use paired error ``sqrt(N * var(pointwise_difference))``.
@@ -1086,8 +1088,8 @@ def select_model(ic_by_model, criterion='WAIC', threshold=None, sigma=2.0):
         if result.get('warning', False) or diagnostic['status'] in ('warning', 'insufficient'):
             selection_status = 'provisional'
             warnings.warn(
-                f'{model}: {criterion} has diagnostic warnings or incomplete diagnostics; '
-                'model selection is provisional.',
+                f'{model}: {criterion} has diagnostic warnings or incomplete diagnostics, '
+                'model selection is provisional',
                 UserWarning,
                 stacklevel=2,
             )

@@ -129,7 +129,11 @@ class Spectrum:
         self._factor = Par.resolve_par(new_factor, Par(1, frozen=True), 'factor')
 
     def set_zero(self):
-        """Zero out both ``counts`` and ``errors`` in place."""
+        """Replace ``counts`` and ``errors`` with float zero arrays of the same shape.
+
+        New arrays are bound to the instance; the old arrays are not
+        overwritten, so references to them taken earlier keep their values.
+        """
 
         self._counts = np.zeros_like(self._counts).astype(float)
         self._errors = np.zeros_like(self._errors).astype(float)
@@ -194,7 +198,7 @@ class Spectrum:
 
         Args:
             file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
-            ii: PHA2 row index, or ``None`` for a single-spectrum PHA file.
+            ii: 0-based PHA2 row index, or ``None`` for a single-spectrum PHA file.
 
         Returns:
             ``(counts, errors, exposure, quality, grouping, backscale)``, with
@@ -288,7 +292,7 @@ class Source(Spectrum):
 
         Args:
             src_file: Path or ``BytesIO`` to the PHA2 file.
-            ii: Zero-based row index within the ``SPECTRUM`` extension.
+            ii: 0-based row index within the ``SPECTRUM`` extension.
 
         Returns:
             A new ``Source`` instance for the selected row.
@@ -308,7 +312,7 @@ class Source(Spectrum):
 
         Args:
             src_file: PHA/PHA2 path (optionally ``"path:ii"``) or ``BytesIO``.
-            ii: Row index; when given, forces the PHA2 loader.
+            ii: 0-based PHA2 row index; when given, forces the PHA2 loader.
 
         Returns:
             A new ``Source`` instance.
@@ -350,7 +354,7 @@ class Background(Spectrum):
         Args:
             bkg_file: Path or ``BytesIO`` to the PHA2 file; may use the
                 ``"path:ii"`` convention.
-            ii: Zero-based row index.
+            ii: 0-based row index within the ``SPECTRUM`` extension.
 
         Returns:
             A new ``Background`` instance.
@@ -371,7 +375,7 @@ class Background(Spectrum):
 
         Args:
             bkg_file: PHA/PHA2 path (optionally ``"path:ii"``) or ``BytesIO``.
-            ii: Row index; when given, forces the PHA2 loader.
+            ii: 0-based PHA2 row index; when given, forces the PHA2 loader.
 
         Returns:
             A new ``Background`` instance.

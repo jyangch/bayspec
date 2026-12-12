@@ -6,7 +6,6 @@ cross-section lookup is memoized per instance for speed.
 """
 
 from collections import OrderedDict
-from os.path import abspath, dirname
 from types import MappingProxyType
 
 import numpy as np
@@ -16,8 +15,7 @@ from ...util.param import Cfg, Par
 from ...util.prior import unif
 from ...util.tools import match_energy_time, memoized
 from ..model import Multiplicative
-
-docs_path = dirname(dirname(dirname(abspath(__file__)))) + '/docs'
+from ._paths import docs_path
 
 
 class hecut(Multiplicative):
@@ -419,7 +417,7 @@ class tinvabs(Multiplicative):
             Per-sample attenuation factor.
 
         Raises:
-            ValueError: If ``E`` and ``T`` shapes disagree.
+            ValueError: If ``T`` is None, or ``E`` and ``T`` shapes disagree.
         """
 
         redshift = self.config['redshift'].value
@@ -429,6 +427,8 @@ class tinvabs(Multiplicative):
 
         self.tbabs.config['redshift'].val = redshift
 
+        if T is None:
+            raise ValueError(f'T is required for {self.expr}')
         E, T, scalar = match_energy_time(E, T)
 
         if NH0 < 0 or tau <= 0:
