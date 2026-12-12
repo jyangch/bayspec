@@ -163,6 +163,8 @@ def run_dynesty(
     """Run static or dynamic ``dynesty`` and return a :class:`Posterior`.
 
     ``sampler_kwargs`` defaults ``bound`` to ``'multi'``, the dynesty default.
+    A checkpoint to resume is checked against ``free_nparams`` before any
+    previous result is cleared or a worker pool is started.
     """
 
     random_seed = validate_seed(random_seed)
@@ -191,24 +193,35 @@ def run_dynesty(
         run_opts['dlogz'] = dlogz
     effective_dlogz = run_opts['dlogz_init' if dynamic else 'dlogz']
 
-    infer._begin_sampler_run('nested')
-
     ndim = infer.free_nparams
-    sampler_rng = np.random.default_rng(random_seed)
-    resample_rng = np.random.default_rng(random_seed)
+    sampler_cls = dynesty.DynamicNestedSampler if dynamic else dynesty.NestedSampler
 
     checkpoint_file = None
     savepath_prefix = None
     stats_path = None
     if savepath is not None:
-        os.makedirs(savepath, exist_ok=True)
         savepath_prefix = os.path.join(savepath, '1-')
         checkpoint_name = 'dynesty_dynamic.save' if dynamic else 'dynesty.save'
         stats_name = 'dynesty_dynamic_stats.json' if dynamic else 'dynesty_stats.json'
         checkpoint_file = savepath_prefix + checkpoint_name
         stats_path = savepath_prefix + stats_name
 
-    sampler_cls = dynesty.DynamicNestedSampler if dynamic else dynesty.NestedSampler
+    restoring = bool(resume and checkpoint_file is not None and os.path.exists(checkpoint_file))
+    restored_sampler = None
+    if restoring:
+        restored_sampler = sampler_cls.restore(checkpoint_file)
+        if restored_sampler.ndim != ndim:
+            raise ValueError(
+                f'Resumed dynesty checkpoint parameter dimension ({restored_sampler.ndim}) does '
+                f'not match current free_nparams ({ndim}); set resume=False or use a new savepath'
+            )
+
+    infer._begin_sampler_run('nested')
+
+    if savepath is not None:
+        os.makedirs(savepath, exist_ok=True)
+    sampler_rng = np.random.default_rng(random_seed)
+    resample_rng = np.random.default_rng(random_seed)
 
     resumed_finished = False
     with suppress_blas_warnings(), ExitStack() as stack:
@@ -222,14 +235,13 @@ def run_dynesty(
             pool = None
             queue_size = None
 
-        restoring = bool(resume and checkpoint_file is not None and os.path.exists(checkpoint_file))
         if restoring:
-            sampler = sampler_cls.restore(checkpoint_file, pool=pool)
-            if sampler.ndim != ndim:
-                raise ValueError(
-                    f'Resumed dynesty checkpoint parameter dimension ({sampler.ndim}) does not '
-                    f'match current free_nparams ({ndim}); set resume=False or use a new savepath'
-                )
+            # the pre-check restored without a pool; reload to attach the worker pool
+            sampler = (
+                restored_sampler
+                if pool is None
+                else sampler_cls.restore(checkpoint_file, pool=pool)
+            )
             _sync_restored_queue_size(sampler, pool, queue_size)
             resumed_finished = _is_dynesty_finished(sampler, dynamic)
         else:

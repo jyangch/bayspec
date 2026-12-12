@@ -816,8 +816,16 @@ def _scan_eatssync_epoch_bounds_nb(
 
 
 @nb.njit(cache=True)
-def _build_comoving_nu_grid_nb(E_kev, t_idx, valid_ep, nu_base, max_ratio, n_energy):
-    """Build batch-invariant anchored comoving frequency lattice across valid points."""
+def _build_comoving_nu_grid_nb(
+    E_kev, t_idx, valid_ep, nu_base, max_ratio, n_energy, inv_dlog_e_lat
+):
+    """Build batch-invariant anchored comoving frequency lattice across valid points.
+
+    The span covers the observer-energy lattice nodes that
+    :func:`_build_epoch_energy_grid_nb` may evaluate, which reach up to one
+    lattice step beyond the requested energies, so no node is clamped to the
+    edge of the tabulated spectrum.
+    """
 
     n_pts = E_kev.shape[0]
     E_min_all = 1.0e300
@@ -833,8 +841,10 @@ def _build_comoving_nu_grid_nb(E_kev, t_idx, valid_ep, nu_base, max_ratio, n_ene
 
     # universally anchored fixed-density comoving frequency lattice: adding other epochs
     # or changing the batch energy bandpass never shifts any node of nu_grid.
-    nu_p_min = nu_base * E_min_all * 0.99
-    nu_p_max = nu_base * E_max_all * max_ratio * 1.01
+    log_E_lat_min = np.floor(np.log(E_min_all) * inv_dlog_e_lat) / inv_dlog_e_lat
+    log_E_lat_max = np.ceil(np.log(E_max_all) * inv_dlog_e_lat) / inv_dlog_e_lat
+    nu_p_min = nu_base * np.exp(log_E_lat_min) * 0.99
+    nu_p_max = nu_base * np.exp(log_E_lat_max) * max_ratio * 1.01
     dlog_nu = _calc_log_step_nb(0.25 * n_energy, 30.0)
     inv_dlog_nu = 1.0 / dlog_nu
     m_nu_lo = int(np.floor(np.log(nu_p_min) * inv_dlog_nu))
@@ -1280,8 +1290,10 @@ def _eval_eatssync_epochs_nb(
 
     # 2. build anchored comoving frequency grid and radial lattice, then tabulate P'(nu', R_i)
     nu_base = KEV_TO_HZ * (1.0 + redshift) / (Gamma * (1.0 + beta))
+    dlog_e_lat = _calc_log_step_nb(n_energy / 3.0, 30.0)
+    inv_dlog_e_lat = 1.0 / dlog_e_lat
     nu_grid, log_nu_min, inv_dlog_nu = _build_comoving_nu_grid_nb(
-        E_kev, t_idx, valid_ep, nu_base, max_ratio, n_energy
+        E_kev, t_idx, valid_ep, nu_base, max_ratio, n_energy, inv_dlog_e_lat
     )
     n_nu = nu_grid.shape[0]
 
@@ -1333,8 +1345,6 @@ def _eval_eatssync_epochs_nb(
     eats_pref_base = (
         (1.0 + redshift) * Gamma * (1.0 + beta) * (1.0 + beta) / (8.0 * np.pi * beta * DL * DL)
     )
-    dlog_e_lat = _calc_log_step_nb(n_energy / 3.0, 30.0)
-    inv_dlog_e_lat = 1.0 / dlog_e_lat
 
     for k in range(n_ep):
         if valid_ep[k] == 0:

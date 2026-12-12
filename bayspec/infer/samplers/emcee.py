@@ -17,6 +17,7 @@ Note:
 
 from contextlib import ExitStack, suppress
 import os
+import warnings
 
 import numpy as np
 
@@ -53,7 +54,9 @@ def run_emcee(
 ):
     """Run ``emcee.EnsembleSampler`` on ``infer`` and return a :class:`Posterior`.
 
-    ``run_kwargs`` defaults ``progress`` to ``True``.
+    ``run_kwargs`` defaults ``progress`` to ``True``. A resumed chain is reused
+    as saved, so ``1-nstep.json`` records its actual length, with a warning
+    when that differs from ``nstep``.
     """
 
     random_seed = validate_seed(random_seed)
@@ -90,6 +93,12 @@ def run_emcee(
             raise ValueError(
                 f'discard ({discard}) must be strictly less than the resumed chain length ({mcmc_chain.shape[0]})'
             )
+        if mcmc_chain.shape[0] != nstep:
+            msg = (
+                f'resumed chain has {mcmc_chain.shape[0]} steps, not the requested {nstep}; '
+                'set resume=False to run a new chain'
+            )
+            warnings.warn(msg, UserWarning, stacklevel=2)
 
     infer._begin_sampler_run('mcmc')
 
@@ -129,7 +138,7 @@ def run_emcee(
         precomputed = precompute_posterior(infer, infer.posterior_sample, infer_pool)
 
     np.savetxt(savepath_prefix + 'posterior_sample.txt', infer.posterior_sample)
-    json_dump(nstep, savepath_prefix + 'nstep.json')
+    json_dump(int(mcmc_chain.shape[0]), savepath_prefix + 'nstep.json')
     json_dump(discard, savepath_prefix + 'discard.json')
 
     return publish_posterior(infer, precomputed)

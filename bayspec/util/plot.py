@@ -537,6 +537,8 @@ class Plot:
         fig_data = {}
 
         for i, name in enumerate(cls.names):
+            color = Plot.colors[i % len(Plot.colors)]
+
             if ploter == 'plotly':
                 obs = go.Scatter(
                     x=x[i].astype(float),
@@ -549,18 +551,18 @@ class Plot:
                         symmetric=False,
                         array=x_he[i].astype(float),
                         arrayminus=x_le[i].astype(float),
-                        color=Plot.colors[i],
+                        color=color,
                         thickness=1.5,
                         width=0,
                     ),
                     error_y=dict(
                         type='data',
                         array=y_e[i].astype(float),
-                        color=Plot.colors[i],
+                        color=color,
                         thickness=1.5,
                         width=0,
                     ),
-                    marker=dict(symbol='circle', size=3, color=Plot.colors[i]),
+                    marker=dict(symbol='circle', size=3, color=color),
                 )
                 fig.add_trace(obs)
 
@@ -571,7 +573,7 @@ class Plot:
                     xerr=[x_le[i], x_he[i]],
                     yerr=y_e[i],
                     fmt='none',
-                    ecolor=Plot.colors[i],
+                    ecolor=color,
                     elinewidth=0.8,
                     capsize=0,
                     capthick=0,
@@ -670,6 +672,10 @@ class Plot:
     def _fit_figure(names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter):
         """Draw data, model and sigma residuals per data unit on a two-panel figure.
 
+        The top panel spans the finite positive observed values, or the model
+        values when no observed value is positive (e.g. background-dominated
+        net spectra); with neither, the backend chooses the range.
+
         Args:
             names: Data-unit names, used as legend labels and ``fig_data`` keys.
             x: Per-unit channel-energy centres (keV).
@@ -686,9 +692,13 @@ class Plot:
             A :class:`Figure` wrapping the plot.
         """
 
-        yall = np.array(list(chain.from_iterable(y)))
-        ymin = 0.5 * np.min(yall[yall > 0]).astype(float)
-        ymax = 2 * np.max(yall[yall > 0]).astype(float)
+        y_range = None
+        for spectra in (y, mo_y):
+            y_flat = np.array(list(chain.from_iterable(spectra)), dtype=float)
+            y_positive = y_flat[np.isfinite(y_flat) & (y_flat > 0)]
+            if y_positive.size:
+                y_range = (0.5 * np.min(y_positive), 2 * np.max(y_positive))
+                break
 
         if ploter == 'plotly':
             fig = make_subplots(
@@ -710,7 +720,7 @@ class Plot:
         fig_data = {}
 
         for i, name in enumerate(names):
-            color = Plot.colors[i]
+            color = Plot.colors[i % len(Plot.colors)]
 
             if ploter == 'plotly':
                 obs = go.Scatter(
@@ -782,7 +792,11 @@ class Plot:
             fig.update_xaxes(title_text='', row=1, col=1, type='log')
             fig.update_xaxes(title_text='Energy (keV)', row=2, col=1, type='log')
             fig.update_yaxes(
-                title_text=ylabel, row=1, col=1, type='log', range=[np.log10(ymin), np.log10(ymax)]
+                title_text=ylabel,
+                row=1,
+                col=1,
+                type='log',
+                range=None if y_range is None else list(np.log10(y_range)),
             )
             fig.update_yaxes(title_text='Sigma', showgrid=False, range=[-3.5, 3.5], row=2, col=1)
             _apply_plotly_layout(fig, height=700)
@@ -791,7 +805,8 @@ class Plot:
             ax1.set_xscale('log')
             ax1.set_yscale('log')
             ax1.set_ylabel(ylabel)
-            ax1.set_ylim([ymin, ymax])
+            if y_range is not None:
+                ax1.set_ylim(y_range)
             _style_axes(ax1, labelbottom=False)
             apply_plt_legend(ax1)
             ax2.axhline(0, c='grey', lw=1, ls='--')
@@ -1253,9 +1268,8 @@ class ModelPlot:
         if post and at_par not in _AT_PAR:
             raise ValueError(f'unsupported at_par argument: {at_par}')
 
-        # NoU (multiplicative/mathematical) spectra take no time argument
         quantity = _STYLE[self.style][0]
-        args = (E,) if self.style == 'NoU' else (E, T)
+        args = (E, T)
 
         x = np.array(E).astype(float)
         if post:
@@ -1266,7 +1280,7 @@ class ModelPlot:
             y = getattr(model, quantity)(*args).astype(float)
 
         self.model_index += 1
-        color = ModelPlot.colors[self.model_index]
+        color = ModelPlot.colors[self.model_index % len(ModelPlot.colors)]
 
         if self.ploter == 'plotly':
             mo = go.Scatter(

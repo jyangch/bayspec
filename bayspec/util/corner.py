@@ -68,7 +68,7 @@ def _quantile(x, q, weights=None):
     if weights is None:
         return np.percentile(x, 100.0 * q).tolist()
 
-    weights = np.atleast_1d(weights)
+    weights = np.atleast_1d(np.asarray(weights, dtype=float))
     if len(x) != len(weights):
         raise ValueError(f'weights should have length {len(x)}, got {len(weights)}')
 
@@ -109,7 +109,7 @@ def _calc_contour_heights(hist, levels):
     """
 
     sorted_hist = np.sort(hist.ravel())[::-1]
-    cdf = np.cumsum(sorted_hist)
+    cdf = np.cumsum(sorted_hist, dtype=float)
     cdf /= cdf[-1]
 
     idx = np.clip(np.searchsorted(cdf, levels, side='right') - 1, 0, len(sorted_hist) - 1)
@@ -157,7 +157,7 @@ def _add_hist1d(fig, index, x, edges, weights, smooth, quantiles, color, label):
         **panel,
     )
 
-    for q in _quantile(x, quantiles, weights=weights) if quantiles else []:
+    for q in [] if quantiles is None else _quantile(x, quantiles, weights=weights):
         bin_idx = np.clip(np.searchsorted(edges, q, side='right') - 1, 0, len(density) - 1)
         fig.add_shape(
             type='line',

@@ -146,13 +146,15 @@ def run_ultranest(
 
     resume_mode = ('resume' if resume else 'overwrite') if isinstance(resume, bool) else str(resume)
 
-    if random_seed is not None:
-        np.random.seed((random_seed + rank) % (2**32))
-
     def prior_transform_batch(u):
         return eval_prior_batch(infer, u)
 
     with suppress_blas_warnings(), ExitStack() as stack:
+        if random_seed is not None:
+            # ultranest draws from NumPy's global RNG; give the caller its state back
+            stack.callback(np.random.set_state, np.random.get_state())
+            np.random.seed((random_seed + rank) % (2**32))
+
         infer_pool = None
         if n_workers > 1:
             infer_pool = stack.enter_context(

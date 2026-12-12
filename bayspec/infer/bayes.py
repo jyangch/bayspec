@@ -229,7 +229,9 @@ class BayesInfer(Infer):
             verbose: Show UltraNest status output.
             savepath: Directory for ``1-ultranest/`` logs and posterior files,
                 or ``None`` to run purely in memory.
-            random_seed: Optional integer seed for NumPy's RNG.
+            random_seed: Optional integer seed for NumPy's global RNG, which
+                UltraNest draws from; the previous global state is restored
+                afterwards.
             sampler_kwargs: Optional extra kwargs for ``ReactiveNestedSampler``.
             run_kwargs: Optional extra kwargs for ``sampler.run``;
                 ``frac_remain`` (remaining-evidence stopping fraction) defaults
