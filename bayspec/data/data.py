@@ -2120,22 +2120,37 @@ class DataUnit:
         return self.src_efficiency / self.bkg_efficiency
 
     @staticmethod
-    def _group_counts(counts, slices):
+    def _sum_slices(values, slices, axis=-1):
+        """Sum ``values`` over each ``[start, stop)`` channel slice along ``axis``.
+
+        Each slice is summed on its own, so a NaN, ``inf`` or huge value in a
+        channel outside a slice, or in an earlier slice, cannot leak into it as
+        it would through the difference of a cumulative sum.
+        """
+
+        values = np.asarray(values, dtype=float)
+        if len(slices) == 0:
+            shape = list(values.shape)
+            shape[axis] = 0
+            return np.zeros(shape)
+
+        pad_width = [(0, 0)] * values.ndim
+        pad_width[axis] = (0, 1)
+        sums = np.add.reduceat(np.pad(values, pad_width), slices.ravel(), axis=axis)
+
+        return np.take(sums, np.arange(0, 2 * len(slices), 2), axis=axis)
+
+    @classmethod
+    def _group_counts(cls, counts, slices):
         """Sum per-channel counts across grouped channel slices."""
 
-        cts_cumsum = np.r_[0, np.cumsum(counts)]
-        starts, stops = slices.T
+        return cls._sum_slices(counts, slices)
 
-        return cts_cumsum[stops] - cts_cumsum[starts]
-
-    @staticmethod
-    def _group_errors(errors, slices):
+    @classmethod
+    def _group_errors(cls, errors, slices):
         """Propagate per-channel errors in quadrature across grouped channel slices."""
 
-        err_cumsum = np.r_[0, np.cumsum(errors**2)]
-        starts, stops = slices.T
-
-        return np.sqrt(err_cumsum[stops] - err_cumsum[starts])
+        return np.sqrt(cls._sum_slices(np.asarray(errors, dtype=float) ** 2, slices))
 
     @staticmethod
     def _group_chbin(chbin, slices):
@@ -2146,16 +2161,11 @@ class DataUnit:
 
         return np.column_stack([ch_left, ch_right])
 
-    @staticmethod
-    def _group_drm(drm, slices):
+    @classmethod
+    def _group_drm(cls, drm, slices):
         """Sum response matrix columns across grouped channel slices."""
 
-        drm_cumsum = np.hstack(
-            [np.zeros((drm.shape[0], 1), dtype=float), np.cumsum(drm, axis=1, dtype=float)]
-        )
-        starts, stops = slices.T
-
-        return drm_cumsum[:, stops] - drm_cumsum[:, starts]
+        return cls._sum_slices(drm, slices, axis=1)
 
     @memoized_property()
     def src_counts(self):

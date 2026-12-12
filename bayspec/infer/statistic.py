@@ -204,7 +204,9 @@ def _calc_ppstat_nb(S, B, m, ts, tb):
     """Numba kernel for ``PPstat``/``cstat``: Poisson source + Poisson background.
 
     Profiles out the true background rate ``b`` per bin via the standard
-    ``cstat`` closed-form, then sums the profiled Poisson log-likelihoods.
+    ``cstat`` closed-form, then sums the profiled Poisson log-likelihoods. A
+    negative model rate is impossible for a Poisson source and gives ``-inf``,
+    as in ``Pstat``.
     """
 
     n = S.shape[0]
@@ -218,21 +220,25 @@ def _calc_ppstat_nb(S, B, m, ts, tb):
         bi = B[i]
         mi = m[i]
 
-        bb = aa * mi - si - bi
-        cc = -bi * mi
-        dd = np.sqrt(bb * bb - 4.0 * aa * cc)
-
-        if bb < 0.0:
-            b = -(bb - dd) / (2.0 * aa)
-        elif bb + dd == 0.0:
-            b = 0.0
+        if mi < 0.0:
+            logli = -np.inf
         else:
-            b = -2.0 * cc / (bb + dd)
+            bb = aa * mi - si - bi
+            cc = -bi * mi
+            dd = np.sqrt(bb * bb - 4.0 * aa * cc)
 
-        mu_s = ts * (b + mi)
-        mu_b = tb * b
+            if bb < 0.0:
+                b = -(bb - dd) / (2.0 * aa)
+            elif bb + dd == 0.0:
+                b = 0.0
+            else:
+                b = -2.0 * cc / (bb + dd)
 
-        logli = poisson_relative_loglike(si, mu_s) + poisson_relative_loglike(bi, mu_b)
+            mu_s = ts * (b + mi)
+            mu_b = tb * b
+
+            logli = poisson_relative_loglike(si, mu_s) + poisson_relative_loglike(bi, mu_b)
+
         delta = si / ts - bi / tb - mi
 
         pointwise_loglike[i] = logli
@@ -247,7 +253,9 @@ def _calc_pgstat_nb(S, B, m, ts, tb, sigma_B):
 
     Profiles the background rate via the quadratic closed-form used in
     XSPEC's ``pgstat`` and combines the profiled Poisson source and
-    Gaussian background log-likelihoods.
+    Gaussian background log-likelihoods. With ``sigma_B == 0`` the background
+    is known exactly and fixed at ``B / tb``. A negative model rate gives
+    ``-inf``, as in ``Pstat``.
     """
 
     n = S.shape[0]
@@ -262,7 +270,14 @@ def _calc_pgstat_nb(S, B, m, ts, tb, sigma_B):
         mi = m[i]
         sigma = sigma_B[i]
 
-        if si == 0.0 and sigma > 0.0 and mi >= 0.0:
+        if mi < 0.0:
+            logli = -np.inf
+
+        elif sigma == 0.0:
+            b = bi / tb if tb > 0.0 else 0.0
+            logli = poisson_relative_loglike(si, ts * (b + mi))
+
+        elif si == 0.0:
             ratio = ts / tb
             expected = ts * mi + ratio * bi
             variance = (ratio * sigma) ** 2
@@ -273,7 +288,7 @@ def _calc_pgstat_nb(S, B, m, ts, tb, sigma_B):
             else:
                 logli = -expected + 0.5 * variance
 
-        elif si > 0.0 and sigma > 0.0 and mi >= 0.0:
+        elif si > 0.0:
             error = (ts / tb) * sigma
             expected = ts * mi + (ts / tb) * bi
             variance = error * error

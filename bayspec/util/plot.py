@@ -11,6 +11,7 @@ returns a :class:`Figure`.
 
 from contextlib import nullcontext
 from itertools import chain
+import os
 import sys
 import warnings
 
@@ -1413,6 +1414,8 @@ class Figure:
         Raises:
             ValueError: If ``plotter`` is not recognized.
         """
+
+        os.makedirs(os.path.dirname(fname) or '.', exist_ok=True)
 
         if self.fig_data is not None:
             json_dump(self.fig_data, f'{fname}.json')

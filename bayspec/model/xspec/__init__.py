@@ -240,8 +240,57 @@ def get_xsmodel(self):
     return model_classes[self.xsexpr]
 
 
+def _eval_on_micro_bins(xs_fn, pars, E, rel_width):
+    """Return the mean XSPEC output on the two bins ``[E(1-w), E]`` and ``[E, E(1+w)]``.
+
+    All finite positive energies go into one call on an interleaved grid
+    ``lo_0, E_0, hi_0, lo_1, E_1, hi_1, ...``, whose gap bins are discarded, so
+    models that normalise over or tabulate on the supplied grid (``diskline``,
+    ``kerrdisk``, ``ismabs``) see the whole energy range. Repeated energies are
+    evaluated once. When neighbouring micro bins would overlap, or an energy is
+    not finite and positive, each energy is evaluated on its own grid instead.
+
+    Args:
+        xs_fn: ``xspec_models_cxc`` model callable.
+        pars: XSPEC parameter values.
+        E: 1D array of energies in keV.
+        rel_width: Relative micro-bin width ``w``.
+
+    Returns:
+        1D array aligned with ``E`` holding the per-energy mean bin output.
+    """
+
+    if E.size == 0:
+        return np.empty(0, dtype=float)
+
+    def eval_each(energies):
+        grids = energies.reshape(-1, 1) * [1 - rel_width, 1, 1 + rel_width]
+
+        return np.array([np.mean(xs_fn(pars=pars, energies=grid)) for grid in grids])
+
+    if not np.all(np.isfinite(E) & (E > 0)):
+        return eval_each(E)
+
+    E_unique, inverse = np.unique(E, return_inverse=True)
+    lo, hi = E_unique * (1 - rel_width), E_unique * (1 + rel_width)
+    if np.any(lo[1:] <= hi[:-1]):
+        return eval_each(E)
+
+    grid = np.column_stack((lo, E_unique, hi)).ravel()
+    out = np.asarray(xs_fn(pars=pars, energies=grid))
+    pairs = np.column_stack((out[0::3], out[1::3]))
+
+    return np.mean(pairs, axis=1)[inverse]
+
+
 def func(self, E, T=None, O=None):  # noqa: E741
-    """Gather parameters, invoke the XSPEC backend, and rescale the result."""
+    """Gather parameters, invoke the XSPEC backend, and rescale the result.
+
+    The model is evaluated on micro bins of relative width ``1e-5`` around each
+    energy (see :func:`_eval_on_micro_bins`); additive models divide by the bin
+    width to return a photon spectrum. Narrow lines unresolved by the
+    integration nodes (e.g. ``apec``) are still point-sampled.
+    """
 
     pars = [
         self.config['redshift'].value
@@ -252,10 +301,9 @@ def func(self, E, T=None, O=None):  # noqa: E741
 
     norm = 10 ** self.params['logNorm'].value if self.type == 'add' else 1.0
 
-    E = np.asarray(E)
-    scalar = E.ndim == 0
-    if scalar:
-        E = E[np.newaxis]
+    E = np.asarray(E, dtype=float)
+    shape = E.shape
+    E = E.ravel()
 
     if self.xsmodel_zlabel is None and 'redshift' in self.config:
         redshift = self.config['redshift'].value
@@ -263,19 +311,12 @@ def func(self, E, T=None, O=None):  # noqa: E741
         E = E * zi
 
     scale = 1e5
-    ediff = E.reshape(-1, 1) * [1 - 1 / scale, 1, 1 + 1 / scale]
-    xs_fn = self.xsmodel
-
-    def integ(egrid):
-        return np.mean(xs_fn(pars=pars, energies=egrid))
-
     with _XSPEC_LOCK:
-        if self.type == 'add':
-            xsres = norm * np.array(list(map(integ, ediff))) / (E / scale)
-        elif self.type == 'mul':
-            xsres = norm * np.array(list(map(integ, ediff)))
+        xsres = norm * _eval_on_micro_bins(self.xsmodel, pars, E, 1 / scale)
+    if self.type == 'add':
+        xsres = xsres / (E / scale)
 
-    return xsres[0] if scalar else xsres
+    return xsres.reshape(shape) if shape else xsres[0]
 
 
 for name in model_classes:

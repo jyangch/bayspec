@@ -399,6 +399,18 @@ class Pair:
 
         return not np.allclose(self.weight_list, 1.0)
 
+    @staticmethod
+    def _apply_weight(values, weight):
+        """Scale ``values`` by ``weight``; a zero weight drops them, ``-inf`` included.
+
+        ``-inf * 0`` would be NaN, so a unit switched off with ``weight=0`` gives
+        zeros instead and cannot poison the weighted totals.
+        """
+
+        values = np.asarray(values, dtype=float)
+
+        return np.zeros_like(values) if weight == 0 else values * weight
+
     @property
     def pointwise_loglike_list(self):
         """Unweighted pointwise log-likelihood arrays for each data unit."""
@@ -411,7 +423,7 @@ class Pair:
 
         return np.concatenate(
             [
-                loglike * weight
+                self._apply_weight(loglike, weight)
                 for loglike, weight in zip(
                     self.pointwise_loglike_list, self.weight_list, strict=False
                 )
@@ -428,7 +440,12 @@ class Pair:
     def loglike(self):
         """Total weighted log-likelihood across all data units."""
 
-        return np.sum(self.loglike_list * self.weight_list)
+        return np.sum(
+            [
+                self._apply_weight(loglike, weight)
+                for loglike, weight in zip(self.loglike_list, self.weight_list, strict=False)
+            ]
+        )
 
     @property
     def stat_list(self):
@@ -440,7 +457,12 @@ class Pair:
     def stat(self):
         """Total weighted statistic summed across all units."""
 
-        return np.sum(self.stat_list * self.weight_list)
+        return np.sum(
+            [
+                self._apply_weight(stat, weight)
+                for stat, weight in zip(self.stat_list, self.weight_list, strict=False)
+            ]
+        )
 
     @property
     def pseudo_residual_list(self):
@@ -454,7 +476,7 @@ class Pair:
 
         return np.concatenate(
             [
-                rd * np.sqrt(wt)
+                self._apply_weight(rd, np.sqrt(wt))
                 for rd, wt in zip(self.pseudo_residual_list, self.weight_list, strict=False)
             ]
         )

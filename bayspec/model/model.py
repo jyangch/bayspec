@@ -203,15 +203,11 @@ class Model:
 
         all_params = self.all_params
         for par in all_params:
-            if par['Frozen']:
+            if par.pop('Frozen'):
                 par['Prior'] = 'frozen'
+            del par['Posterior']
 
-        all_params = Info.list_dict_to_dict(all_params)
-
-        del all_params['Posterior']
-        del all_params['Frozen']
-
-        return Info.from_dict(all_params)
+        return Info.from_list_dict(all_params)
 
     def save(self, savepath):
         """Dump the config and parameter tables under ``savepath``.
@@ -1127,9 +1123,11 @@ class Model:
 
     @property
     def posterior_nsample(self):
-        """Number of posterior draws; equals ``1`` when every parameter is frozen."""
+        """Number of posterior draws; ``1`` when every parameter is frozen or there is none."""
 
-        nsample = max([1 if par.frozen else par.post.nsample for par in self.par.values()])
+        nsample = max(
+            (1 if par.frozen else par.post.nsample for par in self.par.values()), default=1
+        )
 
         return nsample
 
@@ -1141,12 +1139,11 @@ class Model:
         is rectangular.
         """
 
-        sample = np.vstack(
-            [
-                np.full(self.posterior_nsample, par.val) if par.frozen else par.post.sample.copy()
-                for par in self.par.values()
-            ]
-        ).T
+        columns = [
+            np.full(self.posterior_nsample, par.val) if par.frozen else par.post.sample.copy()
+            for par in self.par.values()
+        ]
+        sample = np.column_stack(columns) if columns else np.empty((self.posterior_nsample, 0))
 
         return sample
 

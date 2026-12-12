@@ -78,11 +78,11 @@ def pgsig(n, b, sigma):
 
     sign = np.where(n_ >= b_, 1, -1)
 
-    B0_mle = 0.5 * (
-        b_ - sigma_**2 + np.sqrt(b_**2 - 2 * b_ * sigma_**2 + 4 * n_ * sigma_**2 + sigma_**4)
-    )
-
-    B0_mle = np.clip(B0_mle, 0, None)
+    # positive root of B**2 - d*B - n*sigma**2 = 0, written without cancellation
+    d = b_ - sigma_**2
+    disc = np.hypot(d, 2 * np.sqrt(n_) * sigma_)
+    small = np.divide(2 * n_ * sigma_**2, disc - d, out=np.zeros_like(n_), where=d < 0)
+    B0_mle = np.where(d >= 0, 0.5 * (d + disc), small)
 
     ratio = np.divide(n_, B0_mle, out=np.ones_like(n_), where=n_ > 0)
     half_ts = xlogy(n_, ratio) + (b_ - B0_mle) ** 2 / (2 * sigma_**2) + B0_mle - n_

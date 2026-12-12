@@ -887,10 +887,11 @@ class zxhsync(_SynchrotronAdditive):
         R0 = 10 ** self.params[r'log$R_0$'].value
 
         beta = np.sqrt(Gamma**2 - 1) / Gamma
+        redshift = self.config['redshift'].value
         tobspre = self.config['zero_offset'].value
-        tobs0 = R0 * (1 - beta) * (1 + 0.36) / beta / 3e10
+        tobs0 = R0 * (1 - beta) * (1 + redshift) / beta / 3e10
         tobsmax = self.config['max_time'].value
-        Rmax = 3e10 * beta * (tobsmax + tobs0 + tobspre) / (1 + 0.36) / (1 - beta)
+        Rmax = 3e10 * beta * (tobsmax + tobs0 + tobspre) / (1 + redshift) / (1 - beta)
 
         elec_spec = []
 

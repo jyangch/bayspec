@@ -79,22 +79,29 @@ def get_multinest_ev_niter(savepath_prefix):
         return sum(1 for _ in f)
 
 
-def _check_resume_ndim(savepath_prefix, ndim):
-    """Reject resuming saved live points whose dimension differs from ``ndim``.
+def _check_resume_points(savepath_prefix, ndim, nlive):
+    """Reject resuming saved live points whose dimension or count differs from this run.
 
-    MultiNest itself stops the interpreter or spins forever on such a resume.
-    ``phys_live.points`` holds the parameters, the log-likelihood and the mode index.
+    MultiNest itself stops the interpreter (exit code 0) or spins forever on such a
+    resume. ``phys_live.points`` holds one row per live point, with the parameters,
+    the log-likelihood and the mode index.
     """
 
     live_path = savepath_prefix + 'phys_live.points'
     if not os.path.exists(live_path):
         return
     with open(live_path) as f:
-        saved_ndim = len(f.readline().split()) - 2
+        rows = [line.split() for line in f if line.strip()]
+    saved_ndim = len(rows[0]) - 2 if rows else ndim
     if saved_ndim != ndim:
         raise ValueError(
             f'Resumed MultiNest parameter dimension ({saved_ndim}) does not match current '
             f'free_nparams ({ndim}); set resume=False or use a new savepath'
+        )
+    if rows and len(rows) != nlive:
+        raise ValueError(
+            f'Resumed MultiNest live points ({len(rows)}) do not match nlive ({nlive}); '
+            'pass the original nlive, set resume=False or use a new savepath'
         )
 
 
@@ -183,7 +190,7 @@ def run_multinest(
     savepath_prefix = os.path.join(savepath, '1-')
     if resume:
         run_on_root_and_sync(
-            comm, rank, lambda: _check_resume_ndim(savepath_prefix, infer.free_nparams)
+            comm, rank, lambda: _check_resume_points(savepath_prefix, infer.free_nparams, nlive)
         )
 
     infer._begin_sampler_run('nested')

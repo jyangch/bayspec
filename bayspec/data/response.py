@@ -78,9 +78,11 @@ class Response:
     def _read_matrix(file_obj, ii=None):
         """Read channel bins, photon bins and the DRM from an OGIP RSP/RMF file.
 
-        ``F_CHAN`` and ``N_CHAN`` may be scalar, fixed-length vector or
-        variable-length (``P``/``Q``) columns. Each ``MATRIX`` row is truncated
-        to the channels its groups cover, so zero-padded fixed-length rows load.
+        Columns are read by their OGIP names. ``F_CHAN`` and ``N_CHAN`` may be
+        scalar, fixed-length vector or variable-length (``P``/``Q``) columns;
+        only the first ``N_GRP`` groups of a row are used, so unused slots of a
+        fixed-length row are ignored. Each ``MATRIX`` row is truncated to the
+        channels its groups cover.
 
         Args:
             file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
@@ -105,17 +107,22 @@ class Response:
             mat_header, mat_data = mat_ext.header, mat_ext.data
             ebou_data = ebou_ext.data
 
-            chbin = np.array(list(zip(ebou_data.field(1), ebou_data.field(2), strict=False)))
-            phbin = np.array(list(zip(mat_data.field(0), mat_data.field(1), strict=False)))
+            chbin = np.column_stack((ebou_data['E_MIN'], ebou_data['E_MAX']))
+            phbin = np.column_stack((mat_data['ENERG_LO'], mat_data['ENERG_HI']))
 
-            fchan, nchan, matrix = mat_data.field(3), mat_data.field(4), mat_data.field(5)
-            first_chan = int(mat_header.get('TLMIN4', 1))
+            fchan, nchan, matrix = mat_data['F_CHAN'], mat_data['N_CHAN'], mat_data['MATRIX']
+            column_names = [name.upper() for name in mat_ext.columns.names]
+            ngrp = mat_data['N_GRP'] if 'N_GRP' in column_names else None
+            first_chan = int(mat_header.get(f'TLMIN{column_names.index("F_CHAN") + 1}', 1))
 
             drm = np.zeros([mat_header['NAXIS2'], ebou_ext.header['NAXIS2']])
             for i in range(len(drm)):
+                row_fchan, row_nchan = np.atleast_1d(fchan[i]), np.atleast_1d(nchan[i])
+                if ngrp is not None:
+                    row_fchan, row_nchan = row_fchan[: int(ngrp[i])], row_nchan[: int(ngrp[i])]
                 groups = [
                     np.arange(int(fc) - first_chan, int(fc) + int(nc) - first_chan)
-                    for fc, nc in zip(np.atleast_1d(fchan[i]), np.atleast_1d(nchan[i]), strict=True)
+                    for fc, nc in zip(row_fchan, row_nchan, strict=True)
                 ]
                 if groups:
                     channels = np.concatenate(groups)
