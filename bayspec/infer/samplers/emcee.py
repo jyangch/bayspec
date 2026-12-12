@@ -49,13 +49,22 @@ def run_emcee(
     savepath='./',
     random_seed=None,
     n_workers=1,
+    sampler_kwargs=None,
+    run_kwargs=None,
 ):
-    """Run ``emcee.EnsembleSampler`` on ``infer`` and return a :class:`Posterior`."""
+    """Run ``emcee.EnsembleSampler`` on ``infer`` and return a :class:`Posterior`.
+
+    ``run_kwargs`` defaults ``progress`` to ``True``.
+    """
 
     random_seed = validate_seed(random_seed)
     n_workers = validate_n_workers(n_workers)
     nstep = validate_scalar('nstep', nstep, int, ge=1)
     discard = validate_scalar('discard', discard, int, ge=0)
+
+    sampler_opts = dict(sampler_kwargs or {})
+    run_opts = dict(run_kwargs or {})
+    run_opts.setdefault('progress', True)
 
     import emcee
 
@@ -99,19 +108,19 @@ def run_emcee(
         if will_run:
             if infer_pool is not None:
                 emcee_sampler = emcee.EnsembleSampler(
-                    nwalkers, ndim, worker_logprob, pool=infer_pool.pool
+                    nwalkers, ndim, worker_logprob, pool=infer_pool.pool, **sampler_opts
                 )
             else:
 
                 def safe_logprob(theta):
                     return safe_loglike_value(infer.calc_logprob(theta))
 
-                emcee_sampler = emcee.EnsembleSampler(nwalkers, ndim, safe_logprob)
+                emcee_sampler = emcee.EnsembleSampler(nwalkers, ndim, safe_logprob, **sampler_opts)
 
             if random_seed is not None:
                 emcee_sampler.random_state = np.random.RandomState(random_seed).get_state()
 
-            emcee_sampler.run_mcmc(pos, nstep, progress=True)
+            emcee_sampler.run_mcmc(pos, nstep, **run_opts)
             mcmc_chain = emcee_sampler.get_chain()
             np.savez(chain_path, chain=mcmc_chain)
             _save_autocorr_time(emcee_sampler, savepath_prefix)

@@ -114,6 +114,7 @@ class BayesInfer(Infer):
         ins=True,
         savepath='./',
         random_seed=None,
+        run_kwargs=None,
     ):
         """Run MultiNest and return a :class:`Posterior` wrapping the result.
 
@@ -135,6 +136,11 @@ class BayesInfer(Infer):
                 ``False`` for boundary-pinned fits where INS underflows.
             savepath: Directory for MultiNest outputs and parameter samples.
             random_seed: Optional integer seed forwarded to MultiNest.
+            run_kwargs: Optional extra kwargs forwarded to ``pymultinest.run``
+                (MultiNest has a single entry point, so there is no
+                ``sampler_kwargs``); ``sampling_efficiency`` defaults to ``0.3``
+                (MultiNest suggests ``0.8`` for parameter estimation only) and
+                ``multimodal`` to ``False``.
 
         Returns:
             A :class:`~bayspec.infer.analyzer.Posterior`.
@@ -150,6 +156,7 @@ class BayesInfer(Infer):
             ins=ins,
             savepath=savepath,
             random_seed=random_seed,
+            run_kwargs=run_kwargs,
         )
 
     def nautilus(
@@ -349,6 +356,8 @@ class BayesInfer(Infer):
         savepath='./',
         random_seed=None,
         n_workers=1,
+        sampler_kwargs=None,
+        run_kwargs=None,
     ):
         """Run emcee and return a :class:`Posterior` wrapping the flattened chain.
 
@@ -367,6 +376,10 @@ class BayesInfer(Infer):
             random_seed: Optional integer seed for reproducible runs.
             n_workers: Number of worker processes (keep ``1`` on fast models;
                 use ``> 1`` for expensive likelihoods).
+            sampler_kwargs: Optional extra kwargs for ``emcee.EnsembleSampler``
+                (e.g. ``moves``); the worker ``pool`` follows ``n_workers``.
+            run_kwargs: Optional extra kwargs for ``sampler.run_mcmc`` (e.g.
+                ``thin_by``); ``progress`` defaults to ``True``.
 
         Returns:
             A :class:`~bayspec.infer.analyzer.Posterior`.
@@ -381,4 +394,6 @@ class BayesInfer(Infer):
             savepath=savepath,
             random_seed=random_seed,
             n_workers=n_workers,
+            sampler_kwargs=sampler_kwargs,
+            run_kwargs=run_kwargs,
         )

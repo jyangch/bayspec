@@ -156,19 +156,25 @@ def run_multinest(
     ins=True,
     savepath='./',
     random_seed=None,
+    run_kwargs=None,
 ):
     """Run MultiNest on ``infer`` and return a :class:`Posterior`.
 
     Coordinates directory creation, stale warning removal, callback-error
     checks, and summary-file writes across MPI ranks when launched under
     ``mpirun``. Passing ``max_iter=0`` matches MultiNest's native unlimited
-    iteration mode.
+    iteration mode. ``run_kwargs`` defaults ``sampling_efficiency`` to ``0.3``
+    (the MultiNest value for evidence work) and ``multimodal`` to ``False``.
     """
 
     # MultiNest takes the seed as a C int
     random_seed = validate_seed(random_seed, upper=2**31 - 1)
     nlive = validate_scalar('nlive', nlive, int, ge=1)
     max_iter = nlive * 50 if max_iter is None else validate_scalar('max_iter', max_iter, int, ge=0)
+
+    run_opts = dict(run_kwargs or {})
+    run_opts.setdefault('sampling_efficiency', 0.3)
+    run_opts.setdefault('multimodal', False)
 
     import pymultinest
 
@@ -224,11 +230,10 @@ def run_multinest(
             verbose=verbose,
             n_live_points=nlive,
             outputfiles_basename=savepath_prefix,
-            sampling_efficiency=0.3,
             importance_nested_sampling=ins,
-            multimodal=False,
             max_iter=max_iter,
             seed=-1 if random_seed is None else random_seed,
+            **run_opts,
         )
 
         cb_info, local_exc = get_callback_error()
