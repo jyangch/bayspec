@@ -175,6 +175,10 @@ class Response:
     def _read_matrix(file_obj, ii=None):
         """Read channel bins, photon bins and the DRM from an OGIP RSP/RMF file.
 
+        ``F_CHAN`` and ``N_CHAN`` may be scalar, fixed-length vector or
+        variable-length (``P``/``Q``) columns. Each ``MATRIX`` row is truncated
+        to the channels its groups cover, so zero-padded fixed-length rows load.
+
         Args:
             file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
             ii: Matrix extension version for RSP2 files, or ``None``.
@@ -201,30 +205,18 @@ class Response:
             chbin = np.array(list(zip(ebou_data.field(1), ebou_data.field(2), strict=False)))
             phbin = np.array(list(zip(mat_data.field(0), mat_data.field(1), strict=False)))
 
-            fchan = (
-                mat_data.field(3)
-                if mat_header['TFORM4'][0] == 'P'
-                else [[fc] for fc in mat_data.field(3)]
-            )
-            nchan = (
-                mat_data.field(4)
-                if mat_header['TFORM5'][0] == 'P'
-                else [[nc] for nc in mat_data.field(4)]
-            )
+            fchan, nchan, matrix = mat_data.field(3), mat_data.field(4), mat_data.field(5)
             first_chan = int(mat_header.get('TLMIN4', 1))
 
-            matrix = mat_data.field(5)
-            if matrix[0].ndim == 0:
-                matrix = matrix.reshape(-1, 1)
-
             drm = np.zeros([mat_header['NAXIS2'], ebou_ext.header['NAXIS2']])
-            for i, (row_fchan, row_nchan) in enumerate(zip(fchan, nchan, strict=False)):
+            for i in range(len(drm)):
                 groups = [
                     np.arange(int(fc) - first_chan, int(fc) + int(nc) - first_chan)
-                    for fc, nc in zip(row_fchan, row_nchan, strict=False)
+                    for fc, nc in zip(np.atleast_1d(fchan[i]), np.atleast_1d(nchan[i]), strict=True)
                 ]
                 if groups:
-                    drm[i, np.concatenate(groups)] = matrix[i]
+                    channels = np.concatenate(groups)
+                    drm[i, channels] = np.atleast_1d(matrix[i])[: len(channels)]
 
         return chbin, phbin, drm
 

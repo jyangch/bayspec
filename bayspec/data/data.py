@@ -30,6 +30,7 @@ from ..util.significance import pgsig_inv, ppsig_inv
 from ..util.tools import (
     SuperDict,
     WeakRefSet,
+    _split_row_index,
     build_energy_time_grid,
     build_time_quadrature,
     clear_memoized_property,
@@ -1169,7 +1170,7 @@ class DataUnit:
             file_obj, index = value, None
 
         if isinstance(file_obj, BytesIO):
-            name = file_obj.name
+            name = getattr(file_obj, 'name', None)
         elif isinstance(file_obj, str):
             name = file_obj.split('/')[-1]
         else:
@@ -1981,9 +1982,8 @@ class DataUnit:
             raise ValueError('write_grouping requires DataUnit created from a src file path')
 
         src_file, src_ii = self.src_file, self.src_ii
-        if ':' in src_file:
-            path, index = src_file.rsplit(':', 1)
-            src_file, src_ii = path.strip(), int(index.strip())
+        if src_ii is None:
+            src_file, src_ii = _split_row_index(src_file)
 
         src_grpg = np.asarray(self.grouping, dtype=int)
 
@@ -1995,16 +1995,7 @@ class DataUnit:
             if spec_data is None:
                 raise ValueError('SPECTRUM extension has no table data')
 
-            if len(spec_data) != len(src_grpg):
-                row_index = src_ii
-                if row_index is None and len(spec_data) == 1:
-                    row_index = 0
-
-                if row_index is None:
-                    raise ValueError(
-                        'ii is required when writing grouping to a multi-row SPECTRUM table'
-                    )
-
+            if src_ii is not None:
                 if 'GROUPING' in spec_data.names:
                     src_grpg_array = np.asarray(spec_data['GROUPING'], dtype=int)
                 else:
@@ -2014,8 +2005,12 @@ class DataUnit:
                     raise ValueError('GROUPING column shape does not match self.grouping')
 
                 src_grpg_array = src_grpg_array.copy()
-                src_grpg_array[row_index] = src_grpg
+                src_grpg_array[src_ii] = src_grpg
                 src_grpg = src_grpg_array
+            elif len(spec_data) != len(src_grpg):
+                raise ValueError(
+                    'ii is required when writing grouping to a multi-row SPECTRUM table'
+                )
 
             src_grpg_form = 'J' if src_grpg.ndim == 1 else f'{src_grpg.shape[1]}J'
             src_grpg_col = fits.Column(
@@ -2372,7 +2367,9 @@ class DataUnit:
 
         Uses the Poisson formulation with the incomplete gamma function
         inverse; ``alpha`` accounts for the source/background exposure
-        ratio.
+        ratio. The posterior tail is inverted through the upper regularized
+        gamma function, which stays finite when the background exceeds the
+        observed counts.
 
         Args:
             cl: Target confidence level in ``(0, 1)``.
@@ -2384,12 +2381,7 @@ class DataUnit:
         N = np.sum(self.src_counts)
         B = np.sum(self.bkg_counts) * self.alpha
 
-        return (
-            special.gammaincinv(
-                N + 1, cl * special.gammaincc(N + 1, B) + special.gammainc(N + 1, B)
-            )
-            - B
-        )
+        return special.gammainccinv(N + 1, (1 - cl) * special.gammaincc(N + 1, B)) - B
 
     def net_ctsrate_upperlimit(self, cl=0.9):
         """Return the net-count-rate upper limit at confidence ``cl``."""

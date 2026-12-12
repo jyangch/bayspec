@@ -188,6 +188,9 @@ class Spectrum:
         ``RATE`` columns are converted to counts by multiplying with the
         exposure, a missing ``STAT_ERR`` falls back to Poisson errors, and
         ``SYS_ERR`` is a fractional systematic added in quadrature.
+        ``EXPOSURE``, ``BACKSCAL`` and ``SYS_ERR`` are read from their column
+        when present, else from the header keyword (OGIP allows either). A
+        ``BACKSCAL`` or ``EXPOSURE`` column must hold one value per spectrum.
 
         Args:
             file_obj: Resolved path or ``BytesIO`` (see ``resolve_fits_input``).
@@ -196,6 +199,10 @@ class Spectrum:
         Returns:
             ``(counts, errors, exposure, quality, grouping, backscale)``, with
             ``quality``/``grouping`` set to ``None`` when the column is absent.
+
+        Raises:
+            ValueError: If an ``EXPOSURE`` or ``BACKSCAL`` column varies across
+                the channels of one spectrum.
         """
 
         with fits.open(file_obj, ignore_missing_simple=True) as hdu:
@@ -213,7 +220,18 @@ class Spectrum:
                 except KeyError:
                     return default
 
-            exposure = float(header['EXPOSURE']) if ii is None else read_column('EXPOSURE', float)
+            def read_spectrum_value(name, default=None):
+                values = read_optional_column(name, float)
+                if values is None:
+                    return float(header[name] if default is None else header.get(name, default))
+
+                values = np.unique(values)
+                if values.size != 1:
+                    raise ValueError(f'{name} varies across channels, expected one value')
+
+                return float(values[0])
+
+            exposure = read_spectrum_value('EXPOSURE')
 
             counts = read_optional_column('COUNTS', float)
             is_rate = counts is None
@@ -226,15 +244,13 @@ class Spectrum:
             elif is_rate:
                 stat_err = stat_err * exposure
 
-            sys_err = read_optional_column('SYS_ERR', float, default=0)
+            sys_err = read_optional_column('SYS_ERR', float, default=header.get('SYS_ERR', 0.0))
             errors = np.sqrt(stat_err**2 + (counts * sys_err) ** 2)
 
             quality = read_optional_column('QUALITY', int)
             grouping = read_optional_column('GROUPING', int)
 
-            backscale = read_optional_column('BACKSCAL', float)
-            if backscale is None:
-                backscale = float(header.get('BACKSCAL', 1.0))
+            backscale = read_spectrum_value('BACKSCAL', default=1.0)
 
         return counts, errors, exposure, quality, grouping, backscale
 
