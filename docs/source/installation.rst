@@ -8,6 +8,18 @@ Installation
    pip install bayspec
 
 
+Optional: ``nautilus``, ``UltraNest``, and ``dynesty`` samplers
+---------------------------------------------------------------
+
+.. code:: bash
+
+   pip install "bayspec[samplers]"
+
+installs all three; ``bayspec[nautilus]``, ``bayspec[ultranest]``, or
+``bayspec[dynesty]`` installs one. MPI runs also need
+`mpi4py <https://mpi4py.readthedocs.io/>`_.
+
+
 Optional: ``MultiNest`` sampler
 -------------------------------
 
@@ -39,3 +51,15 @@ To pull components from
 
    *BaySpec* currently supports only ``Additive`` and ``Multiplicative``
    ``Xspec`` models.
+
+.. note::
+
+   ``xspec-models-cxc`` starts with ``h0 = 0``, so models that use the
+   cosmology (such as ``zkerrbb``) return ``NaN`` until it is set, for
+   example to the ``Xspec`` defaults:
+
+   .. code:: python
+
+      from bayspec.model.xspec import cosmo
+
+      cosmo({'h0': 70.0, 'q0': 0.0, 'lambda0': 0.73})

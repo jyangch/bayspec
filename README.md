@@ -34,16 +34,24 @@ model libraries.
 - **Inference backends.** Posterior sampling via MCMC
   ([`emcee`](https://emcee.readthedocs.io/)) or nested sampling
   ([`MultiNest`](https://github.com/rjw57/MultiNest) via
-  [`pymultinest`](https://johannesbuchner.github.io/PyMultiNest/));
+  [`pymultinest`](https://johannesbuchner.github.io/PyMultiNest/),
+  [`nautilus`](https://nautilus-sampler.readthedocs.io/),
+  [`UltraNest`](https://johannesbuchner.github.io/UltraNest/), or
+  [`dynesty`](https://dynesty.readthedocs.io/));
   maximum-likelihood fits via
   [`lmfit`](https://lmfit.github.io/lmfit-py/) or
   [`iminuit`](https://iminuit.readthedocs.io/) for quick checks.
+- **Parallel runs.** Multi-core worker pools (`n_workers`) or `mpirun`
+  ranks, for sampling and for the posterior evaluations that follow it.
 - **OGIP Type I & II FITS.** Source and background `PHA`/`PHA2`
   spectra, plus `RMF`, `RSP`/`RSP2`, and `ARF`/`ARF2` responses —
   multi-extension archives are row-indexed so individual spectra plug in
   directly.
 - **Multi-dimensional.** Time-evolving spectra fit with time-involved
-  physical models.
+  physical models, such as the synchrotron models `uzsync` (decaying
+  magnetic field) and `eatssync` (equal-arrival-time surface). A spectrum
+  can carry a single time or a `(t1, t2)` interval, over which the model
+  is averaged.
 - **Multi-wavelength.** Joint fitting across spectra at different
   wavelengths.
 - **Multi-spectrum, multi-model.** Simultaneously fit any number of
@@ -64,6 +72,16 @@ model libraries.
 ```bash
 pip install bayspec
 ```
+
+### Optional: `nautilus`, `UltraNest`, and `dynesty` samplers
+
+```bash
+pip install "bayspec[samplers]"
+```
+
+installs all three; `bayspec[nautilus]`, `bayspec[ultranest]`, or
+`bayspec[dynesty]` installs one. MPI runs also need
+[`mpi4py`](https://mpi4py.readthedocs.io/).
 
 ### Optional: `MultiNest` sampler
 
@@ -88,7 +106,10 @@ To pull components from
    [`xspec-models-cxc`](https://github.com/cxcsds/xspec-models-cxc).
 
 > Note: `bayspec` currently supports only `Additive` and
-> `Multiplicative` `Xspec` models.
+> `Multiplicative` `Xspec` models. `xspec-models-cxc` starts with
+> `h0 = 0`, so models that use the cosmology (such as `zkerrbb`) return
+> `NaN` until it is set, for example to the `Xspec` defaults with
+> `bayspec.model.xspec.cosmo({'h0': 70.0, 'q0': 0.0, 'lambda0': 0.73})`.
 
 
 ## BaySpec App
