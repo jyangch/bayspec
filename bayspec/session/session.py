@@ -47,6 +47,7 @@ from .model import (
     list_prior_names,
 )
 from .plots import render
+from .script import spec_to_script
 from .spec import hash_file, new_spec, parse_address, validate_spec
 
 _NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
@@ -653,6 +654,23 @@ class Session:
             json.dump(self._spec, f, indent=4)
 
         return self._envelope('export_spec', {'path': target}, files=[target])
+
+    def export_script(self, path=None):
+        """Write the session as a standalone bayspec script.
+
+        Args:
+            path: Target file, default ``exports/fit_script.py`` in the workdir.
+
+        Returns:
+            Envelope whose ``files`` holds the script path.
+        """
+
+        target = self._resolve_path(path or 'exports/fit_script.py', must_exist=False)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, 'w') as f:
+            f.write(spec_to_script(self._spec))
+
+        return self._envelope('export_script', {'path': target}, files=[target])
 
     def import_spec(self, path):
         """Replace the session state with a snapshot file.

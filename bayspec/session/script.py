@@ -1,0 +1,187 @@
+"""Export a session snapshot as a standalone bayspec script.
+
+The script follows ``examples/quickstart.py``: data units, data
+containers, models, then settings in the same order the session rebuilds
+them (configs, links, then priors, values and frozen flags), then one
+maximum-likelihood fit per saved result. Data paths are absolute, so the
+script runs from any directory; results go under a relative ``savepath``.
+"""
+
+import ast
+import keyword
+
+from .spec import parse_address
+
+SAVEPATH_TOKEN = './bayspec_results'
+_UNIT_KEYS = ('src', 'bkg', 'rmf', 'arf', 'rsp', 'notc', 'stat', 'grpg', 'rebn', 'time')
+_BASE_IMPORTS = ('Data', 'DataUnit', 'MaxLikeFit')
+
+
+def _session_names(spec):
+    """Return every object name of a snapshot, in snapshot order."""
+
+    return [*spec['data_units'], *spec['data'], *spec['models'], *spec['results']]
+
+
+def _model_kinds(spec):
+    """Return the sorted local model kinds that model expressions instantiate."""
+
+    kinds = set()
+    for entry in spec['models'].values():
+        names = {
+            n.id for n in ast.walk(ast.parse(entry['expr'], mode='eval')) if isinstance(n, ast.Name)
+        }
+        kinds |= names - set(spec['models'])
+
+    return sorted(kinds)
+
+
+def _prior_names(spec):
+    """Return the sorted prior names used by parameter settings."""
+
+    return sorted({s['prior']['name'] for s in spec['params'].values() if 'prior' in s})
+
+
+def _make_variables(spec, reserved):
+    """Map each object name to a Python variable that shadows no import or keyword.
+
+    A clashing name gets a trailing underscore (``unif`` -> ``unif_``), the
+    usual way to avoid shadowing a class.
+    """
+
+    taken = set(reserved)
+    variables = {}
+    for name in _session_names(spec):
+        var = name
+        while var in taken or keyword.iskeyword(var):
+            var += '_'
+        taken.add(var)
+        variables[name] = var
+
+    return variables
+
+
+class _ExprWriter(ast.NodeTransformer):
+    """Rewrite a model expression: session models become variables, kinds become calls."""
+
+    def __init__(self, variables, models):
+
+        self._variables = variables
+        self._models = models
+
+    def visit_Name(self, node):
+
+        if node.id in self._models:
+            return ast.Name(id=self._variables[node.id], ctx=ast.Load())
+
+        return ast.Call(func=ast.Name(id=node.id, ctx=ast.Load()), args=[], keywords=[])
+
+
+def _par_ref(address, variables):
+    """Return the Python expression that reaches the parameter at ``address``."""
+
+    kind, name, component, label = parse_address(address)
+    if kind == 'data':
+        return f'{variables[name]}.params[{label!r}]'
+
+    return f'{variables[name]}.pdicts[{component!r}][{label!r}]'
+
+
+def _unit_lines(var, entry):
+
+    lines = [f'{var} = DataUnit(']
+    lines += [f'    {key}={entry[key]!r},' for key in _UNIT_KEYS if entry.get(key) is not None]
+    if entry.get('weight', 1) != 1:
+        lines.append(f'    weight={entry["weight"]!r},')
+    lines.append(')')
+
+    return lines
+
+
+def _setting_lines(spec, variables):
+    """Return config, link and parameter lines in the session's rebuild order."""
+
+    lines = []
+    for address, value in spec['cfgs'].items():
+        _, name, component, label = parse_address(address)
+        lines.append(f'{variables[name]}.mdicts[{component!r}].config[{label!r}].val = {value!r}')
+    for group in spec['links']:
+        first = _par_ref(group[0], variables)
+        lines += [f'{first}.link({_par_ref(other, variables)})' for other in group[1:]]
+    for address, state in spec['params'].items():
+        ref = _par_ref(address, variables)
+        if 'prior' in state:
+            args = ', '.join(repr(a) for a in state['prior'].get('args') or [])
+            lines.append(f'{ref}.prior = {state["prior"]["name"]}({args})')
+        if 'value' in state:
+            lines.append(f'{ref}.val = {state["value"]!r}')
+        if 'frozen' in state:
+            lines.append(f'{ref}.frozen = {state["frozen"]!r}')
+
+    return lines
+
+
+def spec_to_script(spec, savepath=SAVEPATH_TOKEN):
+    """Return a runnable Python script that rebuilds a session snapshot.
+
+    Args:
+        spec: A validated session snapshot.
+        savepath: Directory the script writes fit results to; each result
+            goes to ``<savepath>/<result name>``.
+
+    Returns:
+        The script source, ending with a newline.
+    """
+
+    kinds, priors = _model_kinds(spec), _prior_names(spec)
+    used = [
+        name
+        for name, needed in zip(
+            _BASE_IMPORTS, (spec['data'], spec['data_units'], spec['results']), strict=True
+        )
+        if needed
+    ]
+    variables = _make_variables(spec, {*used, *kinds, *priors, 'savepath'})
+
+    blocks = []
+    imports = [f'from bayspec import {", ".join(used)}'] if used else []
+    if kinds:
+        imports.append(f'from bayspec.model.local import {", ".join(kinds)}')
+    if priors:
+        imports.append(f'from bayspec.util.prior import {", ".join(priors)}')
+    blocks.append(imports)
+    if spec['results']:
+        blocks.append([f'savepath = {savepath!r}'])
+
+    blocks += [_unit_lines(variables[name], entry) for name, entry in spec['data_units'].items()]
+    if spec['data']:
+        blocks.append(
+            [
+                f'{variables[name]} = Data([{", ".join(f"({u!r}, {variables[u]})" for u in units)}])'
+                for name, units in spec['data'].items()
+            ]
+        )
+    if spec['models']:
+        writer = _ExprWriter(variables, spec['models'])
+        lines = []
+        for name, entry in spec['models'].items():
+            tree = writer.visit(ast.parse(entry['expr'], mode='eval'))
+            lines.append(f'{variables[name]} = {ast.unparse(tree)}')
+        blocks.append(lines)
+    settings = _setting_lines(spec, variables)
+    if settings:
+        blocks.append(settings)
+
+    for name, entry in spec['results'].items():
+        pairs = spec['infers'][entry['infer']]['pairs']
+        pair_text = ', '.join(f'({variables[d]}, {variables[m]})' for d, m in pairs)
+        var = variables[name]
+        blocks.append(
+            [
+                f'{var} = MaxLikeFit([{pair_text}]).{entry["method"]}('
+                f"savepath=savepath + '/{name}')",
+                f'print({var})',
+            ]
+        )
+
+    return '\n\n'.join('\n'.join(block) for block in blocks if block) + '\n'
