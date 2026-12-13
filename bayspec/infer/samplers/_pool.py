@@ -1,8 +1,7 @@
 """Shared worker pool, batch evaluation, posterior hand-off, and resampling.
 
-Provides a cross-platform worker pool (``forkserver`` on Linux to stay safe
-with Numba/OpenBLAS/CUDA while minimising startup latency; ``spawn`` on
-macOS/Windows), one-time ``Infer`` serialisation via ``dill`` (with
+Provides a cross-platform worker pool (``spawn`` by default on every platform,
+safe with Numba/OpenBLAS/CUDA threads), one-time ``Infer`` serialisation via ``dill`` (with
 ``recurse=True`` to capture runtime globals by value, plus stdlib ``pickle``
 fallback), runtime BLAS/OpenMP single-thread pinning, startup
 parent-vs-worker likelihood equivalence verification, targeted Apple
@@ -349,13 +348,15 @@ def worker_posterior_eval_batch(thetas):
 
 
 def get_mp_context(start_method=None):
-    """Pick a thread-safe multiprocessing context for the current platform."""
+    """Return the multiprocessing context for worker pools, ``spawn`` by default.
 
-    if start_method is not None:
-        return mp.get_context(start_method)
-    if sys.platform.startswith('linux') and 'forkserver' in mp.get_all_start_methods():
-        return mp.get_context('forkserver')
-    return mp.get_context('spawn')
+    ``spawn`` is thread-safe on every platform and keeps ``Pool.map`` round trips
+    short. ``forkserver``, the earlier Linux default, showed tail latencies of
+    several milliseconds per ``Pool.map`` on Linux, which made fast likelihoods
+    slower with workers than without; pass ``start_method`` to choose another.
+    """
+
+    return mp.get_context(start_method or 'spawn')
 
 
 def _build_probe_inputs(infer, probe_mode, nonfinite_loglike):
@@ -430,7 +431,7 @@ class InferPool:
             n_workers: Number of worker processes (positive integer).
             nonfinite_loglike: Value that replaces a non-finite log-likelihood.
             start_method: Optional multiprocessing start method; ``None``
-                picks the platform default of :func:`get_mp_context`.
+                uses the ``spawn`` default of :func:`get_mp_context`.
             probe_mode: ``'loglike'`` or ``'logprob'``, the quantity workers
                 are checked against the parent on startup.
             startup_timeout: Seconds to wait for every worker to start (s).
