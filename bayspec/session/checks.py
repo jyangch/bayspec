@@ -11,6 +11,8 @@ for hard rules, and ``heuristic:``-prefixed codes for engineering
 experience, which may only ``warn``.
 """
 
+import numpy as np
+
 _LEVELS = ('info', 'warn', 'block')
 
 # normalised labels whose value must not be negative; defaults start at 0 or 1e-4
@@ -125,3 +127,53 @@ def check_prior(label, prior_spec):
             )
 
     return checks
+
+
+def _notc_intervals(notc):
+    """Return ``notc`` as a list of ``[low, high]`` pairs."""
+
+    if notc is None:
+        return []
+    if len(notc) == 2 and all(np.isscalar(x) for x in notc):
+        return [list(notc)]
+
+    return [list(pair) for pair in notc]
+
+
+def check_data_unit(unit, entry):
+    """Check a data unit's noticed energy range against its response.
+
+    Args:
+        unit: The built ``DataUnit``.
+        entry: Its session entry; ``entry['notc']`` is the requested range.
+
+    Returns:
+        ``block`` when every requested interval lies outside the response
+        channel range, ``warn`` when an interval is clipped by it.
+    """
+
+    chbin = np.asarray(unit.rsp_ins.chbin)
+    low, high = float(np.min(chbin)), float(np.max(chbin))
+    intervals = _notc_intervals(entry.get('notc'))
+    if not intervals:
+        return []
+
+    if all(hi <= low or lo >= high for lo, hi in intervals):
+        return [
+            make_check(
+                'block',
+                'notc_outside_response',
+                f'notc {entry["notc"]} lies outside the response range {low:g}-{high:g} keV',
+            )
+        ]
+    if any(lo < low or hi > high for lo, hi in intervals):
+        return [
+            make_check(
+                'warn',
+                'notc_clipped',
+                f'notc {entry["notc"]} extends beyond the response range {low:g}-{high:g} keV '
+                'and is clipped to it',
+            )
+        ]
+
+    return []

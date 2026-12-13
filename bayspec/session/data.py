@@ -1,0 +1,237 @@
+"""Inspect spectral FITS files, pair them, and build data units.
+
+Pairing follows OGIP header keywords (``BACKFILE``, ``RESPFILE``,
+``ANCRFILE``) when they name existing files, and otherwise falls back to a
+shared file stem in the same directory (``me.src`` / ``me.bkg`` /
+``me.rsp``). Type II files (one spectrum per row) are paired with type II
+files; the user then selects a row with bayspec's ``"path:ii"`` syntax.
+"""
+
+import os
+import re
+
+from astropy.io import fits
+import numpy as np
+
+from ..data import DataUnit
+
+_ROW_SUFFIX = re.compile(r'^(.*):(\d+)$')
+_NONE_VALUES = ('', 'none', 'NONE', 'None')
+_BKG_EXTS = ('.bkg', '.bak', '.bkg2', '.bak2')
+_ENTRY_KEYS = ('src', 'bkg', 'rmf', 'arf', 'rsp', 'stat', 'notc', 'grpg', 'rebn', 'time', 'weight')
+
+
+def split_row_suffix(path):
+    """Split bayspec's ``"path:ii"`` row suffix off a file path.
+
+    Only the final path component is examined, so a colon inside a
+    directory name is never taken for a row index.
+
+    Args:
+        path: File path, optionally ending in ``:<int>``.
+
+    Returns:
+        ``(file_path, ii)`` with ``ii`` an ``int`` or ``None``.
+    """
+
+    head, tail = os.path.split(path)
+    match = _ROW_SUFFIX.match(tail)
+    if match is None:
+        return path, None
+
+    return os.path.join(head, match.group(1)), int(match.group(2))
+
+
+def _header_value(hdul, key):
+    """Return the first non-empty header value of ``key`` across all HDUs."""
+
+    for hdu in hdul:
+        value = hdu.header.get(key)
+        if value not in (None, ''):
+            return value
+
+    return None
+
+
+def _describe_spectrum(path, hdu):
+    """Return role-specific metadata of a SPECTRUM extension."""
+
+    ext = os.path.splitext(path)[1].lower()
+    clas2 = str(hdu.header.get('HDUCLAS2', '')).upper()
+    is_bkg = clas2 in ('BKG', 'BACKGROUND') or (clas2 != 'TOTAL' and ext in _BKG_EXTS)
+    data = hdu.data
+    names = data.columns.names if data is not None else []
+    column = 'COUNTS' if 'COUNTS' in names else ('RATE' if 'RATE' in names else None)
+    values = np.asarray(data[column]) if column else None
+    is_type2 = values is not None and values.ndim == 2
+
+    row = {
+        'role': 'bkg' if is_bkg else 'src',
+        'rows': int(values.shape[0]) if is_type2 else None,
+        'channels': int(values.shape[1])
+        if is_type2
+        else (len(values) if values is not None else None),
+        'exposure': None if is_type2 else hdu.header.get('EXPOSURE'),
+        'counts': float(np.sum(values)) if column == 'COUNTS' and not is_type2 else None,
+    }
+
+    return row
+
+
+def _describe_file(path):
+    """Return one metadata row for a FITS file, or ``None`` for non-FITS files."""
+
+    try:
+        hdul = fits.open(path)
+    except (OSError, ValueError):
+        return None
+
+    with hdul:
+        names = [hdu.name for hdu in hdul]
+        row = {
+            'path': path,
+            'role': 'unknown',
+            'telescope': _header_value(hdul, 'TELESCOP'),
+            'instrument': _header_value(hdul, 'INSTRUME'),
+            'exposure': None,
+            'channels': None,
+            'rows': None,
+            'energy_range': None,
+            'counts': None,
+            'backfile': None,
+            'respfile': None,
+            'ancrfile': None,
+        }
+        if 'SPECTRUM' in names:
+            hdu = hdul['SPECTRUM']
+            row.update(_describe_spectrum(path, hdu))
+            for key in ('backfile', 'respfile', 'ancrfile'):
+                value = hdu.header.get(key.upper())
+                row[key] = None if value in _NONE_VALUES or value is None else str(value).strip()
+        elif 'MATRIX' in names or 'SPECRESP MATRIX' in names:
+            row['role'] = 'rmf' if path.lower().endswith(('.rmf', '.rmf2')) else 'rsp'
+        elif 'SPECRESP' in names:
+            row['role'] = 'arf'
+        if row['role'] in ('rsp', 'rmf') and 'EBOUNDS' in names:
+            ebounds = hdul['EBOUNDS'].data
+            row['energy_range'] = [float(np.min(ebounds['E_MIN'])), float(np.max(ebounds['E_MAX']))]
+            row['channels'] = len(ebounds)
+
+    return row
+
+
+def _is_type2(row):
+    """Return ``True`` for type II spectra and responses (by rows or a trailing '2')."""
+
+    if row['rows'] is not None:
+        return True
+
+    return os.path.splitext(row['path'])[1].endswith('2')
+
+
+def _stem(path):
+
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+def _pair_group(src, rows):
+    """Build the pairing group for one source spectrum row."""
+
+    group = {'src': src['path'], 'bkg': None, 'rsp': None, 'rmf': None, 'arf': None}
+    group['pha2_rows'] = src['rows']
+    folder = os.path.dirname(src['path'])
+
+    linked = {'bkg': src['backfile'], 'rsp': src['respfile'], 'arf': src['ancrfile']}
+    linked = {k: os.path.join(folder, v) for k, v in linked.items() if v}
+    if linked and all(os.path.exists(split_row_suffix(v)[0]) for v in linked.values()):
+        group.update(linked)
+        group['basis'] = 'ogip'
+        return group
+
+    for row in rows:
+        same_dir = os.path.dirname(row['path']) == folder
+        if not same_dir or _stem(row['path']) != _stem(src['path']):
+            continue
+        if _is_type2(row) != _is_type2(src) or row['role'] not in ('bkg', 'rsp', 'rmf', 'arf'):
+            continue
+        if group[row['role']] is None:
+            group[row['role']] = row['path']
+    group['basis'] = 'stem'
+
+    return group
+
+
+def inspect_files(path):
+    """Describe the spectral FITS files at ``path`` and propose pairings.
+
+    Args:
+        path: A FITS file or a directory (not searched recursively).
+
+    Returns:
+        ``{'files': [...], 'groups': [...]}``. Each file row has ``path``,
+        ``role`` (``src``/``bkg``/``rsp``/``rmf``/``arf``/``unknown``),
+        ``telescope``, ``instrument``, ``exposure`` (s), ``channels``,
+        ``rows`` (type II row count or ``None``), ``energy_range`` (keV,
+        responses), ``counts`` (type I spectra) and the OGIP links. Each
+        group has ``src``, ``bkg``, ``rsp``, ``rmf``, ``arf``,
+        ``pha2_rows`` and ``basis`` (``'ogip'`` or ``'stem'``).
+
+    Raises:
+        FileNotFoundError: If ``path`` does not exist.
+    """
+
+    path = os.path.abspath(os.path.expanduser(split_row_suffix(path)[0]))
+    if not os.path.exists(path):
+        raise FileNotFoundError(2, 'No such file or directory', path)
+
+    if os.path.isdir(path):
+        candidates = sorted(
+            os.path.join(path, name) for name in os.listdir(path) if not name.startswith('.')
+        )
+        candidates = [c for c in candidates if os.path.isfile(c)]
+    else:
+        candidates = [path]
+
+    rows = [row for row in (_describe_file(c) for c in candidates) if row is not None]
+    groups = [_pair_group(row, rows) for row in rows if row['role'] == 'src']
+
+    return {'files': rows, 'groups': groups}
+
+
+def build_data_unit(entry):
+    """Build a ``DataUnit`` from a session ``data_units`` entry.
+
+    Args:
+        entry: Dict with ``src`` and optional ``bkg``, ``rmf``, ``arf``,
+            ``rsp`` (paths, type II rows as ``"path:ii"``), ``stat``,
+            ``notc`` (keV), ``grpg``, ``rebn``, ``time`` (scalar or
+            ``[t1, t2]`` in s) and ``weight``. Other keys are ignored.
+    """
+
+    kwargs = {key: entry[key] for key in _ENTRY_KEYS if entry.get(key) is not None}
+    if isinstance(kwargs.get('time'), list):
+        kwargs['time'] = tuple(kwargs['time'])
+
+    return DataUnit(**kwargs)
+
+
+def describe_data_unit(unit):
+    """Return a JSON-ready summary of a data unit.
+
+    Returns:
+        Dict with ``stat``, ``notc``, ``channels_noticed``, ``exposure`` (s),
+        ``src_counts`` and ``bkg_counts`` (noticed channels) and
+        ``response_range`` (keV, full channel range of the response).
+    """
+
+    chbin = np.asarray(unit.rsp_ins.chbin)
+
+    return {
+        'stat': unit.stat,
+        'notc': unit.notc,
+        'channels_noticed': int(np.sum(unit.noticing)),
+        'exposure': float(unit.src_ins.exposure),
+        'src_counts': float(np.sum(unit.src_counts)),
+        'bkg_counts': float(np.sum(unit.bkg_counts)),
+        'response_range': [float(np.min(chbin)), float(np.max(chbin))],
+    }
