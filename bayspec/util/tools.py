@@ -123,7 +123,7 @@ def resolve_fits_input(file_obj, ii=None, label='file', indexed=False):
 
 
 def dispatch_fits_loader(file_obj, ii, load_single, load_indexed):
-    """Call ``load_indexed`` for a row index or ``"path:ii"`` input, else ``load_single``.
+    """Call ``load_indexed`` for an index or ``"path:ii"``, else ``load_single``.
 
     A path counts as ``"path:ii"`` only when it ends in ``:`` plus an integer
     (see :func:`resolve_fits_input`).
@@ -970,7 +970,7 @@ def _collect_ic_uncertainties(ic_by_model, models, criterion, n_data_points):
 def _compare_ic_models(
     models, reference_model, criterion, n_data_points, pointwise, evidence_errors
 ):
-    """Return every model's score difference and its error relative to ``reference_model``.
+    """Return score differences and errors relative to ``reference_model``.
 
     Positive ``delta`` means worse than the reference.
 

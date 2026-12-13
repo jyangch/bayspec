@@ -282,7 +282,7 @@ def run_dynesty(
         actual_nlive, actual_bound, actual_sample = _inspect_dynesty_config(
             sampler, results, dynamic, nlive, sampler_opts['bound'], sample
         )
-        # static and dynamic runs write different stats files, so these stats match ``dynamic``
+        # static and dynamic runs write different stats files, so these stats match dynamic
         existing_stats = _read_existing_stats(stats_path) if resumed_finished else None
         recorded_dlogz = (
             float(existing_stats['dlogz'])

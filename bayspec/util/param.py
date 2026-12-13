@@ -66,7 +66,7 @@ class Par:
 
     @staticmethod
     def _check_slot(value, slot_cls, name):
-        """Return ``value`` if it is a ``slot_cls`` or ``None``; raise ``ValueError`` otherwise."""
+        """Validate that ``value`` is a ``slot_cls`` or ``None``, else raise."""
 
         if not isinstance(value, (slot_cls, type(None))):
             raise ValueError(

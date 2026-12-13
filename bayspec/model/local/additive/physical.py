@@ -594,7 +594,7 @@ class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
         return 10.0 ** self.params[r'log$Q_0$'].value
 
     def _get_source_pars(self):
-        """Return ``(B0, alpha_B, gamma_m, Gamma, p, q, t_inj, R_0, norm)`` in solver order."""
+        """Return source parameters ``(B0, ..., R_0, norm)`` in solver order."""
 
         return (
             10.0 ** self.params[r'log$B_0$'].value,
@@ -756,7 +756,7 @@ class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
 
 
 class zxhsync(_SynchrotronAdditive):
-    """Time-dependent synchrotron model (ZXH provider, reads an external ``.o`` kernel)."""
+    """Time-dependent synchrotron model backed by the external ZXH ``.o`` kernel."""
 
     def __init__(self):
         """Initialise ZXH synchrotron: magnetic, electron, jet, injection."""
@@ -878,10 +878,16 @@ class zxhsync(_SynchrotronAdditive):
         return phtspec[0] if scalar else phtspec
 
     def elecspec(self, ielec_list=None):
-        """
-        Generate the electron spectrum for each step
-        ielec_list: list of steps
-        return: list of electron spectra
+        """Return the electron spectrum at each requested radius step.
+
+        Args:
+            ielec_list: Sequence of 1-based step indices (defaults to ``1..10``).
+
+        Returns:
+            List of dicts with keys ``nstep``, ``Rn``, ``tn``, ``ge``, and ``Ne``.
+
+        Raises:
+            RuntimeError: If the external ``zxhsync`` binary writes to stderr.
         """
 
         if ielec_list is None:
@@ -926,12 +932,17 @@ class zxhsync(_SynchrotronAdditive):
         return elec_spec
 
     def lightcurve(self, response_list, time_list, tarr):
-        """
-        Generate the model-predicted counts spectrum for each time
-        response_list: list of response files
-        time_list: list of times
-        tarr: time array of the light curve
-        return: list of model-predicted counts spectrum for each time
+        """Compute the model-predicted count-rate spectrum at each time in ``tarr``.
+
+        Args:
+            response_list: Sequence of ``Response`` objects corresponding to
+                ``time_list``.
+            time_list: Reference times matching ``response_list``; each entry in
+                ``tarr`` uses the nearest response.
+            tarr: 1-D array of observer times for the light curve.
+
+        Returns:
+            List of convolved count-rate arrays, one per entry in ``tarr``.
         """
         idx = np.argmin(np.abs(tarr[:, None] - time_list), axis=1)
 

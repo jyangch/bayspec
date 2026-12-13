@@ -50,7 +50,7 @@ def _preserve_external_attr(val, memo):
 
 
 def _share_data_arrays(obj, memo):
-    """Share every ndarray held by ``obj`` (directly or in a list/tuple) through ``memo``."""
+    """Share every ndarray on ``obj`` (direct or in a list/tuple) via ``memo``."""
 
     for val in vars(obj).values():
         for item in val if isinstance(val, (list, tuple)) else (val,):
@@ -148,7 +148,7 @@ class SampleAnalyzer(Infer):
         self.infer = infer
 
     def _has_source_override(self, *names):
-        """Return True when the source Infer's class overrides any ``Infer`` member in ``names``."""
+        """Return True if the source class overrides any ``Infer`` member in ``names``."""
 
         source_cls = type(self._infer)
 
@@ -255,7 +255,7 @@ class SampleAnalyzer(Infer):
         self._npoint_snapshot = int(self.pointwise_loglike_sample.shape[1])
 
     def _install_eval_clone(self, eval_infer, live_infer, *, copy_posts=True):
-        """Bind isolated ``eval_infer`` state onto ``self`` and keep ``live_infer`` as source."""
+        """Bind isolated ``eval_infer`` state onto ``self`` and keep ``live_infer``."""
 
         skip_keys = {'mcmc_chain', 'posterior_sample', 'bootstrap_sample'}
         for key, val in eval_infer.__dict__.items():
@@ -772,7 +772,7 @@ class SampleAnalyzer(Infer):
         )
 
     def _replay_call(self, name, theta):
-        """Call the evaluation clone's ``name(theta)`` with ``theta`` applied to the snapshot."""
+        """Call the eval clone's ``name(theta)`` with ``theta`` applied to the snapshot."""
 
         with self._replay_state(theta=theta):
             return getattr(self._eval_infer, name)(theta)

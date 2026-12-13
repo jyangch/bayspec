@@ -19,8 +19,6 @@ from .radiation import (
 
 NORM_MODES = ('rate', 'Q0_s', 'Q0_cm')
 
-# -- Characteristic cooling trajectory primitives --
-
 
 @nb.njit(cache=True)
 def _cooling_shift_K(ln_ratio, S_j, alpha):
@@ -105,9 +103,6 @@ def _solve_l_for_g0(inv_ge, inv_g0, l_lo, l_hi, S_j, alpha, eta):
         l_cur = 0.5 * (a + b)
 
     return 0.5 * (a + b)
-
-
-# -- Electron injection primitives and kinematic conversions --
 
 
 @nb.njit(cache=True)
@@ -238,9 +233,6 @@ def convert_tobs_to_radius(t_obs, Gamma, redshift, r_start):
     return r_start + dr_per_s * t_obs
 
 
-# -- Dual CDF/survival finite-volume electron PDE solver --
-
-
 @nb.njit(cache=True)
 def _calc_cooling_coefficients_nb(Gamma, b, adiabatic):
     """Return ``(beta, eta, syn_const, alpha)`` of the cooling characteristics."""
@@ -265,7 +257,7 @@ def _injection_inv_norm_nb(gamma_m, gamma_max, p):
 
 @nb.njit(cache=True, inline='always')
 def _injected_fraction_nb(want_cdf, lk, inv_ge, S_j, gamma_m, gamma_max, p, alpha, c_adi, inv_norm):
-    """Return the injection CDF or survival fraction mapped onto ``inv_ge`` from ``lk``."""
+    """Return injection CDF or survival fraction mapped onto ``inv_ge`` from ``lk``."""
 
     inv_gi = np.exp(c_adi * lk) * (inv_ge - _cooling_shift_K(lk, S_j, alpha))
     if inv_gi <= 0.0:
@@ -377,7 +369,11 @@ def _fill_dual_electron_cells_nb(
     gl_wt,
     Ne_out,
 ):
-    """Fill cell-averaged ``Ne_out`` via single-branch dual CDF/survival integration."""
+    """Fill cell-averaged ``Ne_out`` via single-branch dual CDF/survival integration.
+
+    Integrates the CDF from below until it passes half the total population,
+    then switches to the survival function from above.
+    """
 
     n_gamma = dgamma.shape[0]
     N_tot_u = _integrate_injected_l(l_lo, l_hi, Rj, 1.0, r_B, beta, Gamma, q)
@@ -411,7 +407,6 @@ def _fill_dual_electron_cells_nb(
             _integrate_injected_l(l_top, l_bot, Rj, 1.0, r_B, beta, Gamma, q) if dl > 0.0 else 0.0
         )
 
-        # CDF from below until it passes half the total, survival from above afterwards
         if j_mid > n_gamma:
             c_val = _integrate_injected_l(l_lo, l_top, Rj, 1.0, r_B, beta, Gamma, q)
             if dl > 0.0:
@@ -511,7 +506,6 @@ def _solve_electrons_on_support_nb(
     Bj = B0 * ((Rj / r_B) ** (-b))
     S_j = syn_const * Bj * Bj * Rj
 
-    # analytic minimum and maximum Lorentz factors present at Rj
     inv_g_lo_act = np.exp(-c_adi * l_lo) / gamma_m + _cooling_shift_K(l_lo, S_j, alpha)
     inv_g_hi_act = np.exp(-c_adi * l_hi) / gamma_max + _cooling_shift_K(l_hi, S_j, alpha)
     g_lo_act = 1.0 / inv_g_lo_act if inv_g_lo_act > 0.0 else gamma_m
@@ -593,7 +587,6 @@ def _solve_electron_distribution_nb(
 
     beta, eta, syn_const, alpha = _calc_cooling_coefficients_nb(Gamma, b, adiabatic)
 
-    # equal-log Lorentz factor grid and finite-volume cell edges
     gamma_grid = np.empty(n_gamma, dtype=np.float64)
     log_gmin = np.log(gamma_min)
     log_gmax = np.log(gamma_max)

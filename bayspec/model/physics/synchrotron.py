@@ -35,8 +35,6 @@ from .radiation import (
     phtspec_to_flux_density,
 )
 
-# -- Shared epoch, energy-lattice and shell-radius power helpers --
-
 
 def _flatten_epoch_inputs(E, t_obs):
     """Broadcast ``E`` and ``t_obs`` into flat arrays with their validity mask.
@@ -89,7 +87,7 @@ def _eval_valid_epochs(kernel, E_flat, t_flat, valid, shape, scalar, *kernel_arg
 
 @nb.njit(cache=True)
 def _calc_log_step_nb(pts_per_dec, min_pts_per_dec):
-    """Return the ln step of a lattice with ``max(pts_per_dec, min_pts_per_dec)`` per decade."""
+    """Return the ln step for ``max(pts_per_dec, min_pts_per_dec)`` per decade."""
 
     if pts_per_dec < min_pts_per_dec:
         pts_per_dec = min_pts_per_dec
@@ -235,9 +233,6 @@ def _solve_radius_power_adaptive_nb(
     return compute_comoving_power(
         nu_grid, Bj, gamma_grid, dgamma, Ne, log_x_min, inv_dlog_x, log_exp_F_tab
     )
-
-
-# -- One-zone decaying-B synchrotron (uzsync) --
 
 
 @nb.njit(cache=True)
@@ -614,9 +609,6 @@ def calc_uzsync_flux_density(
     return phtspec_to_flux_density(E, phtspec, unit=unit)
 
 
-# -- Spherical-shell EATS lattice and quadrature building blocks (eatssync) --
-
-
 @nb.njit(cache=True)
 def _find_nearest_sorted_nb(arr, target):
     """Search ascending ``arr`` via binary search for the index closest to ``target``."""
@@ -762,7 +754,6 @@ def _scan_eatssync_epoch_bounds_nb(
         lo_ep[k] = lo_k
         hi_ep[k] = hi_k
 
-        # post-injection cooling sub-lattice on (dR_inj, dR_inj + y_merge]
         y_b_k = dRk - dR_inj
         if y_b_k > 0.0:
             y_a_k = (dR_min_ep[k] - dR_inj) if dR_min_ep[k] > dR_inj else 0.0
@@ -870,7 +861,6 @@ def _build_eatssync_lattice_grid_nb(
     R_inj_stop = R_0 + dR_inj
     tol = 1.0e-12 * dlog_dR
 
-    # collect regular nodes split cleanly around dR_inj
     n_reg_tot = 0
     for s in range(n_seg):
         n_reg_tot += m_hi[s] - m_lo[s] + 1
@@ -931,7 +921,6 @@ def _build_eatssync_lattice_grid_nb(
         y_post_grid[idx] = 0.0
         idx += 1
 
-    # sorted merge of positive post-injection offsets y = R - R_inj_stop
     ia = 0
     ib = 0
     last_y = 0.0
@@ -987,13 +976,16 @@ def _build_eats_epoch_quad_nb(
     sub_u,
     sub_wt,
 ):
-    """Build cancellation-free EATS quadrature nodes and weights for one epoch."""
+    """Build cancellation-free EATS quadrature nodes and weights for one epoch.
+
+    Active injection ``[R_min, min(R_max, R_inj_stop)]`` is sampled in
+    ``ln(R)``; post-injection ``[max(R_min, R_inj_stop), R_max]`` is sampled in
+    ``w = ln(y + delta_0)``.
+    """
 
     n_e_gl = eats_u.shape[0]
     n_sub_gl = sub_u.shape[0]
 
-    # active injection [R_min, min(R_max, R_inj_stop)] is sampled in ln(R);
-    # post-injection [max(R_min, R_inj_stop), R_max] is sampled in w = ln(y + delta_0).
     if has_post:
         y_a = (dR_lo_k - dR_inj) if dR_lo_k > dR_inj else 0.0
         y_b = dRk - dR_inj
@@ -1206,7 +1198,6 @@ def _eval_eatssync_epochs_nb(
     dR_inj = dr_per_s * t_inj
     R_inj_stop = R_0 + dR_inj
 
-    # physical post-injection cooling scale at R_inj_stop (depends only on model parameters)
     B_stop = B0 * ((R_0 / R_inj_stop) ** alpha_B)
     k_cool_stop = (SYNCHROTRON_COOL_CONST / (beta * Gamma)) * B_stop * B_stop
     dc_max = (1.0 / (k_cool_stop * gamma_max)) if k_cool_stop > 0.0 else 1.0e300
@@ -1228,7 +1219,6 @@ def _eval_eatssync_epochs_nb(
     dlog_dR = _calc_log_step_nb(n_radius / 3.0, 8.0)
     dlog_y = _calc_log_step_nb(n_radius / 6.0, 8.0)
 
-    # 1. scan radial bounds and lattice intervals across observer epochs
     (
         dR_min_ep,
         dR_max_ep,
@@ -1255,7 +1245,6 @@ def _eval_eatssync_epochs_nb(
         dlog_y,
     )
 
-    # 2. build anchored comoving frequency grid and radial lattice, then tabulate P'(nu', R_i)
     nu_base = KEV_TO_HZ * (1.0 + redshift) / (Gamma * (1.0 + beta))
     dlog_e_lat = _calc_log_step_nb(n_energy / 3.0, 30.0)
     inv_dlog_e_lat = 1.0 / dlog_e_lat
@@ -1307,7 +1296,6 @@ def _eval_eatssync_epochs_nb(
             log_exp_F_tab,
         )
 
-    # 3. integrate EATS over [R_min, R_max] for each unique observer epoch
     eats_pref_base = (
         (1.0 + redshift) * Gamma * (1.0 + beta) * (1.0 + beta) / (8.0 * np.pi * beta * DL * DL)
     )
@@ -1366,9 +1354,6 @@ def _eval_eatssync_epochs_nb(
         _scatter_epoch_nb(out, E_kev, t_idx, k, N_eval, E_inv, direct, log_E_lo, inv_dlog_e_lat)
 
     return out
-
-
-# -- Public EATS synchrotron calculators --
 
 
 def calc_eatssync_electrons(
@@ -1552,7 +1537,8 @@ def calc_eatssync_phtspec(
         redshift: Source redshift ``z``.
         DL: Luminosity distance in cm.
         norm_mode: ``'rate'`` (``R_inj0`` in s^-1), ``'Q0_cm'`` (cm^-1) or
-            ``'Q0_s'`` (s^-1); see :func:`convert_injection_norm`.
+            ``'Q0_s'`` (s^-1); see
+            :func:`~bayspec.model.physics.electrons.convert_injection_norm`.
         gamma_max: Maximum injected electron Lorentz factor.
         theta_j: Jet half-opening angle in rad, or ``None`` for a full sphere.
         adiabatic: Include adiabatic cooling if ``True``.

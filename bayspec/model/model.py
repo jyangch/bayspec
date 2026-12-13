@@ -470,7 +470,7 @@ class Model:
 
     @property
     def conv_ctsspec(self):
-        """Convolved count density: :attr:`conv_ctsrate` divided by bin width."""
+        """Convolved count density (:attr:`conv_ctsrate` divided by bin width)."""
 
         return self._calc_ctsspec(self.conv_ctsrate, self.fit_to.rsp_chbin_width)
 
@@ -1128,7 +1128,7 @@ class Model:
 
     @property
     def posterior_nsample(self):
-        """Number of posterior draws; ``1`` when every parameter is frozen or there is none."""
+        """Number of posterior draws (``1`` when all parameters are frozen or unset)."""
 
         nsample = max(
             (1 if par.frozen else par.post.nsample for par in self.par.values()), default=1
@@ -1179,7 +1179,7 @@ class Model:
         return self.sample_statistic(out)
 
     def _eval_spec_sample(self, spec_func, E, T):
-        """Summarize ``spec_func(E, T)`` over the posterior; scalar ``E`` gives scalar draws."""
+        """Summarize ``spec_func(E, T)`` over the posterior draws."""
 
         nsample = self.posterior_nsample
         shape = (nsample, *np.shape(E))

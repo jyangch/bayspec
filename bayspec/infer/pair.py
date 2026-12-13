@@ -133,7 +133,7 @@ class Pair:
 
     @property
     def conv_ctsspec(self):
-        """Convolved count density: :attr:`conv_ctsrate` divided by bin width."""
+        """Convolved count density (:attr:`conv_ctsrate` divided by bin width)."""
 
         return Model._calc_ctsspec(self.conv_ctsrate, self.data.rsp_chbin_width)
 
@@ -257,7 +257,7 @@ class Pair:
 
     @property
     def deconv_phtspec(self):
-        """Deconvolved photon spectrum: net counts times paired-model ``cts_to_pht``.
+        """Deconvolved photon spectrum (net counts times paired-model ``cts_to_pht``).
 
         Sibling ``deconv_*`` properties (``deconv_re_phtspec``,
         ``deconv_phtspec_error``, ``deconv_flxspec``, ``deconv_ergspec``

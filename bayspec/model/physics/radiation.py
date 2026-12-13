@@ -1,9 +1,9 @@
-"""Microphysical synchrotron radiation kernels and numerical quadrature helpers.
+r"""Microphysical synchrotron radiation kernels and numerical quadrature helpers.
 
 Re-exports the CGS constants of :mod:`bayspec.util.const` and provides
 the synchrotron prefactors, cached Gauss-Legendre unit-interval nodes,
 the single-electron synchrotron function
-:math:`F(x) = x \\int_x^\\infty K_{5/3}(t)\\,\\mathrm{d}t`, and comoving
+:math:`F(x) = x \int_x^\infty K_{5/3}(t)\,\mathrm{d}t`, and comoving
 synchrotron power convolution over arbitrary electron distributions.
 """
 
@@ -22,9 +22,6 @@ from ...util.const import (
     SIGMA_T,
 )
 
-# -- Synchrotron prefactors and shared numerical limits --
-
-# derived synchrotron CGS prefactors.
 # following Yan et al. (2024) Eqs. (2) & (5), single-electron emission uses
 # sin(alpha_p) = 1 while radiative cooling uses the isotropic pitch-angle
 # average <sin^2(alpha_p)> = 2/3, giving P_emit / P_cool = 3/2.
@@ -32,7 +29,6 @@ SYNCHROTRON_POWER_CONST = np.sqrt(3.0) * Q_ELECTRON**3 / (M_ELECTRON * C_LIGHT**
 SYNCHROTRON_NU_C_CONST = 3.0 * Q_ELECTRON / (4.0 * np.pi * M_ELECTRON * C_LIGHT)
 SYNCHROTRON_COOL_CONST = SIGMA_T / (6.0 * np.pi * M_ELECTRON * C_LIGHT**2)
 
-# minimum numerical grid resolutions shared by physics kernels and model wrappers
 MIN_N_GAMMA = 10
 MIN_N_QUAD = 4
 MIN_N_RADIUS = 16
@@ -59,9 +55,6 @@ _F_TABLE_CACHE = None
 _GL_CACHE = {}
 
 
-# -- Shared numerical primitives --
-
-
 def get_gauss_legendre_unit(n_quad):
     """Return cached Gauss-Legendre nodes and weights mapped onto ``[0, 1]``."""
 
@@ -76,7 +69,6 @@ def get_gauss_legendre_unit(n_quad):
     return _GL_CACHE[n_q]
 
 
-# 64-point Gauss-Legendre nodes on [0, 1] for exact intermediate-x fallback outside custom tables
 _F_FALLBACK_U, _F_FALLBACK_W = get_gauss_legendre_unit(64)
 
 
@@ -102,9 +94,6 @@ def geom_interp_nb(v0, v1, f):
         return np.exp(np.log(v0) + f * (np.log(v1) - np.log(v0)))
 
     return 0.0
-
-
-# -- Single-electron synchrotron kernel F(x) --
 
 
 def _synchrotron_g_asym(x_val):
@@ -191,7 +180,6 @@ def build_synchrotron_F_table(n_pts=3000, x_min=_F_TABLE_X_MIN, x_max=_F_TABLE_X
         x_low = x[:n_low]
         log_x_low = log_x[:n_low]
 
-        # seed top low-region node by integrating from x[n_low - 1] up to _F_ASYM_BUILD
         x_top_low = float(x_low[-1])
         n_tail = max(
             64,
@@ -270,7 +258,6 @@ def _eval_synchrotron_F_scalar(x, log_x_min, inv_dlog_x, log_exp_F_tab):
 
         return np.exp(val - x)
 
-    # outside the table: only use asymptotics inside their verified validity domains
     if x < _F_ASYM_LOW_MAX:
         x_cbrt = x ** (1.0 / 3.0)
         return _F_SMALL_C1 * x_cbrt * (1.0 - _F_SMALL_C2 * x_cbrt * x_cbrt)
@@ -315,9 +302,6 @@ def eval_synchrotron_F(x):
     return flat.reshape(x_arr.shape)
 
 
-# -- Comoving synchrotron power synthesis --
-
-
 @nb.njit(cache=True)
 def compute_comoving_power(
     nu_prime, B_prime, gamma_grid, dgamma, Ne, log_x_min, inv_dlog_x, log_exp_F_tab
@@ -338,7 +322,6 @@ def compute_comoving_power(
     pref = SYNCHROTRON_POWER_CONST * B_prime
     nu_c_base = SYNCHROTRON_NU_C_CONST * B_prime
 
-    # pre-filter populated electron bins and precompute weights and inverse nu_c
     inv_nuc = np.empty(n_g, dtype=np.float64)
     weights = np.empty(n_g, dtype=np.float64)
     n_act = 0

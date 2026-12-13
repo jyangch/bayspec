@@ -1,4 +1,4 @@
-"""Build the packaged photoelectric cross-section tables (``xsect_*.npz``).
+r"""Build the packaged photoelectric cross-section tables (``xsect_*.npz``).
 
 Above 0.1 keV each table is the astromodels FITS table (see README.md) as is.
 The astromodels tables stop at 0.1 keV, so the grid is extended down to 1 eV
@@ -7,7 +7,7 @@ models (HEASoft 6.34 through ``xspec_models_cxc``) with the matching abundance
 table and the ``vern`` cross sections, which reproduce the astromodels tables
 to about 1e-6 (median) above 0.1 keV.
 
-Each cross section is :math:`\\sigma(E) = -\\ln T / N_H` in units of
+Each cross section is :math:`\sigma(E) = -\ln T / N_H` in units of
 ``1e-22 cm^2`` per H atom, where ``T`` is the XSPEC transmission averaged over
 two bins of relative width ``1e-5`` around ``E`` and ``N_H`` (in ``1e22 cm^-2``)
 is picked per energy to keep ``T`` near ``1/e``. Energies where XSPEC transmits
@@ -36,6 +36,7 @@ TABLES = (
 
 
 def read_fits_table(path):
+    """Read the ``ENERGY`` and ``SIGMA`` columns from an astromodels FITS table."""
 
     with fits.open(path) as fxs:
         dxs = fxs[1].data
@@ -46,7 +47,7 @@ def read_fits_table(path):
 
 
 def build_low_energy_grid(energy):
-    """Extend the log-spaced ``energy`` grid below its first point down to ``LOWEST_ENERGY``."""
+    """Extend the log-spaced ``energy`` grid down to ``LOWEST_ENERGY``."""
 
     step = np.log(energy[-1] / energy[0]) / (len(energy) - 1)
     nstep = int(np.floor(np.log(energy[0] / LOWEST_ENERGY) / step))
@@ -74,6 +75,7 @@ def calc_xspec_sigma(model, energy):
 
 
 def build_table(name, abund, model):
+    """Build and save one extended ``xsect_<name>_<abund>.npz`` table."""
 
     energy, sigma = read_fits_table(f'./xsect_{name}_{abund}.fits')
 

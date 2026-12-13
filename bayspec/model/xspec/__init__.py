@@ -143,7 +143,7 @@ def cosmo(val=None):
 __all__.append('cosmo')
 
 
-# NOTE: the state helpers below are left out of __all__ so ``import *`` exposes models only
+# NOTE: the state helpers below are left out of __all__ so import * exposes models only
 def capture_state():
     """Snapshot the abundance, cross-section, and cosmology settings.
 
@@ -176,7 +176,7 @@ def apply_state(xspec_state):
 
 @contextmanager
 def state_context(xspec_state):
-    """Apply ``xspec_state`` while holding the XSPEC lock, then restore the previous one.
+    """Apply ``xspec_state`` under the XSPEC lock, then restore the prior state.
 
     The previous state is restored even when applying ``xspec_state`` fails
     part-way, so an invalid snapshot cannot leave a changed table behind.
@@ -249,7 +249,7 @@ def get_xsmodel(self):
 
 
 def _eval_on_micro_bins(xs_fn, pars, E, rel_width):
-    """Return the mean XSPEC output on the two bins ``[E(1-w), E]`` and ``[E, E(1+w)]``.
+    """Return mean XSPEC output on ``[E(1-w), E]`` and ``[E, E(1+w)]``.
 
     All finite positive energies go into one call on an interleaved grid
     ``lo_0, E_0, hi_0, lo_1, E_1, hi_1, ...``, whose gap bins are discarded, so

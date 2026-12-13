@@ -430,8 +430,8 @@ class MaxLikeFit(Infer):
             ncall: Approximate migrad call budget per point.
 
         Returns:
-            Array with the minimum cost at each value: ``-2 ln L``, or
-            ``-2 ln L - 2 ln prior`` with :attr:`prior_penalty`.
+            Array with the minimum cost at each value (``-2 ln L``, or
+            ``-2 ln L - 2 ln prior`` with :attr:`prior_penalty`).
 
         Raises:
             ValueError: If ``label`` is not a free parameter, or is a plain

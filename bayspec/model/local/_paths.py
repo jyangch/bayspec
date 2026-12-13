@@ -1,4 +1,4 @@
-"""Location of the data archives (cross sections, external kernels) shipped with bayspec."""
+"""Path to the packaged data archives (cross sections, external kernels)."""
 
 from os.path import abspath, dirname
 

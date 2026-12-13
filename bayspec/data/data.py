@@ -817,7 +817,7 @@ class Data:
 
     @property
     def deconv_phtspec(self):
-        """Deconvolved photon spectrum: net counts times model conversion factor.
+        """Deconvolved photon spectrum (net counts times model conversion factor).
 
         Each deconvolved-spectrum property (``deconv_phtspec``,
         ``deconv_flxspec``, ``deconv_ergspec``, their ``_error`` and
@@ -1223,7 +1223,7 @@ class DataUnit:
                 )
 
     def _plan_input_reload(self, assigned_inputs):
-        """Return the slots to reload, the raw input of every slot, and the zero-bkg factor.
+        """Return slots to reload, raw inputs for all slots, and the zero-bkg factor.
 
         The slots to reload are the assigned ones plus their derived slots: a zero
         background follows a new ``src`` and an ``rmf * arf`` response follows a
@@ -1258,7 +1258,7 @@ class DataUnit:
         return reload_slots, raw_inputs, zero_bkg_factor
 
     def _load_planned_inputs(self, reload_slots, raw_inputs, zero_bkg_factor):
-        """Load the planned slots into a dict and validate them, leaving ``self`` untouched.
+        """Load and validate the planned slots into a dict, leaving ``self`` untouched.
 
         Returns:
             dict: ``{slot: (instance, name, file_obj, index)}`` for every reloaded slot.
@@ -1293,7 +1293,7 @@ class DataUnit:
         return loaded_inputs
 
     def _update_params(self, reloaded_slots):
-        """Take the ``Par`` objects of the reloaded slots, keep the existing ones otherwise."""
+        """Take ``Par`` objects from reloaded slots and keep existing ones otherwise."""
 
         prev_params = getattr(self, 'params', None)
         first_load = prev_params is None
@@ -1559,7 +1559,7 @@ class DataUnit:
         return flag.tolist()
 
     def _build_grouping(self, grpg, stat, qualifying, noticing):
-        """Build grouping flags from a ``grpg`` or ``rebn`` rule dict via ``build_grouping``."""
+        """Build grouping flags from a ``grpg``/``rebn`` rule via ``build_grouping``."""
 
         rule = {**self._GROUPING_DEFAULTS, **grpg}
         if isinstance(getattr(self, 'params', None), dict):
@@ -1695,7 +1695,7 @@ class DataUnit:
             setattr(self, f'_{name}', options[name])
 
     def _resolve_binning(self, assigned_names, options):
-        """Compute the candidate binning state, recomputing only what the assignment affects.
+        """Compute candidate binning state, updating only what the assignment affects.
 
         With nothing assigned everything is rebuilt. A new ``notc`` redoes the
         noticing and both groupings; a new ``stat`` redoes each grouping that has a
@@ -1784,7 +1784,7 @@ class DataUnit:
         self._notify_containers()
 
     def _update_binning(self, *, stat=_UNSET, notc=_UNSET, grpg=_UNSET, rebn=_UNSET):
-        """Parse the binning options, compute and validate the candidate state, then commit.
+        """Parse binning options, compute and validate candidate state, then commit.
 
         Binning here is the channel state set jointly by ``stat``, ``notc``,
         ``grpg`` and ``rebn``: the qualifying and noticing flags, the fit grouping

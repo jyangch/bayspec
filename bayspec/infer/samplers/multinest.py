@@ -46,7 +46,7 @@ def get_multinest_evidence_from_plain(stats_file):
 
 
 def _get_ins_evidence(posterior_stats):
-    """Return the INS ``(logz, logz_err)`` from MultiNest statistics, or ``None`` if not finite."""
+    """Return finite INS ``(logz, logz_err)`` from MultiNest stats, else ``None``."""
 
     logz = posterior_stats.get('nested importance sampling global log-evidence')
     logz_err = posterior_stats.get('nested importance sampling global log-evidence error')
@@ -80,7 +80,7 @@ def get_multinest_ev_niter(savepath_prefix):
 
 
 def _check_resume_points(savepath_prefix, ndim, nlive):
-    """Reject resuming saved live points whose dimension or count differs from this run.
+    """Reject resuming live points whose dimension or count differs from this run.
 
     MultiNest itself stops the interpreter (exit code 0) or spins forever on such a
     resume. ``phys_live.points`` holds one row per live point, with the parameters,

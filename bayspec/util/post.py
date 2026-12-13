@@ -207,6 +207,6 @@ class Post:
         )
 
     def todict(self):
-        """Return the :attr:`info` summary, so ``json_dump`` can write a ``Par`` with a posterior."""
+        """Return :attr:`info` so ``json_dump`` can serialize a ``Par`` posterior."""
 
         return self.info

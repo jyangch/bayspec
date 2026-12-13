@@ -1218,7 +1218,7 @@ class band(Additive):
 
 
 class cband(Additive):
-    """Band function with an exponential high-energy cutoff (10.1088/0004-637X/751/2/90)."""
+    """Band model with an exponential cutoff (DOI: 10.1088/0004-637X/751/2/90)."""
 
     def __init__(self):
         """Initialise Band function with high-energy exponential cutoff."""

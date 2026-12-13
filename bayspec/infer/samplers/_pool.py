@@ -1,4 +1,4 @@
-"""Shared multiprocessing pool, batch evaluation, posterior hand-off, and resampling.
+"""Shared worker pool, batch evaluation, posterior hand-off, and resampling.
 
 Provides a cross-platform worker pool (``forkserver`` on Linux to stay safe
 with Numba/OpenBLAS/CUDA while minimising startup latency; ``spawn`` on

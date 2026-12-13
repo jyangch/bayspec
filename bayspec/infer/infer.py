@@ -523,7 +523,7 @@ class Infer:
 
     @property
     def par_info(self):
-        """Tabular parameter view tagging free slots with ``*`` and resolving linked aliases."""
+        """Tabular parameter view marking free slots with ``*`` and linked aliases."""
 
         return Info.from_dict(self._build_par_columns(self._display_par_rows()))
 
@@ -881,7 +881,7 @@ class Infer:
 
     @property
     def dof(self):
-        """Degrees of freedom: :attr:`npoint` minus the free-parameter count."""
+        """Degrees of freedom (:attr:`npoint` minus the free-parameter count)."""
 
         return self.npoint - self.free_nparams
 

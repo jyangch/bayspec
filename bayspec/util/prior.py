@@ -122,7 +122,7 @@ class Prior:
 
 
 def _validate_bounds(min, max, positive=False):
-    """Raise ``ValueError`` unless ``min < max`` are finite (and ``min > 0`` if ``positive``)."""
+    """Validate finite bounds ``min < max`` (and ``min > 0`` when ``positive``)."""
 
     if not (np.isfinite(min) and np.isfinite(max) and min < max):
         raise ValueError(f'prior bounds should be finite with min < max, got ({min}, {max})')
