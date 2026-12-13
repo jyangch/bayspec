@@ -129,7 +129,7 @@ def build_server(workdir=None, root_dir=None):
         figures, exports and results. Reopening it restores every object.
         """
 
-        return _call(lambda: holder.open(workdir).status())
+        return _call(lambda: holder.open(workdir).status(op='open'))
 
     @tool(READ_ONLY)
     def bayspec_get_session() -> Any:

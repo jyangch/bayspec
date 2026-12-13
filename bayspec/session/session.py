@@ -88,7 +88,7 @@ def resolve_path(path, base_dir, root_dir=None, must_exist=True):
     if root_dir is not None:
         # realpath on both sides: macOS reports /var as /private/var
         real = os.path.realpath(file_path)
-        if real != root_dir and not real.startswith(root_dir + os.sep):
+        if os.path.commonpath([real, root_dir]) != root_dir:
             raise ValueError(
                 f'path {file_path} is outside the allowed root {root_dir}; '
                 'start the server with a wider --root-dir'
@@ -118,6 +118,9 @@ class Session:
             'build_model': ('describe_model', 'update_params', 'setup_infer'),
             'update_params': ('setup_infer', 'preview_fit'),
             'setup_infer': ('preview_fit', 'run_maxlike'),
+            'preview_fit': ('update_params', 'run_maxlike'),
+            'run_maxlike': ('plot', 'export_script'),
+            'plot': ('export_script',),
             'import_spec': ('get_session',),
         }
     )
@@ -346,8 +349,13 @@ class Session:
             'bayspec_version': __version__,
         }
 
-    def status(self):
-        """Summarise the session: objects by kind, results and recent history."""
+    def status(self, op='status'):
+        """Summarise the session: objects by kind, results and recent history.
+
+        Args:
+            op: Operation the summary answers; ``'open'`` suggests the first
+                data steps as ``next``.
+        """
 
         history = []
         path = os.path.join(self._workdir, 'history.jsonl')
@@ -363,7 +371,7 @@ class Session:
             'history': history,
         }
 
-        return self._envelope('status', result)
+        return self._envelope(op, result)
 
     def inspect_files(self, path):
         """Describe spectral files at ``path`` and propose pairings (see ``data.inspect_files``)."""
