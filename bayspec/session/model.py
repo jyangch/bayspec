@@ -1,0 +1,376 @@
+"""Model catalog, safe model expressions and ordered parameter changes.
+
+Only ``bayspec.model.local`` models are available in v1. Expressions are
+parsed with :mod:`ast` and restricted to names, numbers and the four
+arithmetic operators, so no user string is ever executed.
+"""
+
+import ast
+import operator
+
+from ..model.local import local_models
+from ..util.prior import all_priors
+from .checks import check_prior, has_block
+from .spec import match_label, parse_address
+
+_KINDS = ('add', 'mul', 'math')
+_BINOPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+}
+_CHANGE_KEYS = ('address', 'value', 'prior', 'frozen', 'cfg')
+
+
+def list_local_models(kind=None, keyword=None):
+    """List the local models, optionally filtered.
+
+    Args:
+        kind: ``'add'``, ``'mul'``, ``'math'`` or ``None`` for all.
+        keyword: Case-insensitive text matched against name and description.
+
+    Returns:
+        List of ``{'name', 'kind', 'description', 'params'}`` rows sorted by name.
+
+    Raises:
+        ValueError: If ``kind`` is unknown.
+    """
+
+    if kind is not None and kind not in _KINDS:
+        raise ValueError(f'kind should be one of {_KINDS}, got {kind!r}')
+
+    rows = []
+    for name in sorted(local_models):
+        model = local_models[name]()
+        doc = (type(model).__doc__ or '').strip().splitlines()
+        row = {
+            'name': name,
+            'kind': model.type,
+            'description': doc[0] if doc else '',
+            'params': [label for params in model.pdicts.values() for label in params],
+        }
+        if kind is not None and row['kind'] != kind:
+            continue
+        if (
+            keyword is not None
+            and keyword.casefold() not in (name + ' ' + row['description']).casefold()
+        ):
+            continue
+        rows.append(row)
+
+    return rows
+
+
+def list_prior_names():
+    """Return the sorted names of the available prior distributions."""
+
+    return sorted(all_priors)
+
+
+def build_prior(prior_spec):
+    """Instantiate a prior from ``{'name': ..., 'args': [...]}``.
+
+    Raises:
+        ValueError: If the name is unknown or the arguments do not fit.
+    """
+
+    if not isinstance(prior_spec, dict) or 'name' not in prior_spec:
+        raise ValueError(f'prior should be {{"name": ..., "args": [...]}}, got {prior_spec!r}')
+
+    name, args = prior_spec['name'], list(prior_spec.get('args') or [])
+    if name not in all_priors:
+        raise ValueError(f'unknown prior {name!r}; choose one of: {", ".join(list_prior_names())}')
+    try:
+        return all_priors[name](*args)
+    except TypeError as exc:
+        raise ValueError(f'bad arguments {args} for prior {name}: {exc}') from exc
+
+
+def describe_model(model):
+    """Return a JSON-ready view of a model's components, parameters and configs."""
+
+    components = {}
+    for key, params in model.pdicts.items():
+        components[key] = {
+            'params': [
+                {'label': label, 'value': par.val, 'prior': par.prior_info, 'frozen': par.frozen}
+                for label, par in params.items()
+            ],
+            'cfgs': [
+                {'label': label, 'value': cfg.val} for label, cfg in model.cdicts[key].items()
+            ],
+        }
+
+    return {'expr': model.expr, 'components': components}
+
+
+def _validate_expr_tree(tree, existing):
+    """Reject any node outside the arithmetic whitelist and any unknown name."""
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Expression, ast.Load, *_BINOPS)):
+            continue
+        if isinstance(node, ast.BinOp):
+            if type(node.op) not in _BINOPS:
+                raise ValueError(
+                    f'unsupported operator {type(node.op).__name__} in model expression'
+                )
+            continue
+        if isinstance(node, ast.Name):
+            if node.id not in existing and node.id not in local_models:
+                raise ValueError(
+                    f'unknown model {node.id!r}; use a session model or one of: '
+                    f'{", ".join(sorted(local_models))}'
+                )
+            continue
+        is_number = isinstance(node, ast.Constant) and type(node.value) in (int, float)
+        if not is_number:
+            raise ValueError(
+                f'unsupported expression element {type(node).__name__}; only model names, '
+                'numbers and + - * / are allowed'
+            )
+
+
+def _eval_expr_node(node, existing):
+    """Build the model for one validated AST node."""
+
+    if isinstance(node, ast.Expression):
+        return _eval_expr_node(node.body, existing)
+    if isinstance(node, ast.Name):
+        return existing[node.id] if node.id in existing else local_models[node.id]()
+    if isinstance(node, ast.Constant):
+        return node.value
+
+    left = _eval_expr_node(node.left, existing)
+    right = _eval_expr_node(node.right, existing)
+
+    return _BINOPS[type(node.op)](left, right)
+
+
+def build_model_from_expr(expr, existing):
+    """Build a model from an arithmetic expression of model names.
+
+    A name resolves first to ``existing`` (the same instance is shared),
+    else to a new ``local_models[name]()`` per occurrence.
+
+    bayspec renames the right-hand component in place when two operands
+    carry the same component key but are different instances (``cpl`` ->
+    ``cpl_2``). Renaming a component of an existing session model would
+    break its stored addresses, so that case is undone and refused.
+
+    Args:
+        expr: Expression such as ``'tbabs*(cpl+bb)'``.
+        existing: Mapping of session model names to Model objects.
+
+    Returns:
+        The built model (an existing instance when ``expr`` is one name).
+
+    Raises:
+        ValueError: If the expression is empty, malformed, uses anything but
+            names, numbers and ``+ - * /``, names an unknown model, or would
+            rename a component of an existing model.
+    """
+
+    if not isinstance(expr, str) or not expr.strip():
+        raise ValueError('model expression should be a non-empty string')
+    try:
+        tree = ast.parse(expr.strip(), mode='eval')
+    except SyntaxError as exc:
+        raise ValueError(f'cannot parse model expression {expr!r}: {exc.msg}') from exc
+    _validate_expr_tree(tree, existing)
+
+    original = {
+        id(comp): (comp, comp.expr) for model in existing.values() for comp in model.mdicts.values()
+    }
+    model = _eval_expr_node(tree, existing)
+    renamed = [(comp, old) for comp, old in original.values() if comp.expr != old]
+    if renamed:
+        for comp, old in renamed:
+            comp.expr = old
+        names = ', '.join(old for _, old in renamed)
+        raise ValueError(
+            f'building {expr!r} would rename component(s) {names} of an existing model; '
+            'put the existing model on the left or use distinct components'
+        )
+    if isinstance(model, (int, float)):
+        raise ValueError(f'model expression {expr!r} contains no model')
+
+    return model
+
+
+def _component(models, name, component):
+    """Return the component model named ``component`` inside ``models[name]``."""
+
+    if name not in models:
+        raise ValueError(f'unknown model {name!r}; known models: {", ".join(models) or "none"}')
+    mdicts = models[name].mdicts
+    if component not in mdicts:
+        raise ValueError(
+            f'model {name!r} has no component {component!r}; components: {", ".join(mdicts)}'
+        )
+
+    return mdicts[component]
+
+
+def resolve_param(models, units, address):
+    """Return the ``Par`` an address names.
+
+    Args:
+        models: Mapping of session model names to Model objects.
+        units: Mapping of session data-unit names to DataUnit objects.
+        address: ``'<model>/<component>/<label>'`` or ``'<unit>/<label>'``.
+
+    Raises:
+        ValueError: If any part of the address does not resolve.
+    """
+
+    kind, name, component, label = parse_address(address)
+    if kind == 'data':
+        if name not in units:
+            raise ValueError(
+                f'unknown data unit {name!r}; known units: {", ".join(units) or "none"}'
+            )
+        params = units[name].params
+    else:
+        params = _component(models, name, component).params
+
+    return params[match_label(label, params)]
+
+
+def resolve_cfg(models, address):
+    """Return the ``Cfg`` a model address names (``'<model>/<component>/<label>'``).
+
+    Raises:
+        ValueError: If the address is not a model address or does not resolve.
+    """
+
+    kind, name, component, label = parse_address(address)
+    if kind != 'model':
+        raise ValueError(f'config address should be "<model>/<component>/<label>", got {address!r}')
+    config = _component(models, name, component).config
+
+    return config[match_label(label, config)]
+
+
+def _snapshot_par(par):
+
+    return (par, par.val, par.prior, par.frozen)
+
+
+def _restore(par_snaps, cfg_snaps):
+    """Undo parameter edits, then config edits, each in reverse order."""
+
+    for par, val, prior, frozen in reversed(par_snaps):
+        par.frozen = False
+        par.prior = prior
+        par.val = val
+        par.frozen = frozen
+    for cfg, val in reversed(cfg_snaps):
+        cfg.val = val
+
+
+def apply_changes(models, units, changes):
+    """Apply parameter and config edits as one atomic batch.
+
+    Order is fixed: every ``cfg`` first (a config such as ``vfv_peak`` can
+    switch a component's parameter table), then ``prior``, ``value`` and
+    ``frozen`` of each parameter. If anything fails -- an unknown address,
+    a bad prior, a blocking prior check, a rejected value -- every edit
+    made so far is undone and ``ValueError`` is raised.
+
+    Args:
+        models: Mapping of session model names to Model objects.
+        units: Mapping of session data-unit names to DataUnit objects.
+        changes: List of dicts with ``address`` and any of ``value``,
+            ``prior`` (``{'name', 'args'}``), ``frozen`` (bool) and ``cfg``.
+
+    Returns:
+        List of non-blocking check records (warnings to relay).
+
+    Raises:
+        ValueError: On any invalid change; nothing stays modified.
+    """
+
+    for change in changes:
+        if not isinstance(change, dict) or 'address' not in change:
+            raise ValueError(f'each change should be a dict with an "address", got {change!r}')
+        unknown = set(change) - set(_CHANGE_KEYS)
+        if unknown:
+            raise ValueError(
+                f'unknown change keys {sorted(unknown)}; allowed: {", ".join(_CHANGE_KEYS)}'
+            )
+        if len(change) == 1:
+            raise ValueError(f'change for {change["address"]} sets nothing')
+        if 'cfg' in change and len(change) > 2:
+            raise ValueError(f'change for {change["address"]} mixes cfg with parameter settings')
+
+    priors = {i: build_prior(c['prior']) for i, c in enumerate(changes) if 'prior' in c}
+    par_snaps, cfg_snaps, checks = [], [], []
+    try:
+        for change in changes:
+            if 'cfg' in change:
+                cfg = resolve_cfg(models, change['address'])
+                cfg_snaps.append((cfg, cfg.val))
+                cfg.val = change['cfg']
+
+        for i, change in enumerate(changes):
+            if 'cfg' in change:
+                continue
+            par = resolve_param(models, units, change['address'])
+            label = change['address'].rsplit('/', 1)[-1]
+            par_snaps.append(_snapshot_par(par))
+            if 'prior' in change:
+                found = check_prior(_label_of(models, units, change['address']), change['prior'])
+                if has_block(found):
+                    raise ValueError(
+                        '; '.join(c['message'] for c in found if c['level'] == 'block')
+                    )
+                checks.extend(found)
+                par.prior = priors[i]
+            if 'value' in change:
+                par.val = change['value']
+            if 'frozen' in change:
+                if not isinstance(change['frozen'], bool):
+                    raise ValueError(f'frozen for {label} should be true or false')
+                par.frozen = change['frozen']
+    except Exception as exc:
+        _restore(par_snaps, cfg_snaps)
+        if isinstance(exc, ValueError):
+            raise
+        raise ValueError(f'cannot apply change: {exc}') from exc
+
+    return checks
+
+
+def _label_of(models, units, address):
+    """Return the exact bayspec label of the parameter at ``address``."""
+
+    kind, name, component, label = parse_address(address)
+    params = units[name].params if kind == 'data' else models[name].mdicts[component].params
+
+    return match_label(label, params)
+
+
+def apply_links(models, units, groups):
+    """Link the parameters of each address group to the group's first entry.
+
+    Args:
+        models: Mapping of session model names to Model objects.
+        units: Mapping of session data-unit names to DataUnit objects.
+        groups: List of address lists, each with at least two addresses.
+
+    Raises:
+        ValueError: If a group is too short or an address does not resolve;
+            all addresses are resolved before any link is made.
+    """
+
+    resolved = []
+    for group in groups:
+        if not isinstance(group, (list, tuple)) or len(group) < 2:
+            raise ValueError(f'each link group needs at least two addresses, got {group!r}')
+        resolved.append([resolve_param(models, units, address) for address in group])
+
+    for pars in resolved:
+        for other in pars[1:]:
+            pars[0].link(other)
