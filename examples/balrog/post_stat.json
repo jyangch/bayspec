@@ -3,48 +3,55 @@
         "Data": "n6",
         "Model": "cpl",
         "Statistic": "pgstat",
-        "Value": 157.02831541661482,
+        "Weight": 1.0,
+        "Value": 157.02831541661487,
         "Bins": 121
     },
     {
         "Data": "n7",
         "Model": "cpl",
         "Statistic": "pgstat",
-        "Value": 126.22886936081768,
+        "Weight": 1.0,
+        "Value": 126.2288693608178,
         "Bins": 119
     },
     {
         "Data": "n8",
         "Model": "cpl",
         "Statistic": "pgstat",
-        "Value": 159.99147968658252,
+        "Weight": 1.0,
+        "Value": 159.99147968658247,
         "Bins": 120
     },
     {
         "Data": "n9",
         "Model": "cpl",
         "Statistic": "pgstat",
-        "Value": 143.44802494422984,
+        "Weight": 1.0,
+        "Value": 143.44802494422987,
         "Bins": 119
     },
     {
         "Data": "na",
         "Model": "cpl",
         "Statistic": "pgstat",
-        "Value": 138.86918371985072,
+        "Weight": 1.0,
+        "Value": 138.86918371985067,
         "Bins": 119
     },
     {
         "Data": "nb",
         "Model": "cpl",
         "Statistic": "pgstat",
-        "Value": 166.65214966914277,
+        "Weight": 1.0,
+        "Value": 166.65214966914272,
         "Bins": 119
     },
     {
         "Data": "b1",
         "Model": "cpl",
         "Statistic": "pgstat",
+        "Weight": 1.0,
         "Value": 150.92737701185604,
         "Bins": 117
     },
@@ -52,6 +59,7 @@
         "Data": "Total",
         "Model": "Total",
         "Statistic": "stat/dof",
+        "Weight": "-",
         "Value": "1043.145/829",
         "Bins": 834
     }
