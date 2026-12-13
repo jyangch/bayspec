@@ -10,6 +10,14 @@ XSPEC-native parameter set. Helper functions (``chatter``, ``abund``,
 that state for worker processes and posterior replays. The inference layer
 reaches them through the thin forwarders in :mod:`bayspec.model`, which stay
 importable without XSPEC installed.
+
+Note:
+    Wrapped models evaluate XSPEC on narrow micro-bins (relative width
+    ``1e-5``) around each integration node so they compose pointwise with
+    native bayspec models. This approximation is accurate for smooth
+    continua, but narrow emission-line or grid-sensitive models (such as
+    ``apec``, very narrow ``gaussian`` lines, and ``nteea``) are not
+    flux-conserved over detector energy bins in the current implementation.
 """
 
 from collections import OrderedDict
@@ -297,7 +305,8 @@ def func(self, E, T=None, O=None):  # noqa: E741
     The model is evaluated on micro bins of relative width ``1e-5`` around each
     energy (see :func:`_eval_on_micro_bins`); additive models divide by the bin
     width to return a photon spectrum. Narrow lines unresolved by the
-    integration nodes (e.g. ``apec``) are still point-sampled.
+    integration nodes (e.g. ``apec``, very narrow ``gaussian``) and
+    grid-sensitive models (e.g. ``nteea``) remain point-sampled.
     """
 
     pars = [
