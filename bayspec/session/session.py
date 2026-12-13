@@ -25,10 +25,14 @@ import re
 import threading
 from types import MappingProxyType
 
+import numpy as np
+
 from ..__info__ import __version__
-from ..data import Data
-from ..infer import Infer
+from ..data import Data, DataUnit
+from ..infer import Infer, MaxLikeFit
 from ..model.local import local_models
+from ..util.plot import _CTS_STYLES, _FIT_STYLES, _MODEL_STYLES, Plot
+from . import fit as fitting
 from .checks import check_data_unit, has_block
 from .data import build_data_unit, describe_data_unit, inspect_files, split_row_suffix
 from .model import (
@@ -42,11 +46,17 @@ from .model import (
     list_param_addresses,
     list_prior_names,
 )
+from .plots import render
 from .spec import hash_file, new_spec, parse_address, validate_spec
 
 _NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 _FILE_KEYS = ('src', 'bkg', 'rsp', 'rmf', 'arf')
 _KIND_KEYS = ('data_units', 'data', 'models', 'infers')
+_NAME_KINDS = (*_KIND_KEYS, 'results')
+_PLOT_STYLES = MappingProxyType(
+    {'data': _CTS_STYLES, 'spectrum': _FIT_STYLES, 'model': _MODEL_STYLES}
+)
+_BARE_MODEL_RANGE = (1.0, 1e4)  # keV, grid for a model drawn without data
 
 
 class Session:
@@ -237,7 +247,7 @@ class Session:
     def _kind_of(self, name):
         """Return the snapshot section holding ``name``, or ``None``."""
 
-        for kind in _KIND_KEYS:
+        for kind in _NAME_KINDS:
             if name in self._spec[kind]:
                 return kind
 
@@ -351,8 +361,9 @@ class Session:
             units = self._spec['data'][name]
         objects = self._objects['data_units']
         result = {u: describe_data_unit(objects[u]) for u in units}
+        files = self.plot(name, kind='data', style='CE')['files']
 
-        return self._envelope('describe_data', result)
+        return self._envelope('describe_data', result, files=files)
 
     def list_models(self, kind=None, keyword=None):
         """List local model kinds (see ``model.list_local_models``)."""
@@ -606,6 +617,8 @@ class Session:
             candidate['links'] = [
                 g for g in candidate['links'] if all(parse_address(a)[1] != name for a in g)
             ]
+            if kind == 'results':
+                self._results.pop(name, None)
             if kind == 'infers':
                 for result in [r for r, e in candidate['results'].items() if e['infer'] == name]:
                     del candidate['results'][result]
@@ -660,6 +673,172 @@ class Session:
             self._results = {}
 
         return self._envelope('import_spec', self.status()['result']['objects'])
+
+    # ---- fitting and plots ----
+
+    def _addresses(self, objects):
+        """Map ``id(Par)`` to its canonical address for a set of built objects."""
+
+        rows = list_param_addresses(objects['models'], objects['data_units'])
+
+        return {id(par): address for address, par in rows}
+
+    def preview_fit(self, infer):
+        """Evaluate the fit statistic of an inference at the current values."""
+
+        self._require('infers', infer)
+        result = fitting.preview_fit(self._infer(infer), self._addresses(self._objects))
+
+        return self._envelope('preview_fit', result)
+
+    def run_maxlike(self, infer, method='iminuit', name=None):
+        """Run a maximum-likelihood fit as a diagnostic.
+
+        The fit runs on a private rebuild of the session objects, so session
+        parameter values never change. The resulting ``Bootstrap`` stays in
+        memory under ``name`` for plotting; its summary is saved in the
+        snapshot and survives a restart, the ``Bootstrap`` does not.
+
+        Args:
+            infer: Inference name.
+            method: ``'iminuit'`` or ``'lmfit'``.
+            name: Result name, default ``'<infer>_maxlike'``.
+
+        Returns:
+            Envelope whose result is ``{'name', 'method', 'best', 'stat', 'dof'}``.
+        """
+
+        with self._mutex:
+            self._require('infers', infer)
+            if method not in fitting.MAXLIKE_METHODS:
+                raise ValueError(
+                    f'method should be one of {fitting.MAXLIKE_METHODS}, got {method!r}'
+                )
+            name = f'{infer}_maxlike' if name is None else name
+            self._check_new_name(name, 'results')
+
+            objects = self._build_objects(self._spec)
+            savepath = os.path.join(self._workdir, 'results', name)
+            bootstrap, summary = fitting.run_maxlike(
+                MaxLikeFit(objects['infers'][infer]), method, savepath, self._addresses(objects)
+            )
+
+            candidate = copy.deepcopy(self._spec)
+            candidate['results'][name] = {
+                'kind': 'maxlike',
+                'infer': infer,
+                'method': method,
+                'savepath': savepath,
+                'summary': summary,
+            }
+            self._commit('run_maxlike', {'infer': infer, 'method': method, 'name': name}, candidate)
+            self._results[name] = {'analyzer': bootstrap, 'objects': objects}
+
+        return self._envelope('run_maxlike', {'name': name, **summary}, files=[savepath])
+
+    def _fit_target(self, target):
+        """Return ``(infer_like, objects, infer_name)`` for an inference or a fit result.
+
+        A fit result returns its analyzer, set to the best fit, with the
+        private objects it was fitted on.
+        """
+
+        if target in self._spec['results']:
+            if target not in self._results:
+                raise ValueError(
+                    f'result {target!r} must be re-run after restart; its summary is kept '
+                    'but its sample is not'
+                )
+            held = self._results[target]
+            analyzer = held['analyzer']
+            analyzer.at_par(analyzer.par_truth)
+            return analyzer, held['objects'], self._spec['results'][target]['infer']
+        self._require('infers', target)
+
+        return self._infer(target), self._objects, target
+
+    def _energy_grid(self, unit_names, objects):
+        """Return a log grid (keV) over the noticed channels of ``unit_names``."""
+
+        if not unit_names:
+            low, high = _BARE_MODEL_RANGE
+        else:
+            edges = np.concatenate(
+                [np.asarray(objects['data_units'][u].rsp_chbin).ravel() for u in unit_names]
+            )
+            low, high = float(np.min(edges)), float(np.max(edges))
+
+        return np.logspace(np.log10(low), np.log10(high), 300)
+
+    def _model_figure(self, target, style):
+        """Return a ``build_figure(ploter)`` callable drawing the models of ``target``."""
+
+        if target in self._spec['models']:
+            entries = [(self._objects['models'][target], self._energy_grid([], None))]
+        else:
+            _, objects, infer = self._fit_target(target)
+            entries = []
+            for data_name, model_name in self._spec['infers'][infer]['pairs']:
+                grid = self._energy_grid(self._spec['data'][data_name], objects)
+                entries.append((objects['models'][model_name], grid))
+
+        def build_figure(ploter):
+
+            builder = Plot.model(ploter=ploter, style=style)
+            for model, grid in entries:
+                builder.add_model(model, E=grid)
+
+            return builder.get_fig()
+
+        return build_figure
+
+    def plot(self, target, kind='spectrum', style='CE'):
+        """Draw a figure and save it as PDF, PNG, HTML and JSON under ``figures/``.
+
+        Args:
+            target: For ``kind='data'`` a data container or unit; for
+                ``'spectrum'`` an inference (current values) or a fit result
+                (best fit); for ``'model'`` a model, an inference or a fit
+                result.
+            kind: ``'data'``, ``'spectrum'`` or ``'model'``.
+            style: ``data``: CC, CE; ``spectrum``: CC, CE, NE, Fv, ENE, vFv,
+                EENE; ``model``: NE, Fv, ENE, vFv, EENE, NoU.
+
+        Returns:
+            Envelope whose result names the ``png``; ``files`` lists all four.
+        """
+
+        if kind not in _PLOT_STYLES:
+            raise ValueError(f'kind should be one of {tuple(_PLOT_STYLES)}, got {kind!r}')
+        if style not in _PLOT_STYLES[kind]:
+            raise ValueError(f'style for kind {kind!r} should be one of {_PLOT_STYLES[kind]}')
+
+        if kind == 'data':
+            if target in self._spec['data_units']:
+                obj = self._objects['data_units'][target]
+            else:
+                self._require('data', target)
+                obj = self._objects['data'][target]
+            draw = Plot.dataunit if isinstance(obj, DataUnit) else Plot.data
+
+            def build_figure(ploter):
+
+                return draw(obj, ploter=ploter, style=style)
+
+        elif kind == 'spectrum':
+            analyzer = self._fit_target(target)[0]
+
+            def build_figure(ploter):
+
+                return Plot.infer(analyzer, ploter=ploter, style=style)
+
+        else:
+            build_figure = self._model_figure(target, style)
+
+        stem = os.path.join(self._workdir, 'figures', f'{target}_{kind}_{style}')
+        files = render(build_figure, stem)
+
+        return self._envelope('plot', {'png': stem + '.png'}, files=files)
 
     # ---- test and internal accessors ----
 
