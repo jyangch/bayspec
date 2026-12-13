@@ -512,6 +512,11 @@ class Session:
 
         with self._mutex:
             self._check_new_name(name, 'data_units')
+            if rsp is not None and arf is not None:
+                raise ValueError(
+                    'rsp already includes the effective area, so bayspec would ignore arf; '
+                    'pass the matrix as rmf together with arf, or drop arf'
+                )
             files = {'src': src, 'bkg': bkg, 'rsp': rsp, 'rmf': rmf, 'arf': arf}
             entry = {k: self._resolve_path(v) for k, v in files.items() if v is not None}
             entry['hashes'] = {k: hash_file(split_row_suffix(v)[0]) for k, v in entry.items()}

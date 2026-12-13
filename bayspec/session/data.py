@@ -135,13 +135,25 @@ def _stem(path):
 
 
 def _pair_group(src, rows):
-    """Build the pairing group for one source spectrum row."""
+    """Build the pairing group for one source spectrum row.
+
+    ``RESPFILE`` goes to ``rmf`` when the spectrum also names an
+    ``ANCRFILE`` or the file is a redistribution matrix (``.rmf``); bayspec
+    ignores ``arf`` next to ``rsp``, so pairing an RMF as ``rsp`` would
+    silently drop the effective area.
+    """
 
     group = {'src': src['path'], 'bkg': None, 'rsp': None, 'rmf': None, 'arf': None}
     group['pha2_rows'] = src['rows']
     folder = os.path.dirname(src['path'])
 
-    linked = {'bkg': src['backfile'], 'rsp': src['respfile'], 'arf': src['ancrfile']}
+    roles = {row['path']: row['role'] for row in rows}
+    response = None
+    if src['respfile']:
+        response = os.path.join(folder, src['respfile'])
+    is_rmf = src['ancrfile'] or roles.get(split_row_suffix(response or '')[0]) == 'rmf'
+    linked = {'bkg': src['backfile'], 'arf': src['ancrfile']}
+    linked['rmf' if is_rmf else 'rsp'] = src['respfile']
     linked = {k: os.path.join(folder, v) for k, v in linked.items() if v}
     if linked and all(os.path.exists(split_row_suffix(v)[0]) for v in linked.values()):
         group.update(linked)
@@ -193,6 +205,14 @@ def inspect_files(path):
         candidates = [path]
 
     rows = [row for row in (_describe_file(c) for c in candidates) if row is not None]
+    backfiles = {
+        split_row_suffix(os.path.join(os.path.dirname(row['path']), row['backfile']))[0]
+        for row in rows
+        if row['role'] == 'src' and row['backfile']
+    }
+    for row in rows:
+        if row['role'] == 'src' and row['path'] in backfiles:
+            row['role'] = 'bkg'
     groups = [_pair_group(row, rows) for row in rows if row['role'] == 'src']
 
     return {'files': rows, 'groups': groups}
