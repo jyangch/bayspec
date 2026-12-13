@@ -826,29 +826,52 @@ class Session:
 
         return []
 
-    def export_spec(self, path):
-        """Write the current snapshot to ``path`` (relative paths: workdir)."""
+    def _export_target(self, path, extension, overwrite):
+        """Resolve an export path and refuse to clobber files outside the workdir.
+
+        Raises:
+            ValueError: If the extension is not ``extension``, or the file
+                exists outside the workdir and ``overwrite`` is false.
+        """
 
         target = self._resolve_path(path, must_exist=False)
+        if not target.endswith(extension):
+            raise ValueError(f'export path should end in {extension}, got {target}')
+        workdir = os.path.realpath(self._workdir)
+        inside = os.path.commonpath([os.path.realpath(target), workdir]) == workdir
+        if os.path.exists(target) and not inside and not overwrite:
+            raise ValueError(f'{target} already exists; pass overwrite=true to replace it')
         os.makedirs(os.path.dirname(target), exist_ok=True)
+
+        return target
+
+    def export_spec(self, path, overwrite=False):
+        """Write the current snapshot to a ``.json`` file (relative paths: workdir).
+
+        Args:
+            path: Target file.
+            overwrite: Replace an existing file outside the workdir.
+        """
+
+        target = self._export_target(path, '.json', overwrite)
         with open(target, 'w') as f:
             json.dump(self._spec, f, indent=4)
 
         return self._envelope('export_spec', {'path': target}, files=[target])
 
-    def export_script(self, path=None):
+    def export_script(self, path=None, overwrite=False):
         """Write the session as a standalone bayspec script.
 
         Args:
-            path: Target file, default ``exports/fit_script.py`` in the workdir.
+            path: Target ``.py`` file, default ``exports/fit_script.py`` in the workdir.
+            overwrite: Replace an existing file outside the workdir.
 
         Returns:
             Envelope whose ``files`` holds the script path.
         """
 
         self._require_healthy()
-        target = self._resolve_path(path or 'exports/fit_script.py', must_exist=False)
-        os.makedirs(os.path.dirname(target), exist_ok=True)
+        target = self._export_target(path or 'exports/fit_script.py', '.py', overwrite)
         with open(target, 'w') as f:
             f.write(spec_to_script(self._spec))
 

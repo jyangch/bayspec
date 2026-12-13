@@ -353,16 +353,24 @@ def build_server(workdir=None, root_dir=None):
     # ---- export ----
 
     @tool(WRITING)
-    def bayspec_export_script(path: str | None = None) -> Any:
-        """Write the session as a standalone bayspec Python script (default exports/fit_script.py)."""
+    def bayspec_export_script(path: str | None = None, overwrite: bool = False) -> Any:
+        """Write the session as a standalone bayspec Python script (default exports/fit_script.py).
 
-        return _call(holder.require().export_script, path)
+        An existing file outside the workdir is only replaced with overwrite=true;
+        set it only after the user confirms.
+        """
+
+        return _call(holder.require().export_script, path, overwrite=overwrite)
 
     @tool(WRITING)
-    def bayspec_export_spec(path: str) -> Any:
-        """Save the session snapshot (JSON) to a file, e.g. to share it or open it in BaySpec App."""
+    def bayspec_export_spec(path: str, overwrite: bool = False) -> Any:
+        """Save the session snapshot to a .json file, e.g. to share it or open it in BaySpec App.
 
-        return _call(holder.require().export_spec, path)
+        An existing file outside the workdir is only replaced with overwrite=true;
+        set it only after the user confirms.
+        """
+
+        return _call(holder.require().export_spec, path, overwrite=overwrite)
 
     @tool(DESTRUCTIVE)
     def bayspec_import_spec(path: str) -> Any:
