@@ -101,16 +101,17 @@ def make_init(name):
 
         for pl, pr in self.asmodel.parameters.items():
             if pr.free:
-                value = pr.value
-                min_value = pr.min_value
-                max_value = pr.max_value
+                value = float(pr.value)
+                min_value = None if pr.min_value is None else float(pr.min_value)
+                max_value = None if pr.max_value is None else float(pr.max_value)
                 if pr.is_normalization and pl != 'NH':
                     if min_value is None or min_value == 0:
                         min_value = value / 1e5
                     if max_value is None:
                         max_value = value * 1e5
+                    log_value, log_min, log_max = np.log10([value, min_value, max_value])
                     self.params[f'log{pl}'] = Par(
-                        np.log10(value), unif(np.log10(min_value), np.log10(max_value))
+                        float(log_value), unif(float(log_min), float(log_max))
                     )
                 else:
                     default_min, default_max = (

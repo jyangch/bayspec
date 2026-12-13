@@ -212,7 +212,7 @@ def _maybe_inline_image(figwrap: Any, basename: str) -> Image | None:
     try:
         if figwrap.plotter == 'plotly':
             figwrap.fig.write_image(png_path, format='png')
-        elif figwrap.plotter == 'matplotlib':
+        elif figwrap.plotter in ('matplotlib', 'cornerpy'):
             figwrap.fig.savefig(png_path, dpi=150, bbox_inches='tight')
             # defense-in-depth: bayspec's Figure.save() already closes the
             # figure on PDF write, but we may have written the PNG first or
@@ -1249,7 +1249,7 @@ def plot_corner(
     ploter: CornerPloter = 'plotly',
     inline: bool = False,
 ) -> list[Any] | dict[str, Any]:
-    """Corner plot of posterior samples. `ploter` is 'plotly', 'matplotlib', or 'getdist'.
+    """Corner plot of posterior samples. `ploter` is 'plotly', 'cornerpy', or 'getdist'.
 
     **Naming convention**: pass `save='{savepath}/corner'` (matches
     examples/quickstart.py).
