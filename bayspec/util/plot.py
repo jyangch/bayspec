@@ -18,7 +18,6 @@ import warnings
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
-from plotly import colors as plotly_colors
 import plotly.graph_objs as go
 from plotly.subplots import make_subplots
 
@@ -33,16 +32,142 @@ from ..model.model import Model
 from .corner import SIGMA_LEVELS, _parse_levels, corner_plotly
 from .tools import json_dump
 
+_COLORS = (
+    '#2166AC',
+    '#B2182B',
+    '#E08214',
+    '#01665E',
+    '#762A83',
+    '#4393C3',
+    '#8C510A',
+    '#C51B7D',
+    '#253494',
+    '#66A61E',
+    '#F46D43',
+    '#5E4FA2',
+    '#44AA99',
+    '#B35806',
+    '#DE77AE',
+    '#5AAE61',
+    '#A6761D',
+    '#9970AB',
+    '#1B7837',
+    '#D6604D',
+    '#882255',
+    '#999933',
+    '#737373',
+    '#CC6677',
+)
+
+_PLT_RCPARAMS = {
+    'font.family': 'sans-serif',
+    'font.sans-serif': ['Arial', 'Helvetica'],
+    'font.size': 7,
+    'font.weight': 'normal',
+    'text.color': '0.20',
+    'text.usetex': False,
+    'text.antialiased': True,
+    'mathtext.fontset': 'custom',
+    'mathtext.rm': 'Arial',
+    'mathtext.it': 'Arial:italic',
+    'mathtext.bf': 'Arial:bold',
+    'mathtext.fallback': 'stixsans',
+    'figure.dpi': 300,
+    'figure.facecolor': 'white',
+    'figure.titlesize': 7,
+    'figure.titleweight': 'normal',
+    'axes.spines.top': True,
+    'axes.spines.right': True,
+    'axes.spines.bottom': True,
+    'axes.spines.left': True,
+    'axes.facecolor': 'white',
+    'axes.edgecolor': '0.15',
+    'axes.linewidth': 0.55,
+    'axes.grid': False,
+    'axes.axisbelow': True,
+    'axes.labelcolor': '0.30',
+    'axes.labelsize': 7,
+    'axes.labelweight': 'normal',
+    'axes.labelpad': 4,
+    'axes.titlesize': 7,
+    'axes.titleweight': 'normal',
+    'axes.titlelocation': 'center',
+    'axes.titlepad': 4,
+    'axes.unicode_minus': True,
+    'axes.formatter.use_mathtext': True,
+    'axes.prop_cycle': mpl.cycler(color=_COLORS[:8]),
+    'xtick.color': '0.15',
+    'ytick.color': '0.15',
+    'xtick.labelcolor': '0.30',
+    'ytick.labelcolor': '0.30',
+    'xtick.labelsize': 6.5,
+    'ytick.labelsize': 6.5,
+    'xtick.direction': 'in',
+    'ytick.direction': 'in',
+    'xtick.major.size': 3,
+    'ytick.major.size': 3,
+    'xtick.minor.size': 1.5,
+    'ytick.minor.size': 1.5,
+    'xtick.major.width': 0.5,
+    'ytick.major.width': 0.5,
+    'xtick.minor.width': 0.35,
+    'ytick.minor.width': 0.35,
+    'xtick.major.pad': 3,
+    'ytick.major.pad': 3,
+    'xtick.top': True,
+    'ytick.right': True,
+    'lines.linewidth': 0.5,
+    'lines.markeredgewidth': 0.5,
+    'lines.solid_capstyle': 'butt',
+    'lines.antialiased': True,
+    'errorbar.capsize': 0,
+    'patch.linewidth': 0.5,
+    'patch.antialiased': True,
+    'legend.fontsize': 6.5,
+    'legend.title_fontsize': 6.5,
+    'legend.labelcolor': '0.30',
+    'legend.frameon': False,
+    'legend.handlelength': 1.5,
+    'legend.handletextpad': 0.5,
+    'legend.borderaxespad': 0.5,
+    'legend.labelspacing': 0.36,
+    'pdf.fonttype': 42,
+    'ps.fonttype': 42,
+    'savefig.dpi': 500,
+    'savefig.facecolor': 'white',
+    'savefig.transparent': False,
+    'savefig.bbox': 'tight',
+    'savefig.pad_inches': 0.1,
+}
+
+_STYLE = {
+    'CC': ('ctsrate', 'Counts/s/channel'),
+    'CE': ('ctsspec', 'Counts/s/keV'),
+    'NE': ('phtspec', 'Photons/cm2/s/keV'),
+    'Fv': ('flxspec', 'erg/cm2/s/keV'),
+    'ENE': ('flxspec', 'erg/cm2/s/keV'),
+    'vFv': ('ergspec', 'erg/cm2/s'),
+    'EENE': ('ergspec', 'erg/cm2/s'),
+    'NoU': ('nouspec', 'Dimensionless'),
+}
+_CTS_STYLES = ('CC', 'CE')
+_ADD_STYLES = ('NE', 'Fv', 'ENE', 'vFv', 'EENE')
+_FIT_STYLES = (*_CTS_STYLES, *_ADD_STYLES)
+_MODEL_STYLES = (*_ADD_STYLES, 'NoU')
+
+_AT_PAR = {
+    'best': 'par_best',
+    'best-ci': 'par_best_ci',
+    'median': 'par_median',
+    'mean': 'par_mean',
+    'truth': 'par_truth',
+}
+
 
 def apply_plt_rcparams():
-    """Apply the shared BaySpec matplotlib style (STIX serif fonts, PDF/PS-safe fonttype)."""
+    """Apply the shared BaySpec paper matplotlib style (Arial sans-serif, PDF/PS-safe)."""
 
-    mpl.rcParams['font.family'] = 'serif'
-    mpl.rcParams['font.serif'] = ['STIX Two Text']
-    mpl.rcParams['mathtext.fontset'] = 'stix'
-    mpl.rcParams['font.size'] = 12
-    mpl.rcParams['pdf.fonttype'] = 42
-    mpl.rcParams['ps.fonttype'] = 42
+    mpl.rcParams.update(_PLT_RCPARAMS)
 
 
 def apply_plt_legend(ax, inline_max=8, max_rows=40):
@@ -74,40 +199,6 @@ def apply_plt_legend(ax, inline_max=8, max_rows=40):
         borderaxespad=0.0,
         frameon=False,
     )
-
-
-_COLORS = (
-    plotly_colors.qualitative.Plotly
-    + plotly_colors.qualitative.D3
-    + plotly_colors.qualitative.G10
-    + plotly_colors.qualitative.T10
-    + plotly_colors.qualitative.Alphabet
-)
-
-# display style -> (spectrum quantity used in attribute names, y-axis label)
-_STYLE = {
-    'CC': ('ctsrate', 'Counts/s/channel'),
-    'CE': ('ctsspec', 'Counts/s/keV'),
-    'NE': ('phtspec', 'Photons/cm2/s/keV'),
-    'Fv': ('flxspec', 'erg/cm2/s/keV'),
-    'ENE': ('flxspec', 'erg/cm2/s/keV'),
-    'vFv': ('ergspec', 'erg/cm2/s'),
-    'EENE': ('ergspec', 'erg/cm2/s'),
-    'NoU': ('nouspec', 'Dimensionless'),
-}
-_CTS_STYLES = ('CC', 'CE')
-_ADD_STYLES = ('NE', 'Fv', 'ENE', 'vFv', 'EENE')
-_FIT_STYLES = (*_CTS_STYLES, *_ADD_STYLES)
-_MODEL_STYLES = (*_ADD_STYLES, 'NoU')
-
-# at_par -> analyzer attribute holding that parameter point
-_AT_PAR = {
-    'best': 'par_best',
-    'best-ci': 'par_best_ci',
-    'median': 'par_median',
-    'mean': 'par_mean',
-    'truth': 'par_truth',
-}
 
 
 def _color_to_rgba(color, opacity=1.0):
@@ -145,7 +236,7 @@ def _find_range_index(mean, value_range):
 
 
 def _create_mpl_axes():
-    """Create a single-axis matplotlib figure in the shared style; return ``(fig, ax)``."""
+    """Create a styled single-axis matplotlib figure and return ``(fig, ax)``."""
 
     apply_plt_rcparams()
     fig = plt.figure(figsize=(7, 6))
@@ -154,16 +245,14 @@ def _create_mpl_axes():
     return fig, fig.add_subplot(gs[0, 0])
 
 
-def _style_axes(ax, labelbottom=True):
+def _apply_axes_ticks(ax, labelbottom=True):
     """Apply the shared inward, mirrored minor-tick style to ``ax``."""
 
     ax.minorticks_on()
     ax.xaxis.set_ticks_position('both')
     ax.yaxis.set_ticks_position('both')
-    ax.tick_params(axis='x', which='both', direction='in', labelcolor='k', colors='k')
-    ax.tick_params(axis='y', which='both', direction='in', labelcolor='k', colors='k')
-    ax.tick_params(axis='x', which='both', labeltop=False, labelbottom=labelbottom)
-    ax.tick_params(axis='y', which='both', labelleft=True, labelright=False)
+    ax.tick_params(axis='x', which='both', direction='in', labeltop=False, labelbottom=labelbottom)
+    ax.tick_params(axis='y', which='both', direction='in', labelleft=True, labelright=False)
 
 
 def _apply_plotly_layout(fig, height=600):
@@ -241,7 +330,7 @@ class Plot:
             ax.set_yscale('log')
             ax.set_xlabel('Channel')
             ax.set_ylabel('Counts')
-            _style_axes(ax)
+            _apply_axes_ticks(ax)
 
         fig_data = {'spec': {'x': x, 'y': y, 'y_e': y_e}}
 
@@ -298,7 +387,7 @@ class Plot:
             ax.set_xlabel('Channel energy (keV)')
             ax.set_ylabel('Photon energy (keV)')
             fig.colorbar(contour, orientation='vertical')
-            _style_axes(ax)
+            _apply_axes_ticks(ax)
 
         fig_data = {'resp': {'x': x, 'y': y, 'z': z}}
 
@@ -350,7 +439,7 @@ class Plot:
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Photon energy (keV)')
-            _style_axes(ax)
+            _apply_axes_ticks(ax)
 
         fig_data = {'resp': {'x': x, 'y': y}}
 
@@ -401,7 +490,7 @@ class Plot:
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Channel energy (keV)')
-            _style_axes(ax)
+            _apply_axes_ticks(ax)
 
         fig_data = {'resp': {'x': x, 'y': y}}
 
@@ -494,7 +583,7 @@ class Plot:
             ax.set_yscale('log')
             ax.set_xlabel('Energy (keV)')
             ax.set_ylabel(ylabel)
-            _style_axes(ax)
+            _apply_axes_ticks(ax)
             apply_plt_legend(ax)
 
         return Figure(fig, fig_data, ploter)
@@ -593,7 +682,7 @@ class Plot:
             ax.set_yscale('log')
             ax.set_xlabel('Energy (keV)')
             ax.set_ylabel(ylabel)
-            _style_axes(ax)
+            _apply_axes_ticks(ax)
             apply_plt_legend(ax)
 
         return Figure(fig, fig_data, ploter)
@@ -625,7 +714,7 @@ class Plot:
         return modelplot
 
     @staticmethod
-    def _fit_figure(names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter):
+    def _build_fit_figure(names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter):
         """Draw data, model and sigma residuals per data unit on a two-panel figure.
 
         The top panel spans the finite positive observed values, or the model
@@ -763,13 +852,13 @@ class Plot:
             ax1.set_ylabel(ylabel)
             if y_range is not None:
                 ax1.set_ylim(y_range)
-            _style_axes(ax1, labelbottom=False)
+            _apply_axes_ticks(ax1, labelbottom=False)
             apply_plt_legend(ax1)
             ax2.axhline(0, c='grey', lw=1, ls='--')
             ax2.set_xlabel('Energy (keV)')
             ax2.set_ylabel('Sigma')
             ax2.set_ylim([-3.49, 3.49])
-            _style_axes(ax2)
+            _apply_axes_ticks(ax2)
 
         return Figure(fig, fig_data, ploter)
 
@@ -803,7 +892,6 @@ class Plot:
         x_le = [chw / 2 for chw in cls.data.rsp_chbin_width]
         x_he = [chw / 2 for chw in cls.data.rsp_chbin_width]
 
-        # counts styles compare net data with the folded model; others the unfolded data with the model
         if style in _CTS_STYLES:
             y = getattr(cls.data, f'net_{quantity}')
             y_e = getattr(cls.data, f'net_{quantity}_error')
@@ -814,7 +902,9 @@ class Plot:
             mo_y = getattr(cls, f'{quantity}_at_rsp')
         res_y = [(oi - mi) / si for oi, mi, si in zip(y, mo_y, y_e, strict=True)]
 
-        return Plot._fit_figure(cls.data.names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter)
+        return Plot._build_fit_figure(
+            cls.data.names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter
+        )
 
     @staticmethod
     def emcee_walker(cls):
@@ -851,6 +941,7 @@ class Plot:
             )
 
         nparams = params_sample.shape[2]
+        apply_plt_rcparams()
         fig, axes = plt.subplots(nparams, figsize=(10, 2 * nparams), sharex='all')
         if nparams == 1:
             axes = [axes]
@@ -860,7 +951,7 @@ class Plot:
             ax.set_xlim(0, params_sample.shape[0])
             ax.set_ylabel(cls.free_plabels[i])
             ax.yaxis.set_label_coords(-0.1, 0.5)
-            _style_axes(ax)
+            _apply_axes_ticks(ax)
         axes[-1].set_xlabel('step number')
 
         fig_data = None
@@ -941,7 +1032,9 @@ class Plot:
             mo_y = getattr(cls, f'model_{re_prefix}{quantity}')
             res_y = getattr(cls, f'{re_prefix}residual')
 
-        return Plot._fit_figure(cls.data_names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter)
+        return Plot._build_fit_figure(
+            cls.data_names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter
+        )
 
     @staticmethod
     def _overlay_mpl(axes, median, error, truth, y_mark, lw, size, zorder=None):
@@ -1033,10 +1126,7 @@ class Plot:
         data = cls.param_sample
         weights = np.ones(data.shape[0], dtype=float) / data.shape[0]
 
-        # a non-converged, boundary-pinned posterior can collapse to a near-delta
-        # cloud with fewer (distinct) samples than parameters, which corner/getdist
-        # cannot plot (they assert n_samples >= n_dims). skip with a placeholder so
-        # a batch loop survives the bad fit instead of crashing on the plot.
+        # corner/getdist require nsample > ndim and non-zero span; return a placeholder instead of crashing
         nsample, ndim = data.shape
         if nsample <= ndim or np.any(np.ptp(data, axis=0) == 0):
             warnings.warn(
@@ -1047,9 +1137,7 @@ class Plot:
             )
             fig = plt.figure(figsize=(4, 4))
             fig.text(0.5, 0.5, 'degenerate posterior\nno corner plot', ha='center', va='center')
-            # tag as matplotlib (not the requested backend) so Figure.save uses
-            # fig.savefig: the placeholder is a plain matplotlib figure and has no
-            # plotly/getdist export method.
+            # tag as matplotlib so Figure.save uses savefig on this plain placeholder figure
             return Figure(fig, None, 'matplotlib')
 
         plabels = cls.free_indexed_plabels
@@ -1227,7 +1315,7 @@ class ModelPlot:
             self.ax.set_ylabel(ylabel)
             if yrange is not None:
                 self.ax.set_ylim(yrange)
-            _style_axes(self.ax)
+            _apply_axes_ticks(self.ax)
 
         self.fig_data = {}
 
@@ -1432,7 +1520,7 @@ class Figure:
             self.fig.write_html(f'{fname}.html', include_plotlyjs='cdn')
             self.fig.write_image(f'{fname}.pdf')
         elif self.plotter == 'matplotlib' or self.plotter == 'cornerpy':
-            self.fig.savefig(f'{fname}.pdf', dpi=300, bbox_inches='tight', pad_inches=0.1)
+            self.fig.savefig(f'{fname}.pdf', bbox_inches='tight', pad_inches=0.1)
             plt.close(self.fig)
         elif self.plotter == 'getdist':
             self.fig.export(f'{fname}.pdf')
