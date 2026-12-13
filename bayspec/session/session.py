@@ -60,6 +60,45 @@ _PLOT_STYLES = MappingProxyType(
 _BARE_MODEL_RANGE = (1.0, 1e4)  # keV, grid for a model drawn without data
 
 
+def resolve_path(path, base_dir, root_dir=None, must_exist=True):
+    """Resolve a user path, keeping any ``:ii`` row suffix.
+
+    ``~`` is expanded and relative paths are taken from ``base_dir``.
+
+    Args:
+        path: Path as the user wrote it.
+        base_dir: Directory relative paths start from.
+        root_dir: Real path every resolved path must stay inside, or ``None``.
+        must_exist: Require the file or directory to exist.
+
+    Returns:
+        The absolute path, with the row suffix re-attached.
+
+    Raises:
+        FileNotFoundError: If ``must_exist`` and the path is missing.
+        ValueError: If the path leaves ``root_dir``.
+    """
+
+    file_path, row = split_row_suffix(str(path))
+    file_path = os.path.expanduser(file_path)
+    if not os.path.isabs(file_path):
+        file_path = os.path.join(base_dir, file_path)
+    file_path = os.path.abspath(file_path)
+
+    if root_dir is not None:
+        # realpath on both sides: macOS reports /var as /private/var
+        real = os.path.realpath(file_path)
+        if real != root_dir and not real.startswith(root_dir + os.sep):
+            raise ValueError(
+                f'path {file_path} is outside the allowed root {root_dir}; '
+                'start the server with a wider --root-dir'
+            )
+    if must_exist and not os.path.exists(file_path):
+        raise FileNotFoundError(2, 'No such file or directory', file_path)
+
+    return file_path if row is None else f'{file_path}:{row}'
+
+
 class Session:
     """A fitting session bound to one working directory.
 
@@ -113,10 +152,10 @@ class Session:
                 snapshot cannot be rebuilt (e.g. a data file changed).
         """
 
-        workdir = os.path.abspath(os.path.expanduser(str(workdir)))
+        root_dir = None if root_dir is None else os.path.realpath(os.path.expanduser(root_dir))
+        workdir = resolve_path(workdir, os.getcwd(), root_dir, must_exist=False)
         for sub in ('', 'figures', 'exports', 'results'):
             os.makedirs(os.path.join(workdir, sub), exist_ok=True)
-        root_dir = None if root_dir is None else os.path.realpath(os.path.expanduser(root_dir))
 
         lock_fd = os.open(os.path.join(workdir, '.lock'), os.O_RDWR | os.O_CREAT, 0o644)
         try:
@@ -275,30 +314,9 @@ class Session:
             raise ValueError(f'unknown {kind[:-1].replace("_", " ")} {name!r}; known: {known}')
 
     def _resolve_path(self, path, must_exist=True):
-        """Resolve a user path against the workdir, keeping any ``:ii`` row suffix.
+        """Resolve a user path against the workdir (see :func:`resolve_path`)."""
 
-        Raises:
-            FileNotFoundError: If ``must_exist`` and the file is missing.
-            ValueError: If the path leaves the allowed root directory.
-        """
-
-        file_path, row = split_row_suffix(str(path))
-        file_path = os.path.expanduser(file_path)
-        if not os.path.isabs(file_path):
-            file_path = os.path.join(self._workdir, file_path)
-        file_path = os.path.abspath(file_path)
-
-        if self._root_dir is not None:
-            real = os.path.realpath(file_path)
-            if real != self._root_dir and not real.startswith(self._root_dir + os.sep):
-                raise ValueError(
-                    f'path {file_path} is outside the allowed root {self._root_dir}; '
-                    'start the server with a wider --root-dir'
-                )
-        if must_exist and not os.path.exists(file_path):
-            raise FileNotFoundError(2, 'No such file or directory', file_path)
-
-        return file_path if row is None else f'{file_path}:{row}'
+        return resolve_path(path, self._workdir, self._root_dir, must_exist)
 
     # ---- read-only operations ----
 
