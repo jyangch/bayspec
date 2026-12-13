@@ -6,4 +6,6 @@ This subpackage never imports ``mcp``; ``bayspec/__init__.py`` does not
 import it either, so ``import bayspec`` stays unaffected.
 """
 
-__all__ = []
+from .session import Session
+
+__all__ = ['Session']

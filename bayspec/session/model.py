@@ -374,3 +374,63 @@ def apply_links(models, units, groups):
     for pars in resolved:
         for other in pars[1:]:
             pars[0].link(other)
+
+
+def canonical_address(models, units, address, cfg=False):
+    """Return ``address`` with its label replaced by bayspec's exact label.
+
+    Args:
+        models: Mapping of session model names to Model objects.
+        units: Mapping of session data-unit names to DataUnit objects.
+        address: Address as typed by the user (labels may be loose).
+        cfg: Resolve a config label instead of a parameter label.
+
+    Raises:
+        ValueError: If the address does not resolve.
+    """
+
+    kind, name, component, label = parse_address(address)
+    if cfg:
+        exact = match_label(label, _component(models, name, component).config)
+    else:
+        exact = _label_of(models, units, address)
+
+    return f'{name}/{exact}' if kind == 'data' else f'{name}/{component}/{exact}'
+
+
+def list_param_addresses(models, units, model_names=None, unit_names=None):
+    """Map every reachable ``Par`` to its first canonical address.
+
+    Args:
+        models: Mapping of session model names to Model objects.
+        units: Mapping of session data-unit names to DataUnit objects.
+        model_names: Restrict to these models (default all).
+        unit_names: Restrict to these units (default all).
+
+    Returns:
+        List of ``(address, Par)`` in model then unit order, one entry per
+        distinct ``Par`` (shared or linked instances appear once).
+    """
+
+    seen, rows = set(), []
+    for name in models if model_names is None else model_names:
+        for component, params in models[name].pdicts.items():
+            for label, par in params.items():
+                if id(par) not in seen:
+                    seen.add(id(par))
+                    rows.append((f'{name}/{component}/{label}', par))
+    for name in units if unit_names is None else unit_names:
+        for label, par in units[name].params.items():
+            if id(par) not in seen:
+                seen.add(id(par))
+                rows.append((f'{name}/{label}', par))
+
+    return rows
+
+
+def expr_names(expr):
+    """Return the set of names used in a model expression."""
+
+    return {
+        node.id for node in ast.walk(ast.parse(expr, mode='eval')) if isinstance(node, ast.Name)
+    }
