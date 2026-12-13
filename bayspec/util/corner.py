@@ -16,6 +16,7 @@ from scipy.ndimage import gaussian_filter
 from .tools import validate_scalar
 
 SIGMA_LEVELS = tuple(1.0 - np.exp(-0.5 * np.array([1, 2]) ** 2))
+_DEFAULT_COLOR = '#2166AC'
 
 
 def _parse_input(xs):
@@ -213,7 +214,9 @@ def _add_hist2d(fig, row, col, x, y, edges, weights, smooth, levels, color, labe
         np.pad(hist, 1, mode='edge'), 1, mode='constant', constant_values=hist.min()
     )
     red, green, blue, _ = to_rgba(color)
-    fill = f'rgba({255 * red:.0f}, {255 * green:.0f}, {255 * blue:.0f}, 0.3)'
+    # cap innermost stacked opacity near 0.70 across level counts so crosshairs stay visible
+    alpha = min(0.45, 1.0 - 0.30 ** (1.0 / len(heights)))
+    fill = f'rgba({255 * red:.0f}, {255 * green:.0f}, {255 * blue:.0f}, {alpha:.3f})'
 
     for height in heights:
         fig.add_trace(
@@ -288,7 +291,7 @@ def corner_plotly(
     if labels is None:
         labels = [f'label{i}' for i in range(nparam)]
     if color is None:
-        color = '#08519c'
+        color = _DEFAULT_COLOR
 
     for x, (low, upp), label in zip(xs, ranges, labels, strict=True):
         if not low < upp:

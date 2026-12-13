@@ -35,8 +35,8 @@ from .tools import json_dump
 _COLORS = (
     '#2166AC',
     '#B2182B',
-    '#E08214',
     '#01665E',
+    '#E08214',
     '#762A83',
     '#4393C3',
     '#8C510A',
@@ -140,6 +140,22 @@ _PLT_RCPARAMS = {
     'savefig.pad_inches': 0.1,
 }
 
+_CORNERPY_RCPARAMS = {
+    'font.size': 11,
+    'axes.labelsize': 11,
+    'axes.titlesize': 11,
+    'axes.linewidth': 0.85,
+    'xtick.labelsize': 9.5,
+    'ytick.labelsize': 9.5,
+    'xtick.major.size': 4.5,
+    'ytick.major.size': 4.5,
+    'xtick.minor.size': 2.2,
+    'ytick.minor.size': 2.2,
+    'xtick.major.width': 0.75,
+    'ytick.major.width': 0.75,
+    'lines.linewidth': 0.85,
+}
+
 _STYLE = {
     'CC': ('ctsrate', 'Counts/s/channel'),
     'CE': ('ctsspec', 'Counts/s/keV'),
@@ -239,7 +255,7 @@ def _create_mpl_axes():
     """Create a styled single-axis matplotlib figure and return ``(fig, ax)``."""
 
     apply_plt_rcparams()
-    fig = plt.figure(figsize=(7, 6))
+    fig = plt.figure(figsize=(3.5, 3.0))
     gs = fig.add_gridspec(1, 1, wspace=0, hspace=0)
 
     return fig, fig.add_subplot(gs[0, 0])
@@ -325,7 +341,7 @@ class Plot:
         elif ploter == 'matplotlib':
             fig, ax = _create_mpl_axes()
             ax.errorbar(
-                x, y, yerr=y_e, fmt='-', lw=1.0, color=Plot.colors[0], elinewidth=1.0, capsize=0
+                x, y, yerr=y_e, fmt='-', lw=0.75, color=Plot.colors[0], elinewidth=0.6, capsize=0
             )
             ax.set_yscale('log')
             ax.set_xlabel('Channel')
@@ -435,7 +451,7 @@ class Plot:
 
         elif ploter == 'matplotlib':
             fig, ax = _create_mpl_axes()
-            ax.plot(x, y, lw=1.0, color=Plot.colors[0])
+            ax.plot(x, y, lw=0.8, color=Plot.colors[0])
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Photon energy (keV)')
@@ -486,7 +502,7 @@ class Plot:
 
         elif ploter == 'matplotlib':
             fig, ax = _create_mpl_axes()
-            ax.plot(x, y, lw=1.0, color=Plot.colors[0])
+            ax.plot(x, y, lw=0.8, color=Plot.colors[0])
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Channel energy (keV)')
@@ -575,7 +591,7 @@ class Plot:
                     yerr=fig_data[part]['y_e'],
                     fmt='none',
                     ecolor=Plot.colors[i],
-                    elinewidth=1.0,
+                    elinewidth=0.6,
                     capsize=0,
                     label=label,
                 )
@@ -662,7 +678,7 @@ class Plot:
                     yerr=y_e[i],
                     fmt='none',
                     ecolor=color,
-                    elinewidth=0.8,
+                    elinewidth=0.6,
                     capsize=0,
                     capthick=0,
                     label=name,
@@ -757,7 +773,7 @@ class Plot:
 
         elif ploter == 'matplotlib':
             apply_plt_rcparams()
-            fig = plt.figure(figsize=(6, 7))
+            fig = plt.figure(figsize=(3.5, 4.0))
             gs = fig.add_gridspec(4, 1, wspace=0, hspace=0)
             ax1 = fig.add_subplot(gs[0:3, 0])
             ax2 = fig.add_subplot(gs[3, 0], sharex=ax1)
@@ -819,13 +835,13 @@ class Plot:
                     yerr=y_e[i],
                     fmt='none',
                     ecolor=color,
-                    elinewidth=0.8,
+                    elinewidth=0.6,
                     capsize=0,
                     capthick=0,
                     label=name,
                 )
-                ax1.plot(x[i], mo_y[i], color=color, lw=1.0)
-                ax2.scatter(x[i], res_y[i], marker='+', color=color, s=40, linewidths=0.8)
+                ax1.plot(x[i], mo_y[i], color=color, lw=0.75)
+                ax2.scatter(x[i], res_y[i], marker='+', color=color, s=12, linewidths=0.6)
 
             fig_data[name] = {
                 'obs': {'x': x[i], 'y': y[i], 'x_le': x_le[i], 'x_he': x_he[i], 'y_e': y_e[i]},
@@ -854,7 +870,7 @@ class Plot:
                 ax1.set_ylim(y_range)
             _apply_axes_ticks(ax1, labelbottom=False)
             apply_plt_legend(ax1)
-            ax2.axhline(0, c='grey', lw=1, ls='--')
+            ax2.axhline(0, c='grey', lw=0.6, ls='--')
             ax2.set_xlabel('Energy (keV)')
             ax2.set_ylabel('Sigma')
             ax2.set_ylim([-3.49, 3.49])
@@ -942,7 +958,7 @@ class Plot:
 
         nparams = params_sample.shape[2]
         apply_plt_rcparams()
-        fig, axes = plt.subplots(nparams, figsize=(10, 2 * nparams), sharex='all')
+        fig, axes = plt.subplots(nparams, figsize=(5.0, 1.1 * nparams), sharex='all')
         if nparams == 1:
             axes = [axes]
         for i in range(nparams):
@@ -1055,31 +1071,31 @@ class Plot:
 
         ndim = len(median)
         title_fmt = '$%.2f_{-%.2f}^{+%.2f}~(%.2f)$'
+        accent = _COLORS[1]
         # pass zorder only when given: zorder=None would demote the marker below the default
         lift = {} if zorder is None else {'zorder': zorder}
 
         for i in range(ndim):
             ax = axes[i, i]
-            ax.set_title(
-                title_fmt % (median[i], error[i][0], error[i][1], truth[i]), math_fontfamily='stix'
-            )
+            ax.set_title(title_fmt % (median[i], error[i][0], error[i][1], truth[i]))
             ax.errorbar(
                 median[i],
                 y_mark,
                 xerr=[[error[i][0]], [error[i][1]]],
-                fmt='or',
+                fmt='o',
+                color=accent,
                 ms=2,
-                ecolor='r',
+                ecolor=accent,
                 elinewidth=lw,
             )
 
         for yi in range(ndim):
             for xi in range(yi):
                 ax = axes[yi, xi]
-                ax.axvline(truth[xi], color='r', lw=lw, ls='-')
-                ax.axhline(truth[yi], color='r', lw=lw, ls='-')
+                ax.axvline(truth[xi], color=accent, lw=lw, ls='-')
+                ax.axhline(truth[yi], color=accent, lw=lw, ls='-')
                 ax.scatter(
-                    truth[xi], truth[yi], marker='s', color='r', s=size, linewidths=0, **lift
+                    truth[xi], truth[yi], marker='s', color=accent, s=size, linewidths=0, **lift
                 )
 
         if lift:
@@ -1135,7 +1151,7 @@ class Plot:
                 f'placeholder figure.',
                 stacklevel=2,
             )
-            fig = plt.figure(figsize=(4, 4))
+            fig = plt.figure(figsize=(3.5, 3.5))
             fig.text(0.5, 0.5, 'degenerate posterior\nno corner plot', ha='center', va='center')
             # tag as matplotlib so Figure.save uses savefig on this plain placeholder figure
             return Figure(fig, None, 'matplotlib')
@@ -1147,8 +1163,16 @@ class Plot:
         error = cls.par_error(median)
 
         if ploter == 'plotly':
+            accent = _COLORS[1]
             fig = corner_plotly(
-                data, bins=30, weights=weights, smooth1d=2, smooth=2, labels=plabels, levels=levels
+                data,
+                bins=30,
+                weights=weights,
+                color=_COLORS[0],
+                smooth1d=2,
+                smooth=2,
+                labels=plabels,
+                levels=levels,
             )
 
             for i in range(cls.free_nparams):
@@ -1164,11 +1188,11 @@ class Plot:
                             symmetric=False,
                             array=[error[i][1]],
                             arrayminus=[error[i][0]],
-                            color='#FF0092',
+                            color=accent,
                             thickness=1,
                             width=0,
                         ),
-                        marker=dict(symbol='circle', size=5, color='#FF0092'),
+                        marker=dict(symbol='circle', size=5, color=accent),
                     ),
                     row=i + 1,
                     col=i + 1,
@@ -1177,10 +1201,10 @@ class Plot:
             for yi in range(cls.free_nparams):
                 for xi in range(yi):
                     fig.add_vline(
-                        truth[xi], line_width=1, line_color='#FF0092', row=yi + 1, col=xi + 1
+                        truth[xi], line_width=1, line_color=accent, row=yi + 1, col=xi + 1
                     )
                     fig.add_hline(
-                        truth[yi], line_width=1, line_color='#FF0092', row=yi + 1, col=xi + 1
+                        truth[yi], line_width=1, line_color=accent, row=yi + 1, col=xi + 1
                     )
                     fig.add_trace(
                         go.Scatter(
@@ -1189,7 +1213,7 @@ class Plot:
                             mode='markers',
                             name=f'{plabels[xi]}&{plabels[yi]}',
                             showlegend=False,
-                            marker=dict(symbol='square', size=5, color='#FF0092'),
+                            marker=dict(symbol='square', size=5, color=accent),
                         ),
                         row=yi + 1,
                         col=xi + 1,
@@ -1208,7 +1232,13 @@ class Plot:
             contours = [0.6827, 0.9545, 0.9973] if levels is None else levels.tolist()
             mcsample.updateSettings({'contours': contours})
 
-            fig.triangle_plot(mcsample, plabels, shaded=True)
+            fig.triangle_plot(
+                mcsample,
+                plabels,
+                shaded=True,
+                contour_colors=[_COLORS[0]],
+                line_args=[{'color': _COLORS[0]}],
+            )
             Plot._overlay_mpl(
                 fig.subplots, median, error, truth, y_mark=0.05, lw=0.7, size=10, zorder=10
             )
@@ -1217,26 +1247,27 @@ class Plot:
             import corner
 
             apply_plt_rcparams()
-            fig = corner.corner(
-                data,
-                bins=30,
-                color='#08519c',
-                weights=weights,
-                labels=plabels,
-                show_titles=True,
-                use_math_text=True,
-                smooth1d=2,
-                smooth=2,
-                levels=SIGMA_LEVELS if levels is None else levels,
-                plot_datapoints=True,
-                plot_density=True,
-                plot_contours=True,
-                fill_contours=False,
-                no_fill_contours=False,
-            )
+            with mpl.rc_context(_CORNERPY_RCPARAMS):
+                fig = corner.corner(
+                    data,
+                    bins=30,
+                    color=_COLORS[0],
+                    weights=weights,
+                    labels=plabels,
+                    show_titles=True,
+                    use_math_text=True,
+                    smooth1d=2,
+                    smooth=2,
+                    levels=SIGMA_LEVELS if levels is None else levels,
+                    plot_datapoints=True,
+                    plot_density=True,
+                    plot_contours=True,
+                    fill_contours=False,
+                    no_fill_contours=False,
+                )
 
-            axes = np.array(fig.axes).reshape((cls.free_nparams, cls.free_nparams))
-            Plot._overlay_mpl(axes, median, error, truth, y_mark=0.005, lw=1, size=20)
+                axes = np.array(fig.axes).reshape((cls.free_nparams, cls.free_nparams))
+                Plot._overlay_mpl(axes, median, error, truth, y_mark=0.005, lw=1.0, size=20)
 
         fig_data = None
 
@@ -1417,7 +1448,7 @@ class ModelPlot:
                 self.fig.add_trace(upp)
 
         elif self.ploter == 'matplotlib':
-            self.ax.plot(x, y, lw=1.0, color=color, label=model.expr)
+            self.ax.plot(x, y, lw=0.8, color=color, label=model.expr)
             if post:
                 self.ax.fill_between(
                     x,
