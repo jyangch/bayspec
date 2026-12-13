@@ -135,6 +135,7 @@ class Session:
         self._spec = new_spec()
         self._objects = self._build_objects(self._spec)
         self._results = {}
+        self._problems = {}
 
     @classmethod
     def open(cls, workdir, root_dir=None):
@@ -151,8 +152,10 @@ class Session:
             the directory already holds one.
 
         Raises:
-            ValueError: If another process holds the session, or the saved
-                snapshot cannot be rebuilt (e.g. a data file changed).
+            ValueError: If another process holds the session, the workdir
+                or a data path is outside ``root_dir``, or the saved snapshot
+                is invalid. Missing or changed data files do not raise: the
+                session opens for repair and :meth:`status` lists them.
         """
 
         root_dir = None if root_dir is None else os.path.realpath(os.path.expanduser(root_dir))
@@ -165,7 +168,9 @@ class Session:
             fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             os.close(lock_fd)
-            raise ValueError(f'session is locked by another process: {workdir}') from None
+            raise ValueError(
+                f'session is locked by another process (or another open Session): {workdir}'
+            ) from None
 
         try:
             session = cls(workdir, root_dir, lock_fd)
@@ -175,7 +180,9 @@ class Session:
                     spec = json.load(f)
                 validate_spec(spec)
                 session._check_spec_paths(spec)
-                session._objects = session._build_objects(spec)
+                session._problems = session._file_problems(spec)
+                if not session._problems:
+                    session._objects = session._build_objects(spec)
                 session._spec = spec
         except BaseException:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
@@ -212,6 +219,33 @@ class Session:
             expected = entry.get('hashes', {}).get(key)
             if expected is not None and hash_file(path) != expected:
                 raise ValueError(f'data unit {name!r}: file {path} changed since it was added')
+
+    def _file_problems(self, spec):
+        """Return ``{unit: message}`` for data units whose files are missing or changed."""
+
+        problems = {}
+        for name, entry in spec['data_units'].items():
+            try:
+                self._verify_files(name, entry)
+            except ValueError as exc:
+                problems[name] = str(exc)
+
+        return problems
+
+    def _require_healthy(self):
+        """Refuse a step while data files of the session are missing or changed.
+
+        Raises:
+            ValueError: Naming each broken data unit and how to repair it.
+        """
+
+        if self._problems:
+            raise ValueError(
+                'session needs repair before this step: '
+                + '; '.join(self._problems.values())
+                + '. Re-add each listed data unit with add_data_unit at its new path, '
+                'or delete it'
+            )
 
     def _check_spec_paths(self, spec):
         """Apply the root-directory restriction to every data path of a snapshot."""
@@ -257,12 +291,18 @@ class Session:
     def _commit(self, op, args, candidate):
         """Rebuild from ``candidate``, then swap it in and persist it.
 
+        While the session is under repair (data files missing or changed at
+        open), a candidate that still has broken units is saved without a
+        rebuild; the first candidate without them is rebuilt and ends the
+        repair.
+
         Returns:
-            The rebuilt objects (already live).
+            The live objects after the commit.
         """
 
-        objects = self._build_objects(candidate)
-        self._spec, self._objects = candidate, objects
+        problems = self._file_problems(candidate) if self._problems else {}
+        objects = self._objects if problems else self._build_objects(candidate)
+        self._spec, self._objects, self._problems = candidate, objects, problems
         self._save()
         self._log(op, args)
 
@@ -375,7 +415,20 @@ class Session:
             'history': history,
         }
 
-        return self._envelope(op, result)
+        if not self._problems:
+            return self._envelope(op, result)
+        checks = [
+            make_check(
+                'block',
+                'data_file_problem',
+                f'{message}; re-add {name!r} with add_data_unit at the new path, or delete it',
+            )
+            for name, message in self._problems.items()
+        ]
+        envelope = self._envelope(op, result, checks)
+        envelope['next'] = ['add_data_unit', 'delete_object', 'import_spec']
+
+        return envelope
 
     def inspect_files(self, path):
         """Describe spectral files at ``path`` and propose pairings (see ``data.inspect_files``)."""
@@ -385,6 +438,7 @@ class Session:
     def describe_data(self, name):
         """Summarise a data container or a single data unit."""
 
+        self._require_healthy()
         if name in self._spec['data_units']:
             units = [name]
         else:
@@ -409,7 +463,8 @@ class Session:
     def describe_model(self, name):
         """Describe a session model, or a fresh instance of a local model kind."""
 
-        if name in self._objects['models']:
+        if name in self._spec['models']:
+            self._require_healthy()
             model = self._objects['models'][name]
         elif name in local_models:
             model = local_models[name]()
@@ -471,8 +526,8 @@ class Session:
 
             candidate = copy.deepcopy(self._spec)
             candidate['data_units'][name] = entry
-            objects = self._commit('add_data_unit', {'name': name, **files, **settings}, candidate)
-            result = {'name': name, **describe_data_unit(objects['data_units'][name])}
+            self._commit('add_data_unit', {'name': name, **files, **settings}, candidate)
+            result = {'name': name, **describe_data_unit(unit)}
 
         return self._envelope('add_data_unit', result, checks)
 
@@ -484,6 +539,7 @@ class Session:
             units: Non-empty list of data-unit names.
         """
 
+        self._require_healthy()
         with self._mutex:
             self._check_new_name(name, 'data')
             if not isinstance(units, (list, tuple)) or not units:
@@ -503,6 +559,7 @@ class Session:
         local model kinds (new instances).
         """
 
+        self._require_healthy()
         with self._mutex:
             self._check_new_name(name, 'models')
             if name in self._spec['models']:
@@ -531,6 +588,7 @@ class Session:
             Envelope whose result lists the canonical addresses changed.
         """
 
+        self._require_healthy()
         with self._mutex:
             links = list(links or [])
             trial = self._build_objects(self._spec)
@@ -651,6 +709,7 @@ class Session:
             Envelope whose result lists the free parameters with addresses.
         """
 
+        self._require_healthy()
         with self._mutex:
             self._check_new_name(name, 'infers')
             if not isinstance(pairs, (list, tuple)) or not pairs:
@@ -703,7 +762,7 @@ class Session:
 
             candidate = copy.deepcopy(self._spec)
             del candidate[kind][name]
-            survivors = self._unlinked_survivors(name)
+            survivors = {} if self._problems else self._unlinked_survivors(name)
             for section in ('params', 'cfgs'):
                 for address in [a for a in candidate[section] if parse_address(a)[1] == name]:
                     del candidate[section][address]
@@ -782,6 +841,7 @@ class Session:
             Envelope whose ``files`` holds the script path.
         """
 
+        self._require_healthy()
         target = self._resolve_path(path or 'exports/fit_script.py', must_exist=False)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, 'w') as f:
@@ -822,6 +882,7 @@ class Session:
     def preview_fit(self, infer):
         """Evaluate the fit statistic of an inference at the current values."""
 
+        self._require_healthy()
         self._require('infers', infer)
         result = fitting.preview_fit(self._infer(infer), self._addresses(self._objects))
 
@@ -844,6 +905,7 @@ class Session:
             Envelope whose result is ``{'name', 'method', 'best', 'stat', 'dof'}``.
         """
 
+        self._require_healthy()
         with self._mutex:
             self._require('infers', infer)
             if method not in fitting.MAXLIKE_METHODS:
@@ -944,6 +1006,7 @@ class Session:
             Envelope whose result names the ``png``; ``files`` lists all four.
         """
 
+        self._require_healthy()
         if kind not in _PLOT_STYLES:
             raise ValueError(f'kind should be one of {tuple(_PLOT_STYLES)}, got {kind!r}')
         if style not in _PLOT_STYLES[kind]:

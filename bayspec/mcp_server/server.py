@@ -36,14 +36,24 @@ class _SessionHolder:
 
         self.root_dir = None if root_dir is None else os.path.realpath(os.path.expanduser(root_dir))
         self.session = None
+        self.startup_error = None
 
     def open(self, workdir):
-        """Open ``workdir``, closing any session that was open before."""
+        """Open ``workdir``, closing any other session that was open before.
 
+        Reopening the directory of the current session returns that session,
+        since its lock is already held by this process.
+        """
+
+        if self.session is not None:
+            same = os.path.realpath(os.path.abspath(os.path.expanduser(workdir)))
+            if same == os.path.realpath(self.session.workdir):
+                return self.session
         new_session = Session.open(workdir, root_dir=self.root_dir)
         if self.session is not None:
             self.session.close()
         self.session = new_session
+        self.startup_error = None
 
         return new_session
 
@@ -51,8 +61,11 @@ class _SessionHolder:
         """Return the open session, or refuse with a pointer to ``open_session``."""
 
         if self.session is None:
+            reason = 'no open session'
+            if self.startup_error is not None:
+                reason = f'the startup session could not be opened ({self.startup_error})'
             raise ToolError(
-                f'no open session: call {TOOL_PREFIX}open_session with a working directory first'
+                f'{reason}: call {TOOL_PREFIX}open_session with a working directory first'
             )
 
         return self.session
@@ -113,7 +126,11 @@ def build_server(workdir=None, root_dir=None):
     server = FastMCP(name='bayspec', instructions=read_skill('protocol'))
     holder = _SessionHolder(root_dir)
     if workdir is not None:
-        holder.open(workdir)
+        try:
+            holder.open(workdir)
+        except Exception as exc:
+            # report on the first tool call: a raise here kills the server before the handshake
+            holder.startup_error = explain_error(exc)['error']
 
     def tool(annotations):
 
