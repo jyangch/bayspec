@@ -15,14 +15,22 @@ which bayspec renumbers when a ``Cfg`` rebuilds a parameter table:
 """
 
 import hashlib
+import keyword
+import math
+import re
 
 from ..__info__ import __version__
+from ..model.local import local_models
+from ..util.prior import all_priors
+from .fit import MAXLIKE_METHODS
 
 SPEC_FORMAT = 'bayspec-session'
 SPEC_VERSION = 1
 
 _SPEC_KEYS = ('data_units', 'data', 'models', 'infers', 'params', 'cfgs', 'links', 'results')
 _LABEL_DROP = str.maketrans('', '', '$\\{}_ ')
+_NAMED_SECTIONS = ('data_units', 'data', 'models', 'infers', 'results')
+NAME_PATTERN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 
 
 def new_spec():
@@ -64,6 +72,126 @@ def validate_spec(spec):
     missing = [key for key in _SPEC_KEYS if key not in spec]
     if missing:
         raise ValueError(f'session spec misses sections: {", ".join(missing)}')
+    _validate_names(spec)
+    _validate_references(spec)
+    for address, state in spec['params'].items():
+        check_param_state(address, state)
+
+
+def check_name(name):
+    """Check that ``name`` can name a session object (and a script variable).
+
+    Raises:
+        ValueError: If ``name`` is not an identifier, is a Python keyword or
+            is a bayspec model kind.
+    """
+
+    if not isinstance(name, str) or not NAME_PATTERN.match(name) or keyword.iskeyword(name):
+        raise ValueError(
+            f'name {name!r} should be a letter or _ followed by letters, digits or _ '
+            '(and not a Python keyword)'
+        )
+    if name in local_models:
+        raise ValueError(f'name {name!r} is a bayspec model kind; choose another name')
+
+
+def is_real_number(value):
+    """Return ``True`` for a finite int or float that is not a bool."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+
+    return math.isfinite(value)
+
+
+def check_param_state(address, state):
+    """Check one stored parameter setting (``value``, ``prior``, ``frozen``).
+
+    Raises:
+        ValueError: On unknown keys, a non-finite or non-numeric value, an
+            unknown prior or non-numeric prior arguments, or a non-bool
+            ``frozen``.
+    """
+
+    if not isinstance(state, dict):
+        raise ValueError(f'setting of {address} should be a mapping')
+    unknown = set(state) - {'value', 'prior', 'frozen'}
+    if unknown:
+        raise ValueError(f'setting of {address} has unknown keys: {", ".join(sorted(unknown))}')
+    if 'value' in state and not is_real_number(state['value']):
+        raise ValueError(f'value of {address} should be a finite number, got {state["value"]!r}')
+    if 'frozen' in state and not isinstance(state['frozen'], bool):
+        raise ValueError(f'frozen of {address} should be true or false')
+    if 'prior' in state:
+        prior = state['prior']
+        if not isinstance(prior, dict) or prior.get('name') not in all_priors:
+            raise ValueError(f'prior of {address} should name one of: {", ".join(all_priors)}')
+        args = prior.get('args') or []
+        if not isinstance(args, list) or not all(is_real_number(a) for a in args):
+            raise ValueError(f'prior arguments of {address} should be finite numbers')
+
+
+def _validate_names(spec):
+    """Check every object name and that no name is used in two sections."""
+
+    seen = {}
+    for section in _NAMED_SECTIONS:
+        if not isinstance(spec[section], dict):
+            raise ValueError(f'session spec section {section!r} should be a mapping')
+        for name in spec[section]:
+            check_name(name)
+            if name in seen:
+                raise ValueError(f'name {name!r} is used in both {seen[name]} and {section}')
+            seen[name] = section
+
+
+def _validate_references(spec):
+    """Check that every reference between sections points at an existing object."""
+
+    def require(name, section, where):
+
+        if name not in spec[section]:
+            raise ValueError(f'{where} refers to unknown {section[:-1]} {name!r}')
+
+    for name, entry in spec['data_units'].items():
+        if not isinstance(entry, dict) or not isinstance(entry.get('src'), str):
+            raise ValueError(f'data unit {name!r} should be a mapping with a src path')
+    for name, units in spec['data'].items():
+        if not isinstance(units, list) or not units:
+            raise ValueError(f'data {name!r} should list its data units')
+        for unit in units:
+            require(unit, 'data_units', f'data {name!r}')
+    for name, entry in spec['models'].items():
+        if not isinstance(entry, dict) or not isinstance(entry.get('expr'), str):
+            raise ValueError(f'model {name!r} should be a mapping with an expr string')
+    for name, entry in spec['infers'].items():
+        pairs = entry.get('pairs') if isinstance(entry, dict) else None
+        if not isinstance(pairs, list) or not pairs:
+            raise ValueError(f'inference {name!r} should list its [data, model] pairs')
+        for pair in pairs:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise ValueError(f'inference {name!r} has a malformed pair {pair!r}')
+            require(pair[0], 'data', f'inference {name!r}')
+            require(pair[1], 'models', f'inference {name!r}')
+    for name, entry in spec['results'].items():
+        if not isinstance(entry, dict) or entry.get('kind') != 'maxlike':
+            raise ValueError(f'result {name!r} should be a maxlike result')
+        if entry.get('method') not in MAXLIKE_METHODS:
+            raise ValueError(f'result {name!r} has unknown method {entry.get("method")!r}')
+        require(entry.get('infer'), 'infers', f'result {name!r}')
+
+    owners = {**spec['data_units'], **spec['models']}
+    addresses = [*spec['params'], *spec['cfgs']]
+    if not isinstance(spec['links'], list):
+        raise ValueError('session spec links should be a list of address lists')
+    for group in spec['links']:
+        if not isinstance(group, list):
+            raise ValueError(f'link group {group!r} should be a list of addresses')
+        addresses += group
+    for address in addresses:
+        name = parse_address(address)[1]
+        if name not in owners:
+            raise ValueError(f'parameter address {address!r} refers to unknown object {name!r}')
 
 
 def hash_file(path):

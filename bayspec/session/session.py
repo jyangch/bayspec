@@ -21,7 +21,6 @@ import fcntl
 import importlib.util
 import json
 import os
-import re
 import threading
 from types import MappingProxyType
 
@@ -48,9 +47,8 @@ from .model import (
 )
 from .plots import render
 from .script import spec_to_script
-from .spec import hash_file, new_spec, parse_address, validate_spec
+from .spec import check_name, hash_file, new_spec, parse_address, validate_spec
 
-_NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 _FILE_KEYS = ('src', 'bkg', 'rsp', 'rmf', 'arf')
 _KIND_KEYS = ('data_units', 'data', 'models', 'infers')
 _NAME_KINDS = (*_KIND_KEYS, 'results')
@@ -174,6 +172,7 @@ class Session:
                 with open(spec_path) as f:
                     spec = json.load(f)
                 validate_spec(spec)
+                session._check_spec_paths(spec)
                 session._objects = session._build_objects(spec)
                 session._spec = spec
         except BaseException:
@@ -211,6 +210,14 @@ class Session:
             expected = entry.get('hashes', {}).get(key)
             if expected is not None and hash_file(path) != expected:
                 raise ValueError(f'data unit {name!r}: file {path} changed since it was added')
+
+    def _check_spec_paths(self, spec):
+        """Apply the root-directory restriction to every data path of a snapshot."""
+
+        for entry in spec['data_units'].values():
+            for key in _FILE_KEYS:
+                if entry.get(key):
+                    resolve_path(entry[key], self._workdir, self._root_dir, must_exist=False)
 
     def _build_objects(self, spec):
         """Rebuild every bayspec object a snapshot describes.
@@ -299,12 +306,7 @@ class Session:
     def _check_new_name(self, name, kind):
         """Validate a new object name; replacing an object of the same kind is allowed."""
 
-        if not isinstance(name, str) or not _NAME.match(name):
-            raise ValueError(
-                f'name {name!r} should be a letter or _ followed by letters, digits, _'
-            )
-        if name in local_models:
-            raise ValueError(f'name {name!r} is a bayspec model kind; choose another name')
+        check_name(name)
         existing = self._kind_of(name)
         if existing is not None and existing != kind:
             raise ValueError(f'name {name!r} is already used by an object in {existing}')
@@ -713,6 +715,7 @@ class Session:
             with open(source) as f:
                 spec = json.load(f)
             validate_spec(spec)
+            self._check_spec_paths(spec)
             self._commit('import_spec', {'path': source}, spec)
             self._results = {}
 

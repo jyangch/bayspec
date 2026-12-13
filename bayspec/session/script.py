@@ -10,7 +10,7 @@ script runs from any directory; results go under a relative ``savepath``.
 import ast
 import keyword
 
-from .spec import parse_address
+from .spec import parse_address, validate_spec
 
 SAVEPATH_TOKEN = './bayspec_results'
 _UNIT_KEYS = ('src', 'bkg', 'rmf', 'arf', 'rsp', 'notc', 'stat', 'grpg', 'rebn', 'time')
@@ -131,8 +131,13 @@ def spec_to_script(spec, savepath=SAVEPATH_TOKEN):
 
     Returns:
         The script source, ending with a newline.
+
+    Raises:
+        ValueError: If ``spec`` is not a valid snapshot; names and settings
+            are checked before any of them is written as code.
     """
 
+    validate_spec(spec)
     kinds, priors = _model_kinds(spec), _prior_names(spec)
     used = [
         name
@@ -179,7 +184,7 @@ def spec_to_script(spec, savepath=SAVEPATH_TOKEN):
         blocks.append(
             [
                 f'{var} = MaxLikeFit([{pair_text}]).{entry["method"]}('
-                f"savepath=savepath + '/{name}')",
+                f'savepath=savepath + {"/" + name!r})',
                 f'print({var})',
             ]
         )
