@@ -43,7 +43,9 @@ from .model import (
     expr_names,
     list_local_models,
     list_param_addresses,
+    list_param_owners,
     list_prior_names,
+    resolve_param,
 )
 from .plots import render
 from .script import spec_to_script
@@ -534,26 +536,51 @@ class Session:
             trial = self._build_objects(self._spec)
             models, units = trial['models'], trial['data_units']
             checks = apply_changes(models, units, changes)
-            apply_links(models, units, links)
+            owners = list_param_owners(models, units)
 
             candidate = copy.deepcopy(self._spec)
             touched = []
             for change in changes:
-                is_cfg = 'cfg' in change
-                address = canonical_address(models, units, change['address'], cfg=is_cfg)
-                touched.append(address)
-                if is_cfg:
+                if 'cfg' in change:
+                    address = canonical_address(models, units, change['address'], cfg=True)
                     candidate['cfgs'][address] = change['cfg']
                 else:
-                    state = candidate['params'].setdefault(address, {})
+                    address = owners[id(resolve_param(models, units, change['address']))]
+                    state = candidate['params'].pop(address, {})
                     state.update({k: v for k, v in change.items() if k != 'address'})
+                    candidate['params'][address] = state
+                touched.append(address)
+
+            apply_links(models, units, links)
             for group in links:
-                candidate['links'].append([canonical_address(models, units, a) for a in group])
+                canonical = [canonical_address(models, units, a) for a in group]
+                candidate['links'].append(canonical)
+                self._store_linked_state(candidate, models, units, owners, canonical)
 
             checks.extend(self._stale_result_checks(touched))
             self._commit('update_params', {'changes': changes, 'links': links}, candidate)
 
         return self._envelope('update_params', {'changed': touched, 'links': links}, checks)
+
+    @staticmethod
+    def _store_linked_state(candidate, models, units, owners_before, group):
+        """Store a new link group's setting once, under the group's owner address.
+
+        ``Par.link`` gives the whole group the first member's value, prior
+        and frozen flag (frozen if any member was), so the members' earlier
+        settings are replaced by one setting that reproduces that state.
+        """
+
+        pars = [resolve_param(models, units, a) for a in group]
+        before = {owners_before[id(par)] for par in pars}
+        source_prior = candidate['params'].get(owners_before[id(pars[0])], {}).get('prior')
+        for address in before:
+            candidate['params'].pop(address, None)
+        owner = list_param_owners(models, units)[id(pars[0])]
+        state = {'value': pars[0].val, 'frozen': pars[0].frozen}
+        if source_prior is not None:
+            state['prior'] = source_prior
+        candidate['params'][owner] = state
 
     def _stale_result_checks(self, addresses):
         """Warn when an edited object feeds an inference that already has a result."""
@@ -640,21 +667,47 @@ class Session:
 
             candidate = copy.deepcopy(self._spec)
             del candidate[kind][name]
+            survivors = self._unlinked_survivors(name)
             for section in ('params', 'cfgs'):
                 for address in [a for a in candidate[section] if parse_address(a)[1] == name]:
                     del candidate[section][address]
             candidate['links'] = [
                 g for g in candidate['links'] if all(parse_address(a)[1] != name for a in g)
             ]
-            if kind == 'results':
-                self._results.pop(name, None)
+            for address, state in survivors.items():
+                candidate['params'][address] = state
+            dropped = [name] if kind == 'results' else []
             if kind == 'infers':
-                for result in [r for r, e in candidate['results'].items() if e['infer'] == name]:
+                dropped = [r for r, e in candidate['results'].items() if e['infer'] == name]
+                for result in dropped:
                     del candidate['results'][result]
-                    self._results.pop(result, None)
             self._commit('delete_object', {'name': name}, candidate)
+            for result in dropped:
+                self._results.pop(result, None)
 
         return self._envelope('delete_object', {'deleted': name, 'kind': kind})
+
+    def _unlinked_survivors(self, name):
+        """Return the settings that link-group survivors keep when ``name`` is deleted.
+
+        Deleting an object breaks every link group it belongs to. Each
+        remaining member then gets its own copy of the group's setting, so
+        its value, prior and frozen flag do not change.
+        """
+
+        objects = self._objects
+        owners = list_param_owners(objects['models'], objects['data_units'])
+        survivors = {}
+        for group in self._spec['links']:
+            if all(parse_address(a)[1] != name for a in group):
+                continue
+            first = resolve_param(objects['models'], objects['data_units'], group[0])
+            state = self._spec['params'].get(owners[id(first)])
+            for address in group:
+                if state is not None and parse_address(address)[1] != name:
+                    survivors[address] = copy.deepcopy(state)
+
+        return survivors
 
     def _users_of(self, name, kind):
         """List the objects that reference ``name``."""

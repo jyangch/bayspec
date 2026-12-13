@@ -434,3 +434,35 @@ def expr_names(expr):
     return {
         node.id for node in ast.walk(ast.parse(expr, mode='eval')) if isinstance(node, ast.Name)
     }
+
+
+def list_param_owners(models, units):
+    """Map ``id(Par)`` to the owner address of the parameter's link group.
+
+    A component shared by several models, or a group of linked parameters,
+    is one setting with one owner: the first address, in model then unit
+    order, of any member. The session stores each setting under its owner
+    address, so a later edit through any alias replaces the earlier one.
+
+    Args:
+        models: Mapping of session model names to Model objects.
+        units: Mapping of session data-unit names to DataUnit objects.
+    """
+
+    rows = list_param_addresses(models, units)
+    position = {id(par): i for i, (_, par) in enumerate(rows)}
+    owners = {}
+    for _, par in rows:
+        if id(par) in owners:
+            continue
+        group, stack = {}, [par]
+        while stack:
+            member = stack.pop()
+            if id(member) not in group:
+                group[id(member)] = member
+                stack.extend(member.mates)
+        first = min(position[i] for i in group if i in position)
+        for i in group:
+            owners[i] = rows[first][0]
+
+    return owners
