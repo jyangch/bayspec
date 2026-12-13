@@ -6,12 +6,13 @@ arithmetic operators, so no user string is ever executed.
 """
 
 import ast
+import math
 import operator
 
 from ..model.local import local_models
 from ..util.prior import all_priors
-from .checks import check_prior, has_block
-from .spec import match_label, parse_address
+from .checks import check_prior, has_block, make_check
+from .spec import check_param_state, match_label, parse_address
 
 _KINDS = ('add', 'mul', 'math')
 _BINOPS = {
@@ -304,6 +305,9 @@ def apply_changes(models, units, changes):
             raise ValueError(f'change for {change["address"]} sets nothing')
         if 'cfg' in change and len(change) > 2:
             raise ValueError(f'change for {change["address"]} mixes cfg with parameter settings')
+        if 'cfg' not in change:
+            settings = {k: v for k, v in change.items() if k != 'address'}
+            check_param_state(change['address'], settings)
 
     priors = {i: build_prior(c['prior']) for i, c in enumerate(changes) if 'prior' in c}
     par_snaps, cfg_snaps, checks = [], [], []
@@ -331,9 +335,16 @@ def apply_changes(models, units, changes):
             if 'value' in change:
                 par.val = change['value']
             if 'frozen' in change:
-                if not isinstance(change['frozen'], bool):
-                    raise ValueError(f'frozen for {label} should be true or false')
                 par.frozen = change['frozen']
+            if ('value' in change or 'prior' in change) and _outside_prior(par):
+                checks.append(
+                    make_check(
+                        'warn',
+                        'value_outside_prior',
+                        f'value {par.val:g} of {label} lies outside its prior {par.prior.info}; '
+                        'fits start from an impossible point until one of them changes',
+                    )
+                )
     except Exception as exc:
         _restore(par_snaps, cfg_snaps)
         if isinstance(exc, ValueError):
@@ -341,6 +352,15 @@ def apply_changes(models, units, changes):
         raise ValueError(f'cannot apply change: {exc}') from exc
 
     return checks
+
+
+def _outside_prior(par):
+    """Return ``True`` when the parameter's value has zero prior density."""
+
+    if par.prior is None:
+        return False
+
+    return not math.isfinite(float(par.prior.logpdf(par.val)))
 
 
 def _label_of(models, units, address):

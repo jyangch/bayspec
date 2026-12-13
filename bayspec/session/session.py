@@ -32,7 +32,7 @@ from ..infer import Infer, MaxLikeFit
 from ..model.local import local_models
 from ..util.plot import _CTS_STYLES, _FIT_STYLES, _MODEL_STYLES, Plot
 from . import fit as fitting
-from .checks import check_data_unit, has_block
+from .checks import check_data_unit, has_block, make_check
 from .data import build_data_unit, describe_data_unit, inspect_files, split_row_suffix
 from .model import (
     apply_changes,
@@ -551,6 +551,9 @@ class Session:
                     candidate['params'][address] = state
                 touched.append(address)
 
+            if any('cfg' in change for change in changes):
+                checks.extend(self._drop_stale_settings(candidate, models, units))
+
             apply_links(models, units, links)
             for group in links:
                 canonical = [canonical_address(models, units, a) for a in group]
@@ -561,6 +564,39 @@ class Session:
             self._commit('update_params', {'changes': changes, 'links': links}, candidate)
 
         return self._envelope('update_params', {'changed': touched, 'links': links}, checks)
+
+    @staticmethod
+    def _drop_stale_settings(candidate, models, units):
+        """Drop settings whose parameter a config change removed, with a warning.
+
+        A config such as ``vfv_peak`` swaps a component's parameter table
+        (``log$E_p$`` becomes ``log$E_c$``); settings and links that name a
+        parameter of the old table no longer apply.
+        """
+
+        def resolves(address):
+
+            try:
+                resolve_param(models, units, address)
+            except ValueError:
+                return False
+            return True
+
+        stale = [a for a in candidate['params'] if not resolves(a)]
+        for address in stale:
+            del candidate['params'][address]
+        kept = [g for g in candidate['links'] if all(resolves(a) for a in g)]
+        stale += [a for g in candidate['links'] if g not in kept for a in g]
+        candidate['links'] = kept
+        if not stale:
+            return []
+
+        message = (
+            'the config change removed parameters, so their settings were dropped: '
+            + ', '.join(dict.fromkeys(stale))
+        )
+
+        return [make_check('warn', 'settings_dropped', message)]
 
     @staticmethod
     def _store_linked_state(candidate, models, units, owners_before, group):
