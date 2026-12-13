@@ -16,11 +16,19 @@ Note:
       (such as 7D ``eatssync``); pass ``step_sampler='slice'`` (or an UltraNest
       step-sampler instance) or prefer :func:`run_nautilus` for expensive
       curved physical fits.
+    - **Step samplers and workers**: UltraNest step samplers such as
+      ``step_sampler='slice'`` propose one point at a time, so ``n_workers > 1``
+      gives them little or no speed-up; use MPI ranks instead.
+    - **macOS**: Apple Accelerate raises spurious underflow errors in
+      ``np.linalg.slogdet``, which made UltraNest skip every region update;
+      :func:`run_ultranest` ignores that underflow while it runs.
 """
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import inspect
 import os
+import sys
+import threading
 
 import numpy as np
 
@@ -38,6 +46,48 @@ from ._pool import (
 )
 
 _ULTRANEST_NONFINITE = -1e100
+
+_SLOGDET_LOCK = threading.Lock()
+_SLOGDET_COUNT = 0
+_SLOGDET_SAVED = None
+
+
+@contextmanager
+def _ignore_slogdet_underflow():
+    """Ignore underflow in ``np.linalg.slogdet`` on macOS while UltraNest runs.
+
+    UltraNest refits its MLFriends region under ``np.errstate(all='raise')`` and
+    skips the update on any ``FloatingPointError``. Apple Accelerate flags a
+    spurious underflow in ``slogdet`` on well-conditioned matrices, so the region
+    never shrinks and sampling stalls. Other platforms are left untouched.
+    Concurrent and nested runs share one patch, and the original function is
+    restored when the last run exits.
+    """
+
+    global _SLOGDET_COUNT, _SLOGDET_SAVED
+    if sys.platform != 'darwin':
+        yield
+        return
+
+    with _SLOGDET_LOCK:
+        if _SLOGDET_COUNT == 0:
+            original = _SLOGDET_SAVED = np.linalg.slogdet
+
+            def slogdet_ignoring_underflow(a):
+
+                with np.errstate(under='ignore'):
+                    return original(a)
+
+            np.linalg.slogdet = slogdet_ignoring_underflow
+        _SLOGDET_COUNT += 1
+    try:
+        yield
+    finally:
+        with _SLOGDET_LOCK:
+            _SLOGDET_COUNT -= 1
+            if _SLOGDET_COUNT == 0:
+                np.linalg.slogdet = _SLOGDET_SAVED
+                _SLOGDET_SAVED = None
 
 
 def _validate_step_sampler(step_sampler):
@@ -153,7 +203,7 @@ def run_ultranest(
     def prior_transform_batch(u):
         return eval_prior_batch(infer, u)
 
-    with suppress_blas_warnings(), ExitStack() as stack:
+    with suppress_blas_warnings(), _ignore_slogdet_underflow(), ExitStack() as stack:
         if random_seed is not None:
             # ultranest draws from NumPy's global RNG; give the caller its state back
             stack.callback(np.random.set_state, np.random.get_state())
