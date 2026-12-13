@@ -164,6 +164,35 @@ class SampleAnalyzer(Infer):
             ]
         )
 
+    def _consume_precomputed_eval(self, source):
+        """Consume and validate a precomputed ``(pw_loglike, logprior)`` pair."""
+
+        precomputed = self.__dict__.pop('_precomputed_posterior_eval', None)
+        source.__dict__.pop('_precomputed_posterior_eval', None)
+        if not (isinstance(precomputed, tuple) and len(precomputed) == 3):
+            return None
+
+        cached_sample, cached_pw_loglike, cached_logprior = precomputed
+        cached_sample = np.asarray(cached_sample, dtype=float)
+        cached_pw_loglike = np.asarray(cached_pw_loglike, dtype=float)
+        cached_logprior = np.asarray(cached_logprior, dtype=float)
+
+        expected_npoint = (
+            int(source.npoint) if self.Pair or self._has_source_override('npoint') else None
+        )
+        if (
+            cached_sample.shape == self.param_sample.shape
+            and np.array_equal(cached_sample, self.param_sample, equal_nan=True)
+            and cached_pw_loglike.ndim == 2
+            and cached_pw_loglike.shape[0] == len(self.param_sample)
+            and cached_pw_loglike.shape[1] > 0
+            and (expected_npoint is None or cached_pw_loglike.shape[1] == expected_npoint)
+            and cached_logprior.shape == (len(self.param_sample),)
+        ):
+            return cached_pw_loglike.copy(), cached_logprior.copy()
+
+        return None
+
     def _calc_logprior_sample(self):
         """Evaluate the joint log-prior for every parameter draw."""
 
@@ -195,52 +224,28 @@ class SampleAnalyzer(Infer):
         self.param_sample = sample.copy()
 
         source = self._infer
-        precomputed = self.__dict__.pop('_precomputed_posterior_eval', None)
-        source.__dict__.pop('_precomputed_posterior_eval', None)
-
-        expected_npoint = None
-        if self.Pair or self._has_source_override('npoint'):
-            expected_npoint = int(source.npoint)
-
-        use_precomputed = False
-        if isinstance(precomputed, tuple) and len(precomputed) == 3:
-            cached_sample, cached_pw_loglike, cached_logprior = precomputed
-            cached_sample = np.asarray(cached_sample, dtype=float)
-            cached_pw_loglike = np.asarray(cached_pw_loglike, dtype=float)
-            cached_logprior = np.asarray(cached_logprior, dtype=float)
-            if (
-                cached_sample.shape == self.param_sample.shape
-                and np.array_equal(cached_sample, self.param_sample, equal_nan=True)
-                and cached_pw_loglike.ndim == 2
-                and cached_pw_loglike.shape[0] == len(self.param_sample)
-                and cached_pw_loglike.shape[1] > 0
-                and (expected_npoint is None or cached_pw_loglike.shape[1] == expected_npoint)
-                and cached_logprior.shape == (len(self.param_sample),)
-            ):
-                self.pointwise_loglike_sample = cached_pw_loglike.copy()
-                self.logprior_sample = cached_logprior.copy()
-                use_precomputed = True
+        cached = self._consume_precomputed_eval(source)
+        if cached is not None:
+            self.pointwise_loglike_sample, self.logprior_sample = cached
 
         custom_ll = self._has_source_override('calc_loglike')
         custom_lp = self._has_source_override('calc_logprob')
-        if not use_precomputed or custom_ll or custom_lp:
+        if cached is None or custom_ll or custom_lp:
             par_now = [par.val for par in source.free_par.values()]
             try:
-                if not use_precomputed:
+                if cached is None:
                     self.pointwise_loglike_sample = self._calc_pointwise_loglike_sample()
                     self.logprior_sample = self._calc_logprior_sample()
-                if custom_ll:
-                    self.loglike_sample = np.asarray(
-                        [source.calc_loglike(th) for th in self.param_sample], dtype=float
-                    )
-                else:
-                    self.loglike_sample = np.sum(self.pointwise_loglike_sample, axis=1)
-                if custom_lp:
-                    self.logprob_sample = np.asarray(
-                        [source.calc_logprob(th) for th in self.param_sample], dtype=float
-                    )
-                else:
-                    self.logprob_sample = self.loglike_sample + self.logprior_sample
+                self.loglike_sample = (
+                    np.asarray([source.calc_loglike(th) for th in self.param_sample], dtype=float)
+                    if custom_ll
+                    else np.sum(self.pointwise_loglike_sample, axis=1)
+                )
+                self.logprob_sample = (
+                    np.asarray([source.calc_logprob(th) for th in self.param_sample], dtype=float)
+                    if custom_lp
+                    else self.loglike_sample + self.logprior_sample
+                )
             finally:
                 source.at_par(par_now)
         else:

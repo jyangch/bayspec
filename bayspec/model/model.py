@@ -674,7 +674,7 @@ class Model:
             return self.phtspec(E, T)
         elif unit == 'Fv':
             return self.flxspec(E, T)
-        elif unit == 'Jy':  # 1 Jy = 1e-23 erg cm-2 s-1 Hz-1
+        elif unit == 'Jy':
             return self.flxspec(E, T) / KEV_TO_HZ * 1e23
         else:
             raise ValueError(f'unsupported value of unit: {unit}')
@@ -1487,7 +1487,8 @@ class CompositeModel(Model):
         self.op = op
         self.m1 = self._operand_to_model(m1, op)
         self.m2 = self._operand_to_model(m2, op)
-        self.type  # noqa: B018 -- reject an illegal combination before renaming components
+
+        _ = self.type
 
         for ex in set(self.m1.mdicts.keys()) & set(self.m2.mdicts.keys()):
             if self.m1.mdicts[ex] is self.m2.mdicts[ex]:

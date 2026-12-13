@@ -37,7 +37,6 @@ class StatisticResult:
                 'pointwise_loglike and pointwise_sign must have the same one-dimensional shape'
             )
 
-        # one pass covers both checks: NaN and positive values both fail ``<= 0``
         if not (self.pointwise_loglike <= 0.0).all() or np.isnan(self.pointwise_sign).any():
             if np.isnan(self.pointwise_loglike).any() or np.isnan(self.pointwise_sign).any():
                 raise ValueError('statistic result must not contain NaN')

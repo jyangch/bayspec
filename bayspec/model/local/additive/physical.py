@@ -559,7 +559,7 @@ class eatssync(_ModeParamsMixin, _SynchrotronAdditive):
     def _validated_cfgs(self):
         """Validated static numerical and cosmology configuration dictionary."""
 
-        self.params  # noqa: B018 -- validate norm_mode through the mode-table getter
+        _ = self.params
 
         return {
             'redshift': validate_scalar('redshift', self.config['redshift'].value, float, gt=0.0),
