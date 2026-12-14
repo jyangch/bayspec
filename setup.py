@@ -63,7 +63,7 @@ setup(
         'ultranest': ['ultranest>=4.0', 'dill>=0.3'],
         'dynesty': ['dynesty>=2.0', 'dill>=0.3'],
         'samplers': PURE_PIP_SAMPLERS,
-        'mcp': ['mcp>=1.27', *PURE_PIP_SAMPLERS],
+        'mcp': ['mcp>=1.27,<2', *PURE_PIP_SAMPLERS],
     },
     entry_points={'console_scripts': ['bayspec-mcp = bayspec.mcp_server.cli:main']},
     packages=find_packages(exclude=['examples*', 'docs*']),
