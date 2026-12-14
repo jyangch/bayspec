@@ -41,14 +41,22 @@ class _SessionHolder:
     def open(self, workdir):
         """Open ``workdir``, closing any other session that was open before.
 
-        Reopening the directory of the current session returns that session,
-        since its lock is already held by this process.
+        Reopening the directory of the current session returns that session
+        while its data files are unchanged, which keeps in-memory fit results.
+        When files moved or changed since (or it is in repair mode), it is
+        closed and opened again, so the reopen reports them as a fresh start
+        would.
         """
 
         if self.session is not None:
             same = os.path.realpath(os.path.abspath(os.path.expanduser(workdir)))
             if same == os.path.realpath(self.session.workdir):
-                return self.session
+                current = self.session
+                if not current.in_repair_mode and not current.check_files():
+                    return current
+                # the lock is held by this process, so release it before reopening
+                current.close()
+                self.session = None
         new_session = Session.open(workdir, root_dir=self.root_dir)
         if self.session is not None:
             self.session.close()
@@ -246,6 +254,8 @@ def build_server(workdir=None, root_dir=None):
         list of ranges. stat: pgstat (Poisson data, Gaussian background),
         cstat (both Poisson), pstat, chi2, ... grpg and rebn are bayspec
         grouping/rebinning settings, e.g. rebn={"min_sigma": 2, "max_bin": 10}.
+        Replacing a unit (e.g. to re-point a moved file in repair mode) updates
+        every data container and inference that uses it: no need to rebuild them.
         """
 
         return _call(
@@ -398,10 +408,13 @@ def build_server(workdir=None, root_dir=None):
     def bayspec_start_sampling(plan_id: str, wait: bool = False) -> Any:
         """Start a planned sampling run in the background, only after the user said yes to the plan.
 
-        Only one run at a time: never start a second one while a job runs.
-        wait=true waits up to 30 s, enough for small fits; otherwise poll
-        bayspec_check_job. A plan made before the session changed is refused;
-        plan again.
+        The user must approve each new plan: a yes to one plan never covers
+        another, even with the same sampler and settings. Only one run at a
+        time: never start a second one while a job runs. The run is a separate
+        process that keeps running when the app or this server closes; a later
+        session finds it with bayspec_list_jobs. wait=true waits up to 30 s,
+        enough for small fits; otherwise poll bayspec_check_job. A plan made
+        before the session changed is refused; plan again.
         """
 
         return _call(holder.require().start_sampling, plan_id, wait=wait)

@@ -291,6 +291,20 @@ class Session:
 
         return self._workdir
 
+    @property
+    def in_repair_mode(self):
+        """Whether the session opened with data units it could not rebuild."""
+
+        return bool(self._problems)
+
+    def check_files(self):
+        """Return ``{unit: message}`` for data units whose files are now missing or changed.
+
+        The snapshot is not touched; reopen the session to enter repair mode.
+        """
+
+        return self._file_problems(self._spec)
+
     # ---- rebuild ----
 
     def _file_problems(self, spec):
