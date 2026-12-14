@@ -8,6 +8,10 @@ A job lives in ``<workdir>/jobs/<job_id>/`` (the job id is the result name):
 - ``summary.json``: the posterior summary, written by the worker on success;
 - ``stdout.log``: everything the worker printed.
 
+The sampler files go to ``<workdir>/results/<job_id>/`` together with
+``bayspec_run.json``, which names the plan they belong to, so a later plan
+of the same name cannot silently resume another run's files.
+
 Every file is written atomically, so a reader never sees half a file.
 """
 
@@ -18,6 +22,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 PLAN_FORMAT = 'bayspec-plan'
@@ -26,8 +31,15 @@ PLAN_VERSION = 1
 # seconds between status rewrites by a running worker
 HEARTBEAT_S = 5
 
-# seconds a cancelled worker gets to exit on SIGTERM before SIGKILL
+# seconds a cancelled worker gets to exit on SIGTERM, and then on SIGKILL
 _CANCEL_GRACE_S = 10
+
+# file in a result directory naming the run its sampler files belong to
+RUN_MARKER = 'bayspec_run.json'
+_RUN_KEYS = ('fit_hash', 'sampler', 'settings', 'seed', 'init_values')
+
+# serialises status rewrites of the threads of one process (worker heartbeat and main)
+_STATUS_LOCK = threading.Lock()
 
 
 def job_dir_of(workdir, job_id):
@@ -39,7 +51,7 @@ def job_dir_of(workdir, job_id):
 def write_json(path, obj):
     """Write ``obj`` as JSON to ``path`` atomically."""
 
-    tmp = f'{path}.{os.getpid()}.tmp'
+    tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
     with open(tmp, 'w') as f:
         json.dump(obj, f, indent=4)
     os.replace(tmp, path)
@@ -74,6 +86,37 @@ def read_plan(job_dir):
     return read_json(path)
 
 
+def check_result_dir(plan):
+    """Refuse a result directory that holds sampler files of a different run.
+
+    Samplers resume from the files in ``plan['savepath']``. They may do so
+    only for the same run: same fit, sampler, settings, seed and start
+    values, as recorded in ``RUN_MARKER``.
+
+    Raises:
+        ValueError: If the directory holds files and no marker of this run.
+    """
+
+    savepath = plan['savepath']
+    if not os.path.isdir(savepath) or not os.listdir(savepath):
+        return
+    marker = os.path.join(savepath, RUN_MARKER)
+    identity = json.loads(json.dumps({k: plan[k] for k in _RUN_KEYS}))
+    if os.path.exists(marker) and read_json(marker) == identity:
+        return
+    raise ValueError(
+        f'{savepath} already holds sampler files from a different run, which the sampler '
+        'would resume; choose another name, or ask the user to remove that directory'
+    )
+
+
+def write_run_marker(plan):
+    """Record in the result directory which run its sampler files belong to."""
+
+    os.makedirs(plan['savepath'], exist_ok=True)
+    write_json(os.path.join(plan['savepath'], RUN_MARKER), {k: plan[k] for k in _RUN_KEYS})
+
+
 def read_raw_status(job_dir):
     """Read ``status.json`` as written, or ``None`` when the job has none."""
 
@@ -91,18 +134,20 @@ def now_iso():
 def update_status(job_dir, **fields):
     """Merge ``fields`` into ``status.json`` and stamp ``updated``."""
 
-    status = read_raw_status(job_dir) or {}
-    status.update(fields, updated=now_iso())
-    write_json(os.path.join(job_dir, 'status.json'), status)
+    with _STATUS_LOCK:
+        status = read_raw_status(job_dir) or {}
+        status.update(fields, updated=now_iso())
+        write_json(os.path.join(job_dir, 'status.json'), status)
 
     return status
 
 
 def is_alive(pid):
-    """Return whether process ``pid`` is running.
+    """Return whether process ``pid`` of this user is running.
 
     Reaps the process first when it is an exited child of this process, so a
-    finished worker is not mistaken for a live zombie.
+    finished worker is not mistaken for a live zombie. A process of another
+    user counts as not running: it cannot be one of our workers.
     """
 
     try:
@@ -116,9 +161,30 @@ def is_alive(pid):
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        return False
 
     return True
+
+
+def is_worker(pid, job_dir):
+    """Return whether ``pid`` is the live sampling worker of ``job_dir``.
+
+    A recorded pid outlives its process: after a crash or a reboot it may
+    belong to another program, which must neither keep the job ``running``
+    nor receive our signals. The worker's command line ends with its job
+    directory.
+    """
+
+    if not is_alive(pid):
+        return False
+    listing = subprocess.run(
+        ['ps', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True, check=False
+    )
+    command = listing.stdout.strip()
+
+    return 'bayspec.session.worker' in command and command.endswith(
+        os.sep + os.path.basename(job_dir)
+    )
 
 
 def spawn_worker(job_dir):
@@ -161,13 +227,17 @@ def read_status(job_dir):
     status = read_raw_status(job_dir)
     if status is None:
         raise ValueError(f'no sampling job in {job_dir}')
-    if status['state'] != 'running' or is_alive(status['pid']):
+    if status['state'] != 'running' or is_worker(status['pid'], job_dir):
         return status
 
     # the worker may have finished between the two reads
     status = read_raw_status(job_dir)
     if status['state'] == 'running':
-        status = update_status(job_dir, state='failed', error='worker exited without reporting')
+        error = (
+            'the worker stopped without reporting (killed, out of memory, or the computer '
+            'restarted); see stdout.log'
+        )
+        status = update_status(job_dir, state='failed', error=error)
 
     return status
 
@@ -187,14 +257,13 @@ def cancel(job_dir):
         return status
 
     pid = status['pid']
-    _signal_group(pid, signal.SIGTERM)
-    deadline = time.monotonic() + _CANCEL_GRACE_S
-    while is_alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    if is_alive(pid):
-        _signal_group(pid, signal.SIGKILL)
-        while is_alive(pid):
+    for signum in (signal.SIGTERM, signal.SIGKILL):
+        _signal_group(pid, signum)
+        deadline = time.monotonic() + _CANCEL_GRACE_S
+        while is_alive(pid) and time.monotonic() < deadline:
             time.sleep(0.1)
+        if not is_alive(pid):
+            break
 
     return update_status(job_dir, state='cancelled')
 
@@ -202,7 +271,7 @@ def cancel(job_dir):
 def _signal_group(pid, signum):
     """Send ``signum`` to the process group led by ``pid``, ignoring a gone group."""
 
-    with contextlib.suppress(ProcessLookupError):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(pid, signum)
 
 

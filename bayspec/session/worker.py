@@ -14,6 +14,8 @@ import threading
 import time
 import traceback
 
+import numpy as np
+
 os.environ.setdefault('MPLBACKEND', 'Agg')
 
 
@@ -37,6 +39,13 @@ def run_job(job_dir):
         rows = dict(list_param_addresses(objects['models'], objects['data_units']))
         for address, value in plan['init_values'].items():
             rows[address].val = value
+    if plan['sampler'] == 'emcee':
+        theta = [par.val for par in infer.free_par.values()]
+        if not np.isfinite(infer.calc_logprior(theta)):
+            raise ValueError(
+                'the start values lie outside the prior support, so emcee walkers would never '
+                'move; fix the values or priors and plan again'
+            )
 
     jobs.update_status(job_dir, phase='sampling')
     sampler = getattr(infer, plan['sampler'])
@@ -77,7 +86,9 @@ def main(job_dir):
 
     started = time.monotonic()
     plan = jobs.read_plan(job_dir)
-    resumed = os.path.isdir(plan['savepath']) and bool(os.listdir(plan['savepath']))
+    resumed = os.path.isdir(plan['savepath']) and any(
+        f != jobs.RUN_MARKER for f in os.listdir(plan['savepath'])
+    )
     jobs.update_status(job_dir, state='running', pid=os.getpid(), phase='building', elapsed=0.0)
 
     stop = threading.Event()

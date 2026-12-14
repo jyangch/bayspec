@@ -712,19 +712,25 @@ class Session:
         """
 
         owners = list_param_owners(models, units)
-        affected = {}
+        leaving = {}
         for address in addresses:
             canonical = canonical_address(models, units, address)
             group = next((g for g in candidate['links'] if canonical in g), None)
             if group is None:
                 raise ValueError(f'{canonical} is not linked to any parameter')
+            leaving.setdefault(id(group), (group, []))[1].append(canonical)
+
+        # read each group's state once, before any group changes
+        affected = {}
+        for group, members in leaving.values():
             first = resolve_param(models, units, group[0])
             state = candidate['params'].pop(owners[id(first)], None)
             if state is None:
                 state = {'value': first.val, 'frozen': first.frozen}
             for member in group:
                 affected[member] = state
-            group.remove(canonical)
+            for member in dict.fromkeys(members):
+                group.remove(member)
         candidate['links'] = [g for g in candidate['links'] if len(g) > 1]
 
         trial = build_objects(candidate)
@@ -1167,7 +1173,7 @@ class Session:
 
             name = f'{infer}_{sampler}' if name is None else name
             job_dir = self._check_plan_name(name)
-            init_values, checks = self._maxlike_start(infer, free_params)
+            init_values, checks = self._maxlike_start(infer, free_params, bayes)
             if nfree >= 6:
                 checks.append(
                     make_check(
@@ -1201,6 +1207,7 @@ class Session:
                 },
                 'created': datetime.now(timezone.utc).isoformat(timespec='seconds'),  # noqa: UP017
             }
+            jobs.check_result_dir(plan)
             jobs.write_plan(job_dir, plan)
 
         keys = ('sampler', 'recommended', 'reason', 'settings', 'seed', 'free_params')
@@ -1215,11 +1222,16 @@ class Session:
         """Return the job directory for a new plan named ``name``.
 
         Raises:
-            ValueError: If the name is taken by an object or result, or by a
-                job that is running or done.
+            ValueError: If the name is taken by an object, a maximum-likelihood
+                result, or a job that is running or done.
         """
 
         self._check_new_name(name, 'results')
+        entry = self._spec['results'].get(name)
+        if entry is not None and entry['kind'] != 'posterior':
+            raise ValueError(
+                f'name {name!r} is already used by a {entry["kind"]} result; choose another name'
+            )
         job_dir = jobs.job_dir_of(self._workdir, name)
         status = jobs.read_raw_status(job_dir)
         if status is not None and status['state'] in ('running', 'done'):
@@ -1227,25 +1239,28 @@ class Session:
 
         return job_dir
 
-    def _maxlike_start(self, infer, free_params):
+    def _maxlike_start(self, infer, free_params, bayes):
         """Return ``(init_values, checks)`` from the newest matching maxlike fit.
 
-        The fit must belong to ``infer`` and cover exactly ``free_params``;
-        otherwise there is no start point and a ``heuristic:no_maxlike_prefit``
-        warning suggests running one.
+        The fit must belong to ``infer``, cover exactly ``free_params`` and lie
+        inside the current priors of ``bayes`` (a fit made before a prior was
+        narrowed may not); otherwise there is no start point and a
+        ``heuristic:no_maxlike_prefit`` warning suggests running one.
         """
 
         for entry in reversed(list(self._spec['results'].values())):
             if entry['kind'] != 'maxlike' or entry['infer'] != infer:
                 continue
             best = entry['summary']['best']
-            if list(best) == free_params:
+            if list(best) != free_params:
+                continue
+            if np.isfinite(bayes.calc_logprior([best[a] for a in free_params])):
                 return dict(best), []
 
         message = (
-            f'no maximum-likelihood fit of {infer!r} with the current free parameters; run '
-            'run_maxlike first to catch a bad data-model match in seconds (emcee would also '
-            'start from its best fit)'
+            f'no maximum-likelihood fit of {infer!r} with the current free parameters inside '
+            'their priors; run run_maxlike first to catch a bad data-model match in seconds '
+            '(emcee would also start from its best fit)'
         )
 
         return None, [make_check('warn', 'heuristic:no_maxlike_prefit', message)]
@@ -1287,6 +1302,8 @@ class Session:
             if jobs.read_raw_status(job_dir)['state'] == 'done':
                 raise ValueError(f'job {plan_id!r} is done; plan again under a new name')
             self._check_new_name(plan_id, 'results')
+            jobs.check_result_dir(plan)
+            jobs.write_run_marker(plan)
             jobs.spawn_worker(job_dir)
             self._log('start_sampling', {'plan_id': plan_id, 'wait': wait})
 
@@ -1484,12 +1501,14 @@ class Session:
         for name in names:
             if not self._is_posterior(name):
                 raise ValueError(f'{name!r} is not a posterior result')
-        reference = self._spec['results'][names[0]]['data_fingerprint']
+        # unit order matters: pointwise log-likelihoods are paired channel by channel
+        reference = list(self._spec['results'][names[0]]['data_fingerprint'].items())
         for name in names[1:]:
-            if self._spec['results'][name]['data_fingerprint'] != reference:
+            if list(self._spec['results'][name]['data_fingerprint'].items()) != reference:
                 raise ValueError(
-                    f'{names[0]!r} and {name!r} were not fitted to the same data (units, files, '
-                    'notc, grpg, stat and weight must match); their criteria cannot be compared'
+                    f'{names[0]!r} and {name!r} were not fitted to the same data (units in the '
+                    'same order, files, notc, grpg, stat and weight must match); their criteria '
+                    'cannot be compared'
                 )
         posts = {name: self._posterior(name)['analyzer'] for name in names}
         result, checks = analysis.compare_posteriors(posts, criterion)

@@ -270,6 +270,23 @@ def check_background_type(unit, entry):
     return checks
 
 
+def known_bkg_sig(n, b):
+    r"""Return the Poisson significance of ``n`` counts over a known background ``b``.
+
+    Signed square root of the likelihood ratio,
+    :math:`2 [n \ln(n / b) - (n - b)]`, for a background without error
+    (``STAT_ERR`` of zero).
+    """
+
+    if b <= 0:
+        return float('inf') if n > 0 else 0.0
+    if n <= 0:
+        return -float(np.sqrt(2 * b))
+    ratio = 2 * (n * np.log(n / b) - (n - b))
+
+    return float(np.sign(n - b) * np.sqrt(max(ratio, 0.0)))
+
+
 def check_signal(unit, entry):
     """Warn on a weak signal or a background-dominated spectrum.
 
@@ -296,7 +313,10 @@ def check_signal(unit, entry):
         sigma = float(ppsig(source, background, alpha))
     else:
         error = float(np.sqrt(np.sum(np.asarray(unit.bkg_errors) ** 2)))
-        sigma = float(pgsig(source, alpha * background, alpha * error))
+        if error > 0:
+            sigma = float(pgsig(source, alpha * background, alpha * error))
+        else:
+            sigma = known_bkg_sig(source, alpha * background)
 
     checks = []
     min_sigma = THRESHOLDS['low_snr_sigma'][0]

@@ -80,7 +80,8 @@ def load_posterior(job_dir, entry):
     infer = BayesInfer(objects['infers'][plan['infer']])
     if not os.path.isdir(entry['savepath']):
         raise ValueError(f'sampler files of {plan["job_id"]!r} are missing: {entry["savepath"]}')
-    post = Posterior.load(infer, entry['savepath'], entry['sampler'])
+    ins = entry.get('settings', {}).get('ins', True)
+    post = Posterior.load(infer, entry['savepath'], entry['sampler'], ins=ins)
 
     return post, objects
 
