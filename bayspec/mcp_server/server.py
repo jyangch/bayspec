@@ -162,8 +162,13 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
             holder.startup_error = explain_error(exc)['error']
 
     def tool(annotations):
+        """Register a tool whose result is sent as plain content (JSON text plus images).
 
-        return server.tool(annotations=annotations)
+        mcp >= 1.28 wraps ``-> Any`` results in a structured output model,
+        which cannot serialise an inline ``Image``; mcp 1.27 never did.
+        """
+
+        return server.tool(annotations=annotations, structured_output=False)
 
     @server.resource('bayspec://skill/{topic}', mime_type='text/markdown')
     def skill_reference(topic: str) -> str:
