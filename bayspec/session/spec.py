@@ -14,7 +14,9 @@ which bayspec renumbers when a ``Cfg`` rebuilds a parameter table:
 - ``'<unit>/<label>'`` for a data-side parameter (``sf``, ``bf``, ``rf``).
 """
 
+import copy
 import hashlib
+import json
 import keyword
 import math
 import re
@@ -192,6 +194,27 @@ def _validate_references(spec):
         name = parse_address(address)[1]
         if name not in owners:
             raise ValueError(f'parameter address {address!r} refers to unknown object {name!r}')
+
+
+FIT_SECTIONS = ('data_units', 'data', 'models', 'infers', 'params', 'cfgs', 'links')
+
+
+def fit_sections(spec):
+    """Return a deep copy of the sections of ``spec`` that define a fit."""
+
+    return copy.deepcopy({key: spec[key] for key in FIT_SECTIONS})
+
+
+def fit_hash(spec):
+    """Return the SHA-256 of the fit-defining sections of ``spec``.
+
+    Results, history and versions are left out, so a plan stays valid while
+    only results change.
+    """
+
+    text = json.dumps(fit_sections(spec), sort_keys=True)
+
+    return 'sha256:' + hashlib.sha256(text.encode()).hexdigest()
 
 
 def hash_file(path):

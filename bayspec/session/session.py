@@ -28,10 +28,10 @@ import numpy as np
 
 from ..__info__ import __version__
 from ..data import Data, DataUnit
-from ..infer import Infer, MaxLikeFit
+from ..infer import BayesInfer, Infer, MaxLikeFit
 from ..model.local import local_models
 from ..util.plot import _CTS_STYLES, _FIT_STYLES, _MODEL_STYLES, Plot
-from . import fit as fitting
+from . import fit as fitting, jobs
 from .checks import check_data_unit, check_statistic, has_block, make_check
 from .data import build_data_unit, describe_data_unit, inspect_files, split_row_suffix
 from .model import (
@@ -49,7 +49,15 @@ from .model import (
 )
 from .plots import render
 from .script import spec_to_script
-from .spec import check_name, hash_file, new_spec, parse_address, validate_spec
+from .spec import (
+    check_name,
+    fit_hash,
+    fit_sections,
+    hash_file,
+    new_spec,
+    parse_address,
+    validate_spec,
+)
 
 _FILE_KEYS = ('src', 'bkg', 'rsp', 'rmf', 'arf')
 _KIND_KEYS = ('data_units', 'data', 'models', 'infers')
@@ -384,18 +392,8 @@ class Session:
             ``cpu_count`` and ``bayspec_version``.
         """
 
-        samplers = {}
-        for name in ('nautilus', 'ultranest', 'dynesty', 'emcee'):
-            samplers[name] = importlib.util.find_spec(name) is not None
-        try:
-            import pymultinest  # noqa: F401
-
-            samplers['pymultinest'] = True
-        except (ImportError, OSError, SystemExit):
-            samplers['pymultinest'] = False
-
         return {
-            'samplers': samplers,
+            'samplers': fitting.installed_samplers(),
             'kaleido': importlib.util.find_spec('kaleido') is not None,
             'cpu_count': os.cpu_count() or 1,
             'bayspec_version': __version__,
@@ -1020,6 +1018,145 @@ class Session:
         files = sorted(os.path.join(savepath, f) for f in os.listdir(savepath))
 
         return self._envelope('run_maxlike', {'name': name, **summary}, files=files)
+
+    def plan_sampling(self, infer, sampler=None, settings=None, name=None, seed=42):
+        """Write a sampling plan for the user to confirm; nothing runs yet.
+
+        Times the likelihood, recommends a sampler (spec 10) and writes
+        ``jobs/<name>/plan.json`` with a frozen copy of the fit sections of
+        the snapshot. ``start_sampling`` later refuses the plan if the
+        session changed in between. A plan that has not run (or that failed
+        or was cancelled) can be replaced by planning again under its name.
+
+        Args:
+            infer: Inference name.
+            sampler: One of ``fit.SAMPLERS``; ``None`` takes the recommendation.
+            settings: Keyword arguments for the sampler (``nlive``, ``nstep``,
+                ``n_workers``, ...); bayspec's defaults fill the rest.
+            name: Result and job name, default ``'<infer>_<sampler>'``.
+            seed: Integer random seed written into the plan.
+
+        Returns:
+            Envelope whose result is ``{'plan_id', 'sampler', 'recommended',
+            'reason', 'settings', 'seed', 'free_params', 'init_values',
+            'loglike_ms', 'savepath'}``.
+
+        Raises:
+            ValueError: On an unknown or uninstalled sampler, nautilus with one
+                free parameter, unknown settings, a bad seed, or a name taken
+                by an object or by a job that is running or done.
+        """
+
+        self._require_healthy()
+        with self._mutex:
+            self._require('infers', infer)
+            if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+                raise ValueError(f'seed should be a non-negative integer, got {seed!r}')
+            objects = self._build_objects(self._spec)
+            bayes = BayesInfer(objects['infers'][infer])
+            nfree = bayes.free_nparams
+            if nfree == 0:
+                raise ValueError(f'every parameter of {infer!r} is frozen; free at least one')
+            addresses = self._addresses(objects)
+            free_params = [addresses[id(par)] for par in bayes.free_par.values()]
+            loglike_ms = fitting.time_loglike(bayes)
+
+            installed = fitting.installed_samplers()
+            recommended, reason = fitting.recommend_sampler(nfree, loglike_ms, installed)
+            sampler = recommended if sampler is None else sampler
+            settings = fitting.check_sampler_settings(sampler, settings)
+            if not installed[sampler]:
+                available = [s for s, ok in installed.items() if ok]
+                raise ValueError(
+                    f'{sampler} is not installed here; installed samplers: {", ".join(available)}'
+                )
+            if sampler == 'nautilus' and nfree < 2:
+                raise ValueError('nautilus needs at least two free parameters; use ultranest')
+
+            name = f'{infer}_{sampler}' if name is None else name
+            job_dir = self._check_plan_name(name)
+            init_values, checks = self._maxlike_start(infer, free_params)
+            if nfree >= 6:
+                checks.append(
+                    make_check(
+                        'warn',
+                        'heuristic:high_dim_multimodal',
+                        f'{nfree} free parameters: the posterior may have several modes or '
+                        'degeneracies; ask the user whether to expect that, and consider more '
+                        'live points',
+                    )
+                )
+
+            plan = {
+                'format': jobs.PLAN_FORMAT,
+                'version': jobs.PLAN_VERSION,
+                'job_id': name,
+                'infer': infer,
+                'sampler': sampler,
+                'settings': settings,
+                'seed': seed,
+                'init_values': init_values,
+                'savepath': os.path.join(self._workdir, 'results', name),
+                'free_params': free_params,
+                'loglike_ms': loglike_ms,
+                'recommended': recommended,
+                'reason': reason,
+                'fit_hash': fit_hash(self._spec),
+                'spec': fit_sections(self._spec),
+                'versions': {
+                    'bayspec': __version__,
+                    sampler: fitting.sampler_version(sampler),
+                },
+                'created': datetime.now(timezone.utc).isoformat(timespec='seconds'),  # noqa: UP017
+            }
+            jobs.write_plan(job_dir, plan)
+
+        keys = ('sampler', 'recommended', 'reason', 'settings', 'seed', 'free_params')
+        result = {'plan_id': name, **{k: plan[k] for k in keys}}
+        result.update(
+            {'init_values': init_values, 'loglike_ms': loglike_ms, 'savepath': plan['savepath']}
+        )
+
+        return self._envelope('plan_sampling', result, checks)
+
+    def _check_plan_name(self, name):
+        """Return the job directory for a new plan named ``name``.
+
+        Raises:
+            ValueError: If the name is taken by an object or result, or by a
+                job that is running or done.
+        """
+
+        self._check_new_name(name, 'results')
+        job_dir = jobs.job_dir_of(self._workdir, name)
+        status = jobs.read_raw_status(job_dir)
+        if status is not None and status['state'] in ('running', 'done'):
+            raise ValueError(f'job {name!r} is {status["state"]}; choose another name')
+
+        return job_dir
+
+    def _maxlike_start(self, infer, free_params):
+        """Return ``(init_values, checks)`` from the newest matching maxlike fit.
+
+        The fit must belong to ``infer`` and cover exactly ``free_params``;
+        otherwise there is no start point and a ``heuristic:no_maxlike_prefit``
+        warning suggests running one.
+        """
+
+        for entry in reversed(list(self._spec['results'].values())):
+            if entry['kind'] != 'maxlike' or entry['infer'] != infer:
+                continue
+            best = entry['summary']['best']
+            if list(best) == free_params:
+                return dict(best), []
+
+        message = (
+            f'no maximum-likelihood fit of {infer!r} with the current free parameters; run '
+            'run_maxlike first to catch a bad data-model match in seconds (emcee would also '
+            'start from its best fit)'
+        )
+
+        return None, [make_check('warn', 'heuristic:no_maxlike_prefit', message)]
 
     def _fit_target(self, target):
         """Return ``(infer_like, objects, infer_name)`` for an inference or a fit result.

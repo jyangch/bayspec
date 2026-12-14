@@ -1,14 +1,178 @@
-"""Fit-statistic preview and the maximum-likelihood fit.
+"""Fit-statistic preview, the maximum-likelihood fit and sampling plans.
 
 The maximum-likelihood fit is a diagnostic: it reports the best fit but
 leaves every parameter value as it found it (see :func:`run_maxlike`).
+Sampling itself runs in a worker process (``worker.py``); this module only
+validates settings, times the likelihood and recommends a sampler.
 """
 
+import importlib.util
+import inspect
 import json
 import math
 import os
+import time
+from types import MappingProxyType
+
+import numpy as np
+
+from ..infer import BayesInfer
 
 MAXLIKE_METHODS = ('iminuit', 'lmfit')
+SAMPLERS = ('multinest', 'nautilus', 'ultranest', 'dynesty', 'emcee')
+
+# python module that provides each sampler
+SAMPLER_MODULES = MappingProxyType(
+    {
+        'multinest': 'pymultinest',
+        'nautilus': 'nautilus',
+        'ultranest': 'ultranest',
+        'dynesty': 'dynesty',
+        'emcee': 'emcee',
+    }
+)
+
+# arguments the session sets itself, never taken from the user's settings
+_RESERVED_SETTINGS = ('self', 'savepath', 'resume', 'random_seed', 'verbose')
+
+# spec 10: below these, nested samplers beat nautilus's network-training overhead
+_FAST_NFREE = 5
+_FAST_LOGLIKE_MS = 5.0
+
+
+def _read_sampler_defaults():
+    """Return bayspec's own default settings per sampler, from the method signatures."""
+
+    defaults = {}
+    for sampler in SAMPLERS:
+        params = inspect.signature(getattr(BayesInfer, sampler)).parameters
+        defaults[sampler] = MappingProxyType(
+            {k: p.default for k, p in params.items() if k not in _RESERVED_SETTINGS}
+        )
+
+    return MappingProxyType(defaults)
+
+
+SAMPLER_DEFAULTS = _read_sampler_defaults()
+
+
+def installed_samplers():
+    """Return ``{sampler: installed}`` for the five bayspec samplers.
+
+    MultiNest counts as installed only when ``pymultinest`` imports, since it
+    also needs the compiled MultiNest library.
+    """
+
+    installed = {}
+    for sampler, module in SAMPLER_MODULES.items():
+        if sampler != 'multinest':
+            installed[sampler] = importlib.util.find_spec(module) is not None
+            continue
+        try:
+            import pymultinest  # noqa: F401
+
+            installed[sampler] = True
+        except (ImportError, OSError, SystemExit):
+            installed[sampler] = False
+
+    return installed
+
+
+def check_sampler_settings(sampler, settings):
+    """Merge ``settings`` over bayspec's defaults for ``sampler``.
+
+    Args:
+        sampler: One of :data:`SAMPLERS`.
+        settings: Dict of keyword arguments for the sampler method, or ``None``.
+
+    Returns:
+        The merged settings dict.
+
+    Raises:
+        ValueError: On an unknown sampler, a key the sampler does not take
+            (``savepath``, ``resume``, ``random_seed`` and ``verbose`` are set
+            by the session), or a value that is not plain JSON.
+    """
+
+    if sampler not in SAMPLERS:
+        raise ValueError(f'sampler should be one of {SAMPLERS}, got {sampler!r}')
+    defaults = SAMPLER_DEFAULTS[sampler]
+    settings = dict(settings or {})
+    unknown = sorted(set(settings) - set(defaults))
+    if unknown:
+        raise ValueError(
+            f'{sampler} does not take {", ".join(unknown)}; allowed settings: {", ".join(defaults)}'
+        )
+    try:
+        json.dumps(settings, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'sampler settings should be plain JSON values: {exc}') from None
+
+    return {**defaults, **settings}
+
+
+def time_loglike(infer, ncall=3):
+    """Return the median time of one likelihood evaluation, in ms.
+
+    Evaluates at the current free values (tiny offsets defeat caching), after
+    one warm-up call. Moves the parameters of ``infer``; pass a private copy.
+    """
+
+    theta = np.asarray(infer.free_pvalues, dtype=float)
+    infer.calc_loglike(theta)
+    times = []
+    for i in range(1, ncall + 1):
+        start = time.perf_counter()
+        infer.calc_loglike(theta * (1 + 1e-9 * i))
+        times.append((time.perf_counter() - start) * 1e3)
+
+    return float(np.median(times))
+
+
+def recommend_sampler(nfree, loglike_ms, installed):
+    """Recommend a sampler from the dimension and likelihood cost (spec 10).
+
+    Args:
+        nfree: Number of free parameters.
+        loglike_ms: Time of one likelihood evaluation, ms.
+        installed: ``{sampler: bool}`` as from :func:`installed_samplers`.
+
+    Returns:
+        ``(sampler, reason)``.
+
+    Raises:
+        ValueError: If no usable sampler is installed.
+    """
+
+    fast = nfree <= _FAST_NFREE and loglike_ms < _FAST_LOGLIKE_MS
+    if fast:
+        order = ('ultranest', 'dynesty', 'multinest', 'nautilus', 'emcee')
+        why = (
+            f'{nfree} free parameters and {loglike_ms:.2g} ms per likelihood: a nested '
+            'sampler is fastest and gives the evidence'
+        )
+    else:
+        order = ('nautilus', 'ultranest', 'dynesty', 'multinest', 'emcee')
+        why = (
+            f'{nfree} free parameters and {loglike_ms:.2g} ms per likelihood: nautilus '
+            'pays off for slow or high-dimensional problems'
+        )
+    for sampler in order:
+        if installed.get(sampler) and not (sampler == 'nautilus' and nfree < 2):
+            return sampler, why
+
+    raise ValueError('no usable sampler is installed; install ultranest or dynesty')
+
+
+def sampler_version(sampler):
+    """Return the installed version of ``sampler``'s package, or ``None``."""
+
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return version(SAMPLER_MODULES[sampler])
+    except PackageNotFoundError:
+        return None
 
 
 def _free_rows(infer, addresses):
