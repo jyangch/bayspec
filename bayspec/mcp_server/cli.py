@@ -10,8 +10,9 @@ Usage::
 
 This module imports only the standard library at load time, so
 ``export-skill``, ``--version`` and the install hint work without the
-optional ``mcp`` package. Serving isolates stdout before bayspec or the
-server module is imported (see :mod:`bayspec.mcp_server.stdio`).
+optional ``mcp`` package. Serving isolates stdout before the server module
+is imported (see :mod:`bayspec.mcp_server.stdio`); bayspec itself is
+already loaded by then and prints nothing on import.
 """
 
 import argparse
@@ -72,13 +73,20 @@ def run_export_skill(dest_dir: str, force: bool) -> None:
 def serve(args: argparse.Namespace) -> None:
     """Serve MCP over stdio until the client disconnects."""
 
+    # bayspec already imported pyplot (via bayspec.__init__), so the variable
+    # alone is too late for this process; it still reaches sampling jobs
     os.environ.setdefault('MPLBACKEND', 'Agg')
+    import matplotlib
+
+    matplotlib.use('Agg')
     try:
-        from .stdio import isolate_stdout, run_stdio
+        import mcp.server.fastmcp  # noqa: F401
     except ModuleNotFoundError as exc:
         if exc.name == 'mcp' or (exc.name or '').startswith('mcp.'):
             sys.exit(INSTALL_HINT)
         raise
+    from .stdio import isolate_stdout, run_stdio
+
     saved_fd = isolate_stdout()
 
     import anyio
