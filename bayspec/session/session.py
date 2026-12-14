@@ -107,6 +107,65 @@ def resolve_path(path, base_dir, root_dir=None, must_exist=True):
     return file_path if row is None else f'{file_path}:{row}'
 
 
+def verify_files(name, entry):
+    """Check that every file of a data-unit entry exists and is unchanged."""
+
+    for key in _FILE_KEYS:
+        if not entry.get(key):
+            continue
+        path = split_row_suffix(entry[key])[0]
+        if not os.path.exists(path):
+            raise ValueError(f'data unit {name!r}: file {path} is missing')
+        expected = entry.get('hashes', {}).get(key)
+        if expected is not None and hash_file(path) != expected:
+            raise ValueError(f'data unit {name!r}: file {path} changed since it was added')
+
+
+def build_objects(spec):
+    """Rebuild every bayspec object a snapshot describes.
+
+    Shared by the session and the sampling worker, so both build the same
+    objects from the same snapshot.
+
+    Order: data units (files verified), data containers, models in
+    insertion order (later expressions may name earlier models),
+    configs, parameter links, parameter settings, inferences. Links go
+    before settings so a setting made on any linked parameter applies
+    to its whole group.
+
+    Returns:
+        Dict with ``data_units``, ``data``, ``models`` and ``infers`` (lists
+        of ``(Data, model)`` pairs).
+
+    Raises:
+        ValueError: If a data file is missing or changed, or an object
+            cannot be built.
+    """
+
+    units = {}
+    for name, entry in spec['data_units'].items():
+        verify_files(name, entry)
+        units[name] = build_data_unit(entry)
+    data = {name: Data([(u, units[u]) for u in names]) for name, names in spec['data'].items()}
+
+    models = {}
+    for name, entry in spec['models'].items():
+        models[name] = build_model_from_expr(entry['expr'], models)
+
+    cfg_changes = [{'address': a, 'cfg': v} for a, v in spec['cfgs'].items()]
+    apply_changes(models, units, cfg_changes)
+    apply_links(models, units, spec['links'])
+    par_changes = [{'address': a, **state} for a, state in spec['params'].items()]
+    apply_changes(models, units, par_changes)
+
+    infers = {
+        name: [(data[d], models[m]) for d, m in entry['pairs']]
+        for name, entry in spec['infers'].items()
+    }
+
+    return {'data_units': units, 'data': data, 'models': models, 'infers': infers}
+
+
 class Session:
     """A fitting session bound to one working directory.
 
@@ -141,7 +200,7 @@ class Session:
         self._lock_fd = lock_fd
         self._mutex = threading.Lock()
         self._spec = new_spec()
-        self._objects = self._build_objects(self._spec)
+        self._objects = build_objects(self._spec)
         self._results = {}
         self._problems = {}
 
@@ -190,7 +249,7 @@ class Session:
                 session._check_spec_paths(spec)
                 session._problems = session._file_problems(spec)
                 if not session._problems:
-                    session._objects = session._build_objects(spec)
+                    session._objects = build_objects(spec)
                 session._spec = spec
         except BaseException:
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
@@ -215,19 +274,6 @@ class Session:
 
     # ---- rebuild ----
 
-    def _verify_files(self, name, entry):
-        """Check that every file of a data-unit entry exists and is unchanged."""
-
-        for key in _FILE_KEYS:
-            if not entry.get(key):
-                continue
-            path = split_row_suffix(entry[key])[0]
-            if not os.path.exists(path):
-                raise ValueError(f'data unit {name!r}: file {path} is missing')
-            expected = entry.get('hashes', {}).get(key)
-            if expected is not None and hash_file(path) != expected:
-                raise ValueError(f'data unit {name!r}: file {path} changed since it was added')
-
     def _file_problems(self, spec):
         """Return ``{unit: message}`` for data units that cannot be rebuilt as saved.
 
@@ -238,7 +284,7 @@ class Session:
         problems = {}
         for name, entry in spec['data_units'].items():
             try:
-                self._verify_files(name, entry)
+                verify_files(name, entry)
             except ValueError as exc:
                 problems[name] = str(exc)
                 continue
@@ -271,39 +317,6 @@ class Session:
                 if entry.get(key):
                     resolve_path(entry[key], self._workdir, self._root_dir, must_exist=False)
 
-    def _build_objects(self, spec):
-        """Rebuild every bayspec object a snapshot describes.
-
-        Order: data units (files verified), data containers, models in
-        insertion order (later expressions may name earlier models),
-        configs, parameter links, parameter settings, inferences. Links go
-        before settings so a setting made on any linked parameter applies
-        to its whole group.
-        """
-
-        units = {}
-        for name, entry in spec['data_units'].items():
-            self._verify_files(name, entry)
-            units[name] = build_data_unit(entry)
-        data = {name: Data([(u, units[u]) for u in names]) for name, names in spec['data'].items()}
-
-        models = {}
-        for name, entry in spec['models'].items():
-            models[name] = build_model_from_expr(entry['expr'], models)
-
-        cfg_changes = [{'address': a, 'cfg': v} for a, v in spec['cfgs'].items()]
-        apply_changes(models, units, cfg_changes)
-        apply_links(models, units, spec['links'])
-        par_changes = [{'address': a, **state} for a, state in spec['params'].items()]
-        apply_changes(models, units, par_changes)
-
-        infers = {
-            name: [(data[d], models[m]) for d, m in entry['pairs']]
-            for name, entry in spec['infers'].items()
-        }
-
-        return {'data_units': units, 'data': data, 'models': models, 'infers': infers}
-
     def _commit(self, op, args, candidate):
         """Rebuild from ``candidate``, then swap it in and persist it.
 
@@ -317,7 +330,7 @@ class Session:
         """
 
         problems = self._file_problems(candidate) if self._problems else {}
-        objects = self._objects if problems else self._build_objects(candidate)
+        objects = self._objects if problems else build_objects(candidate)
         self._spec, self._objects, self._problems = candidate, objects, problems
         self._save()
         self._log(op, args)
@@ -607,7 +620,7 @@ class Session:
         with self._mutex:
             links = list(links or [])
             unlinks = list(unlinks or [])
-            trial = self._build_objects(self._spec)
+            trial = build_objects(self._spec)
             models, units = trial['models'], trial['data_units']
             checks = apply_changes(models, units, changes)
             owners = list_param_owners(models, units)
@@ -676,7 +689,7 @@ class Session:
             group.remove(canonical)
         candidate['links'] = [g for g in candidate['links'] if len(g) > 1]
 
-        trial = self._build_objects(candidate)
+        trial = build_objects(candidate)
         new_owners = list_param_owners(trial['models'], trial['data_units'])
         for member, state in affected.items():
             par = resolve_param(trial['models'], trial['data_units'], member)
@@ -998,7 +1011,7 @@ class Session:
             name = f'{infer}_maxlike' if name is None else name
             self._check_new_name(name, 'results')
 
-            objects = self._build_objects(self._spec)
+            objects = build_objects(self._spec)
             savepath = os.path.join(self._workdir, 'results', name)
             bootstrap, summary = fitting.run_maxlike(
                 MaxLikeFit(objects['infers'][infer]), method, savepath, self._addresses(objects)
@@ -1052,7 +1065,7 @@ class Session:
             self._require('infers', infer)
             if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
                 raise ValueError(f'seed should be a non-negative integer, got {seed!r}')
-            objects = self._build_objects(self._spec)
+            objects = build_objects(self._spec)
             bayes = BayesInfer(objects['infers'][infer])
             nfree = bayes.free_nparams
             if nfree == 0:

@@ -1,0 +1,113 @@
+"""Run one sampling job in a detached process.
+
+Usage: ``python -m bayspec.session.worker <job_dir>``. ``jobs.spawn_worker``
+starts it with stdout and stderr sent to ``<job_dir>/stdout.log``. The
+worker rebuilds the fit from the plan's frozen snapshot, runs the sampler,
+writes ``summary.json`` and ends with ``status.json`` ``state`` set to
+``done`` or ``failed``. A heartbeat thread rewrites ``status.json`` every
+``jobs.HEARTBEAT_S`` seconds while it runs.
+"""
+
+import os
+import sys
+import threading
+import time
+import traceback
+
+os.environ.setdefault('MPLBACKEND', 'Agg')
+
+
+def run_job(job_dir):
+    """Run the plan in ``job_dir`` and write its summary.
+
+    Returns:
+        The summary dict.
+    """
+
+    from ..infer import BayesInfer
+    from . import jobs
+    from .model import list_param_addresses
+    from .session import build_objects
+
+    plan = jobs.read_plan(job_dir)
+    objects = build_objects(plan['spec'])
+    infer = BayesInfer(objects['infers'][plan['infer']])
+    if plan['init_values']:
+        rows = dict(list_param_addresses(objects['models'], objects['data_units']))
+        for address, value in plan['init_values'].items():
+            rows[address].val = value
+
+    jobs.update_status(job_dir, phase='sampling')
+    sampler = getattr(infer, plan['sampler'])
+    posterior = sampler(
+        **plan['settings'],
+        savepath=plan['savepath'],
+        random_seed=plan['seed'],
+        resume=True,
+    )
+
+    jobs.update_status(job_dir, phase='summarizing')
+    summary = {
+        'lnZ': posterior.lnZ,
+        'lnZ_err': posterior.lnZ_err,
+        'nsample': len(posterior.posterior_sample),
+    }
+    jobs.write_json(os.path.join(job_dir, 'summary.json'), summary)
+
+    return summary
+
+
+def beat(job_dir, stop, started):
+    """Rewrite ``status.json`` every heartbeat until ``stop`` is set."""
+
+    from . import jobs
+
+    while not stop.wait(jobs.HEARTBEAT_S):
+        jobs.update_status(
+            job_dir,
+            elapsed=round(time.monotonic() - started, 1),
+            log_tail=jobs.read_log_tail(job_dir),
+        )
+
+
+def main(job_dir):
+    """Run the job with a heartbeat and record how it ended."""
+
+    from . import jobs
+
+    started = time.monotonic()
+    plan = jobs.read_plan(job_dir)
+    resumed = os.path.isdir(plan['savepath']) and bool(os.listdir(plan['savepath']))
+    jobs.update_status(job_dir, state='running', pid=os.getpid(), phase='building', elapsed=0.0)
+
+    stop = threading.Event()
+    heart = threading.Thread(target=beat, args=(job_dir, stop, started), daemon=True)
+    heart.start()
+    try:
+        run_job(job_dir)
+    except Exception as exc:
+        traceback.print_exc()
+        error = f'{type(exc).__name__}: {exc}'
+        if resumed:
+            error += (
+                f' (the run resumed from files in {plan["savepath"]}; if they are left over '
+                'from a killed run, plan again under a new name or remove that directory)'
+            )
+        state = {'state': 'failed', 'error': error}
+    else:
+        state = {'state': 'done', 'phase': 'done'}
+    stop.set()
+    heart.join()
+    sys.stdout.flush()
+    jobs.update_status(
+        job_dir,
+        **state,
+        elapsed=round(time.monotonic() - started, 1),
+        log_tail=jobs.read_log_tail(job_dir),
+    )
+
+    return 0 if state['state'] == 'done' else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1]))
