@@ -11,8 +11,8 @@ import operator
 
 from ..model.local import local_models
 from ..util.prior import all_priors
-from .checks import check_prior, has_block, make_check
-from .spec import check_param_state, match_label, parse_address
+from .check import check_prior, has_block, make_check
+from .snapshot import check_param_state, match_label, parse_address
 
 _KINDS = ('add', 'mul', 'math')
 _BINOPS = {

@@ -111,7 +111,7 @@ def check_prior(label, prior_spec):
         List of check records, empty when nothing is notable.
     """
 
-    from .spec import normalize_label
+    from .snapshot import normalize_label
 
     key = normalize_label(label)
     low, high = prior_bounds(prior_spec)

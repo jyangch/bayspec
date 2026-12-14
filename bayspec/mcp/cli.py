@@ -61,7 +61,7 @@ def build_parser() -> argparse.ArgumentParser:
 def run_export_skill(dest_dir: str, force: bool) -> None:
     """Copy the skill and print its path; exit 1 when the target exists."""
 
-    from bayspec.session.guide import export_skill
+    from bayspec.session.skill import export_skill
 
     try:
         path = export_skill(dest_dir, force=force)

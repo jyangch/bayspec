@@ -14,8 +14,8 @@ import warnings
 
 from ..infer import BayesInfer, Posterior
 from ..util.tools import select_model
-from . import jobs
-from .checks import check_posterior, make_check
+from . import job
+from .check import check_posterior, make_check
 
 INTERVAL = 0.6827
 
@@ -75,7 +75,7 @@ def load_posterior(job_dir, entry):
 
     from .session import build_objects
 
-    plan = jobs.read_plan(job_dir)
+    plan = job.read_plan(job_dir)
     objects = build_objects(plan['spec'])
     infer = BayesInfer(objects['infers'][plan['infer']])
     if not os.path.isdir(entry['savepath']):

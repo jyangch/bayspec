@@ -11,13 +11,13 @@ from importlib.resources import as_file, files
 import os
 import shutil
 
-_REFERENCES = ('skill', 'references')
+_REFERENCES = 'references'
 
 
 def list_skill_topics():
     """Return the sorted names of the reference topics (file stems)."""
 
-    folder = files('bayspec.session').joinpath(*_REFERENCES)
+    folder = files('bayspec.session.skill').joinpath(_REFERENCES)
 
     return sorted(item.name[:-3] for item in folder.iterdir() if item.name.endswith('.md'))
 
@@ -37,7 +37,9 @@ def read_skill(topic='protocol'):
         raise ValueError(f'unknown guide topic {topic!r}; choose one of: {", ".join(topics)}')
 
     return (
-        files('bayspec.session').joinpath(*_REFERENCES, f'{topic}.md').read_text(encoding='utf-8')
+        files('bayspec.session.skill')
+        .joinpath(_REFERENCES, f'{topic}.md')
+        .read_text(encoding='utf-8')
     )
 
 
@@ -68,7 +70,7 @@ def export_skill(dest_dir, force=False):
             )
         shutil.rmtree(target)
     os.makedirs(os.path.dirname(target), exist_ok=True)
-    with as_file(files('bayspec.session').joinpath('skill')) as source:
-        shutil.copytree(source, target, ignore=shutil.ignore_patterns('__pycache__', '.*'))
+    with as_file(files('bayspec.session.skill')) as source:
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns('__pycache__', '.*', '*.py'))
 
     return target

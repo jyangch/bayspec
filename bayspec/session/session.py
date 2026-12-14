@@ -33,8 +33,8 @@ from ..data import Data, DataUnit
 from ..infer import BayesInfer, Infer, MaxLikeFit
 from ..model.local import local_models
 from ..util.plot import _CTS_STYLES, _FIT_STYLES, _MODEL_STYLES, Plot
-from . import analysis, fit as fitting, jobs
-from .checks import check_data_unit, check_statistic, has_block, make_check
+from . import infer as infer_ops, job, result as result_ops
+from .check import check_data_unit, check_statistic, has_block, make_check
 from .data import build_data_unit, describe_data_unit, inspect_files, split_row_suffix
 from .model import (
     apply_changes,
@@ -49,9 +49,9 @@ from .model import (
     list_prior_names,
     resolve_param,
 )
-from .plots import render
+from .plot import render
 from .script import spec_to_script
-from .spec import (
+from .snapshot import (
     check_name,
     fit_hash,
     fit_sections,
@@ -179,7 +179,7 @@ class Session:
     Construct with :meth:`open`; call :meth:`close` to release the
     directory lock. Every public operation returns an envelope
     ``{'result', 'checks', 'next', 'files'}``: the operation's result, check
-    records to relay (see :mod:`bayspec.session.checks`), suggested next
+    records to relay (see :mod:`bayspec.session.check`), suggested next
     operations, and files written.
     """
 
@@ -457,7 +457,7 @@ class Session:
         """
 
         return {
-            'samplers': fitting.installed_samplers(),
+            'samplers': infer_ops.installed_samplers(),
             'kaleido': importlib.util.find_spec('kaleido') is not None,
             'cpu_count': os.cpu_count() or 1,
             'bayspec_version': __version__,
@@ -919,7 +919,7 @@ class Session:
             for result in dropped:
                 self._results.pop(result, None)
             for job_id in job_ids:
-                shutil.rmtree(jobs.job_dir_of(self._workdir, job_id), ignore_errors=True)
+                shutil.rmtree(job.job_dir_of(self._workdir, job_id), ignore_errors=True)
 
         return self._envelope('delete_object', {'deleted': name, 'kind': kind})
 
@@ -931,7 +931,7 @@ class Session:
         for job_id, status in self._read_jobs().items():
             if status['state'] != 'running':
                 continue
-            infer = jobs.read_plan(jobs.job_dir_of(self._workdir, job_id))['infer']
+            infer = job.read_plan(job.job_dir_of(self._workdir, job_id))['infer']
             if name in (job_id, infer):
                 raise ValueError(
                     f'sampling job {job_id!r} of {name!r} is running; cancel it with cancel_job first'
@@ -1030,9 +1030,9 @@ class Session:
         for name, entry in self._spec['results'].items():
             if entry['kind'] != 'posterior':
                 continue
-            job_dir = jobs.job_dir_of(self._workdir, entry['job'])
+            job_dir = job.job_dir_of(self._workdir, entry['job'])
             plan_path = os.path.join(job_dir, 'plan.json')
-            if os.path.exists(plan_path) and jobs.read_plan(job_dir)['fit_hash'] == current:
+            if os.path.exists(plan_path) and job.read_plan(job_dir)['fit_hash'] == current:
                 continue
             message = (
                 f'the session changed after {name!r} was sampled; the script rebuilds the '
@@ -1078,7 +1078,7 @@ class Session:
 
         self._require_healthy()
         self._require('infers', infer)
-        result = fitting.preview_fit(self._infer(infer), self._addresses(self._objects))
+        result = infer_ops.preview_fit(self._infer(infer), self._addresses(self._objects))
 
         return self._envelope('preview_fit', result)
 
@@ -1097,22 +1097,22 @@ class Session:
 
         Returns:
             Envelope whose result is ``{'name', 'method', 'best', 'errors',
-            'minos_errors', 'stat', 'dof'}`` (see ``fit.run_maxlike``).
+            'minos_errors', 'stat', 'dof'}`` (see ``infer.run_maxlike``).
         """
 
         self._require_healthy()
         with self._mutex:
             self._require('infers', infer)
-            if method not in fitting.MAXLIKE_METHODS:
+            if method not in infer_ops.MAXLIKE_METHODS:
                 raise ValueError(
-                    f'method should be one of {fitting.MAXLIKE_METHODS}, got {method!r}'
+                    f'method should be one of {infer_ops.MAXLIKE_METHODS}, got {method!r}'
                 )
             name = f'{infer}_maxlike' if name is None else name
             self._check_new_name(name, 'results')
 
             objects = build_objects(self._spec)
             savepath = os.path.join(self._workdir, 'results', name)
-            bootstrap, summary = fitting.run_maxlike(
+            bootstrap, summary = infer_ops.run_maxlike(
                 MaxLikeFit(objects['infers'][infer]), method, savepath, self._addresses(objects)
             )
 
@@ -1171,12 +1171,12 @@ class Session:
                 raise ValueError(f'every parameter of {infer!r} is frozen; free at least one')
             addresses = self._addresses(objects)
             free_params = [addresses[id(par)] for par in bayes.free_par.values()]
-            loglike_ms = fitting.time_loglike(bayes)
+            loglike_ms = infer_ops.time_loglike(bayes)
 
-            installed = fitting.installed_samplers()
-            recommended, reason = fitting.recommend_sampler(nfree, loglike_ms, installed)
+            installed = infer_ops.installed_samplers()
+            recommended, reason = infer_ops.recommend_sampler(nfree, loglike_ms, installed)
             sampler = recommended if sampler is None else sampler
-            settings = fitting.check_sampler_settings(sampler, settings)
+            settings = infer_ops.check_sampler_settings(sampler, settings)
             if not installed[sampler]:
                 available = [s for s, ok in installed.items() if ok]
                 raise ValueError(
@@ -1200,8 +1200,8 @@ class Session:
                 )
 
             plan = {
-                'format': jobs.PLAN_FORMAT,
-                'version': jobs.PLAN_VERSION,
+                'format': job.PLAN_FORMAT,
+                'version': job.PLAN_VERSION,
                 'job_id': name,
                 'infer': infer,
                 'sampler': sampler,
@@ -1217,12 +1217,12 @@ class Session:
                 'spec': fit_sections(self._spec),
                 'versions': {
                     'bayspec': __version__,
-                    sampler: fitting.sampler_version(sampler),
+                    sampler: infer_ops.sampler_version(sampler),
                 },
                 'created': datetime.now(timezone.utc).isoformat(timespec='seconds'),  # noqa: UP017
             }
-            jobs.check_result_dir(plan)
-            jobs.write_plan(job_dir, plan)
+            job.check_result_dir(plan)
+            job.write_plan(job_dir, plan)
 
         keys = ('sampler', 'recommended', 'reason', 'settings', 'seed', 'free_params')
         result = {'plan_id': name, **{k: plan[k] for k in keys}}
@@ -1246,8 +1246,8 @@ class Session:
             raise ValueError(
                 f'name {name!r} is already used by a {entry["kind"]} result; choose another name'
             )
-        job_dir = jobs.job_dir_of(self._workdir, name)
-        status = jobs.read_raw_status(job_dir)
+        job_dir = job.job_dir_of(self._workdir, name)
+        status = job.read_raw_status(job_dir)
         if status is not None and status['state'] in ('running', 'done'):
             raise ValueError(f'job {name!r} is {status["state"]}; choose another name')
 
@@ -1301,9 +1301,9 @@ class Session:
 
         self._require_healthy()
         with self._mutex:
-            job_dir = jobs.job_dir_of(self._workdir, plan_id)
+            job_dir = job.job_dir_of(self._workdir, plan_id)
             check_name(plan_id)
-            plan = jobs.read_plan(job_dir)
+            plan = job.read_plan(job_dir)
             if plan['fit_hash'] != fit_hash(self._spec):
                 raise ValueError(
                     f'the session changed after this plan ({plan_id!r}); run plan_sampling again'
@@ -1313,18 +1313,18 @@ class Session:
                     raise ValueError(
                         f'job {job_id!r} is running; wait for it or cancel it with cancel_job'
                     )
-            if jobs.read_raw_status(job_dir)['state'] == 'done':
+            if job.read_raw_status(job_dir)['state'] == 'done':
                 raise ValueError(f'job {plan_id!r} is done; plan again under a new name')
             self._check_new_name(plan_id, 'results')
-            jobs.check_result_dir(plan)
-            jobs.write_run_marker(plan)
-            jobs.spawn_worker(job_dir)
+            job.check_result_dir(plan)
+            job.write_run_marker(plan)
+            job.spawn_worker(job_dir)
             self._log('start_sampling', {'plan_id': plan_id, 'wait': wait})
 
         if wait:
             deadline = time.monotonic() + self._START_WAIT_S
             while time.monotonic() < deadline:
-                if jobs.read_status(job_dir)['state'] != 'running':
+                if job.read_status(job_dir)['state'] != 'running':
                     break
                 time.sleep(0.5)
 
@@ -1340,7 +1340,7 @@ class Session:
         """
 
         check_name(job_id)
-        if not os.path.exists(os.path.join(jobs.job_dir_of(self._workdir, job_id), 'plan.json')):
+        if not os.path.exists(os.path.join(job.job_dir_of(self._workdir, job_id), 'plan.json')):
             raise ValueError(f'unknown sampling job {job_id!r}')
 
         return self._job_envelope('check_job', job_id)
@@ -1352,7 +1352,7 @@ class Session:
         for job_id, status in self._read_jobs().items():
             if status['state'] == 'done':
                 checks += self._register_job(job_id)
-            plan = jobs.read_plan(jobs.job_dir_of(self._workdir, job_id))
+            plan = job.read_plan(job.job_dir_of(self._workdir, job_id))
             rows.append(
                 {
                     'job_id': job_id,
@@ -1369,8 +1369,8 @@ class Session:
         """Stop a running sampling job; its checkpoint files stay for a restart."""
 
         check_name(job_id)
-        job_dir = jobs.job_dir_of(self._workdir, job_id)
-        status = jobs.cancel(job_dir)
+        job_dir = job.job_dir_of(self._workdir, job_id)
+        status = job.cancel(job_dir)
         self._log('cancel_job', {'job_id': job_id})
 
         return self._envelope('cancel_job', {'job_id': job_id, 'state': status['state']})
@@ -1385,15 +1385,15 @@ class Session:
         for job_id in sorted(os.listdir(root)):
             job_dir = os.path.join(root, job_id)
             if os.path.exists(os.path.join(job_dir, 'plan.json')):
-                found[job_id] = jobs.read_status(job_dir)
+                found[job_id] = job.read_status(job_dir)
 
         return found
 
     def _job_envelope(self, op, job_id):
         """Return the status envelope of one job, registering it when done."""
 
-        job_dir = jobs.job_dir_of(self._workdir, job_id)
-        status = jobs.read_status(job_dir)
+        job_dir = job.job_dir_of(self._workdir, job_id)
+        status = job.read_status(job_dir)
         checks = []
         if status['state'] == 'done':
             checks = self._register_job(job_id)
@@ -1426,8 +1426,8 @@ class Session:
         with self._mutex:
             if job_id in self._spec['results']:
                 return []
-            job_dir = jobs.job_dir_of(self._workdir, job_id)
-            plan = jobs.read_plan(job_dir)
+            job_dir = job.job_dir_of(self._workdir, job_id)
+            plan = job.read_plan(job_dir)
             infer = plan['infer']
             if infer not in self._spec['infers']:
                 message = (
@@ -1442,7 +1442,7 @@ class Session:
                 u: {k: frozen['data_units'][u].get(k) for k in self._FINGERPRINT_KEYS}
                 for u in units
             }
-            report = jobs.read_json(os.path.join(job_dir, 'summary.json'))
+            report = job.read_json(os.path.join(job_dir, 'summary.json'))
             candidate = copy.deepcopy(self._spec)
             candidate['results'][job_id] = {
                 'kind': 'posterior',
@@ -1470,7 +1470,7 @@ class Session:
 
         Returns:
             Envelope whose result is ``{'name', 'summary', 'png'}`` (see
-            ``analysis.summarize_posterior``), with the posterior checks and
+            ``result.summarize_posterior``), with the posterior checks and
             the corner plot files.
         """
 
@@ -1478,7 +1478,7 @@ class Session:
             raise ValueError(f'{name!r} is not a posterior result; finished sampling jobs are')
         entry = self._spec['results'][name]
         held = self._posterior(name)
-        summary, checks = analysis.summarize_posterior(
+        summary, checks = result_ops.summarize_posterior(
             held['analyzer'], held['addresses'], entry['sampler'], entry['savepath']
         )
         corner = self.plot(name, kind='corner', style='default')
@@ -1501,7 +1501,7 @@ class Session:
 
         Returns:
             Envelope whose result is the comparison table (see
-            ``analysis.compare_posteriors``).
+            ``result.compare_posteriors``).
 
         Raises:
             ValueError: If fewer than two distinct posterior results are
@@ -1525,7 +1525,7 @@ class Session:
                     'cannot be compared'
                 )
         posts = {name: self._posterior(name)['analyzer'] for name in names}
-        result, checks = analysis.compare_posteriors(posts, criterion)
+        result, checks = result_ops.compare_posteriors(posts, criterion)
 
         return self._envelope('compare_models', result, checks)
 
@@ -1563,7 +1563,7 @@ class Session:
             raise ValueError(f'negrid should be an integer >= 2, got {negrid!r}')
 
         entry = self._spec['results'][name]
-        plan = jobs.read_plan(jobs.job_dir_of(self._workdir, entry['job']))
+        plan = job.read_plan(job.job_dir_of(self._workdir, entry['job']))
         pairs = plan['spec']['infers'][entry['infer']]['pairs']
         models = list(dict.fromkeys(m for _, m in pairs))
         if model is None and len(models) > 1:
@@ -1585,7 +1585,7 @@ class Session:
             'median': float(sample['median']),
             'low': low,
             'high': high,
-            'interval': analysis.INTERVAL,
+            'interval': result_ops.INTERVAL,
         }
 
         return self._envelope('calc_flux', result)
@@ -1628,7 +1628,7 @@ class Session:
             raise ValueError(f'{name!r} is not a posterior result')
         extension = self._EXPORT_FORMATS[format]
         target = self._export_target(path or f'exports/{name}{extension}', extension, overwrite)
-        analysis.write_result_table(name, self._spec['results'][name]['summary'], format, target)
+        result_ops.write_result_table(name, self._spec['results'][name]['summary'], format, target)
 
         return self._envelope('export_results', {'path': target}, files=[target])
 
@@ -1645,9 +1645,9 @@ class Session:
         held = self._results.get(name)
         if held is None:
             entry = self._spec['results'][name]
-            job_dir = jobs.job_dir_of(self._workdir, entry['job'])
-            post, objects = analysis.load_posterior(job_dir, entry)
-            addresses = jobs.read_plan(job_dir)['free_params']
+            job_dir = job.job_dir_of(self._workdir, entry['job'])
+            post, objects = result_ops.load_posterior(job_dir, entry)
+            addresses = job.read_plan(job_dir)['free_params']
             held = {'analyzer': post, 'objects': objects, 'addresses': addresses}
             self._results[name] = held
 

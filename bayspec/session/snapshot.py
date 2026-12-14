@@ -24,7 +24,7 @@ import re
 from ..__info__ import __version__
 from ..model.local import local_models
 from ..util.prior import all_priors
-from .fit import MAXLIKE_METHODS, SAMPLERS
+from .infer import MAXLIKE_METHODS, SAMPLERS
 
 SPEC_FORMAT = 'bayspec-session'
 SPEC_VERSION = 1

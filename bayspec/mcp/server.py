@@ -19,7 +19,6 @@ from mcp.types import ToolAnnotations
 from ..model.local import local_models
 from ..session import Session, list_skill_topics, read_skill
 from ..session.data import inspect_files
-from ..session.errors import explain_error
 from ..session.model import describe_model, list_local_models, list_prior_names
 from ..session.session import resolve_path
 
@@ -117,6 +116,35 @@ def _add_plot(envelope, draw):
     envelope['files'] += figure['files']
 
     return envelope
+
+
+def explain_error(exc: Exception) -> dict[str, str | None]:
+    """Turn an exception into a short actionable message without a traceback.
+
+    Args:
+        exc: Exception raised by a session operation.
+
+    Returns:
+        Dict with ``error`` (one-line message) and ``hint`` (suggested next
+        MCP call, or ``None``).
+    """
+
+    if isinstance(exc, FileNotFoundError):
+        target = exc.filename or (exc.args[0] if exc.args else '')
+        return {
+            'error': f'file not found: {target}',
+            'hint': 'check the path, or call bayspec_inspect_files on its folder',
+        }
+    if isinstance(exc, KeyError):
+        name = exc.args[0] if exc.args else ''
+        return {
+            'error': f'unknown name {name!r}',
+            'hint': 'call bayspec_get_session to list the objects in this session',
+        }
+    if isinstance(exc, (ValueError, TypeError)):
+        return {'error': str(exc), 'hint': None}
+
+    return {'error': f'{type(exc).__name__}: {exc}', 'hint': None}
 
 
 def _call(operation, *args, **kwargs):

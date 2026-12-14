@@ -1,11 +1,11 @@
 """Run one sampling job in a detached process.
 
-Usage: ``python -m bayspec.session.worker <job_dir>``. ``jobs.spawn_worker``
+Usage: ``python -m bayspec.session.worker <job_dir>``. ``job.spawn_worker``
 starts it with stdout and stderr sent to ``<job_dir>/stdout.log``. The
 worker rebuilds the fit from the plan's frozen snapshot, runs the sampler,
 writes ``summary.json`` and ends with ``status.json`` ``state`` set to
 ``done`` or ``failed``. A heartbeat thread rewrites ``status.json`` every
-``jobs.HEARTBEAT_S`` seconds while it runs.
+``job.HEARTBEAT_S`` seconds while it runs.
 """
 
 import os
@@ -27,12 +27,12 @@ def run_job(job_dir):
     """
 
     from ..infer import BayesInfer
-    from . import jobs
-    from .analysis import summarize_posterior
+    from . import job
     from .model import list_param_addresses
+    from .result import summarize_posterior
     from .session import build_objects
 
-    plan = jobs.read_plan(job_dir)
+    plan = job.read_plan(job_dir)
     objects = build_objects(plan['spec'])
     infer = BayesInfer(objects['infers'][plan['infer']])
     if plan['init_values']:
@@ -47,7 +47,7 @@ def run_job(job_dir):
                 'move; fix the values or priors and plan again'
             )
 
-    jobs.update_status(job_dir, phase='sampling')
+    job.update_status(job_dir, phase='sampling')
     sampler = getattr(infer, plan['sampler'])
     posterior = sampler(
         **plan['settings'],
@@ -56,12 +56,12 @@ def run_job(job_dir):
         resume=True,
     )
 
-    jobs.update_status(job_dir, phase='summarizing')
+    job.update_status(job_dir, phase='summarizing')
     summary, checks = summarize_posterior(
         posterior, plan['free_params'], plan['sampler'], plan['savepath']
     )
     report = {'summary': summary, 'checks': checks}
-    jobs.write_json(os.path.join(job_dir, 'summary.json'), report)
+    job.write_json(os.path.join(job_dir, 'summary.json'), report)
 
     return report
 
@@ -69,27 +69,27 @@ def run_job(job_dir):
 def beat(job_dir, stop, started):
     """Rewrite ``status.json`` every heartbeat until ``stop`` is set."""
 
-    from . import jobs
+    from . import job
 
-    while not stop.wait(jobs.HEARTBEAT_S):
-        jobs.update_status(
+    while not stop.wait(job.HEARTBEAT_S):
+        job.update_status(
             job_dir,
             elapsed=round(time.monotonic() - started, 1),
-            log_tail=jobs.read_log_tail(job_dir),
+            log_tail=job.read_log_tail(job_dir),
         )
 
 
 def main(job_dir):
     """Run the job with a heartbeat and record how it ended."""
 
-    from . import jobs
+    from . import job
 
     started = time.monotonic()
-    plan = jobs.read_plan(job_dir)
+    plan = job.read_plan(job_dir)
     resumed = os.path.isdir(plan['savepath']) and any(
-        f != jobs.RUN_MARKER for f in os.listdir(plan['savepath'])
+        f != job.RUN_MARKER for f in os.listdir(plan['savepath'])
     )
-    jobs.update_status(job_dir, state='running', pid=os.getpid(), phase='building', elapsed=0.0)
+    job.update_status(job_dir, state='running', pid=os.getpid(), phase='building', elapsed=0.0)
 
     stop = threading.Event()
     heart = threading.Thread(target=beat, args=(job_dir, stop, started), daemon=True)
@@ -110,11 +110,11 @@ def main(job_dir):
     stop.set()
     heart.join()
     sys.stdout.flush()
-    jobs.update_status(
+    job.update_status(
         job_dir,
         **state,
         elapsed=round(time.monotonic() - started, 1),
-        log_tail=jobs.read_log_tail(job_dir),
+        log_tail=job.read_log_tail(job_dir),
     )
 
     return 0 if state['state'] == 'done' else 1

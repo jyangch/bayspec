@@ -71,9 +71,11 @@ setup(
         'bayspec': [
             'docs/xsect/*.npz',
             'docs/xsect/*.fits',
-            'session/skill/*.md',
-            'session/skill/references/*.md',
-        ]
+        ],
+        'bayspec.session.skill': [
+            '*.md',
+            'references/*.md',
+        ],
     },
     include_package_data=True,
     project_urls={

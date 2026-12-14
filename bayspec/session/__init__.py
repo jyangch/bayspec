@@ -6,7 +6,7 @@ This subpackage never imports ``mcp``; ``bayspec/__init__.py`` does not
 import it either, so ``import bayspec`` stays unaffected.
 """
 
-from .guide import list_skill_topics, read_skill
 from .session import Session
+from .skill import list_skill_topics, read_skill
 
 __all__ = ['Session', 'list_skill_topics', 'read_skill']

@@ -14,7 +14,7 @@ import ast
 import keyword
 import textwrap
 
-from .spec import parse_address, validate_spec
+from .snapshot import parse_address, validate_spec
 
 SAVEPATH_TOKEN = './bayspec_results'
 _UNIT_KEYS = ('src', 'bkg', 'rmf', 'arf', 'rsp', 'notc', 'stat', 'grpg', 'rebn', 'time')
