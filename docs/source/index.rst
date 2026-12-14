@@ -25,6 +25,7 @@ Contents
    :maxdepth: 2
 
    installation
+   mcp
    tutorials
    modules
 

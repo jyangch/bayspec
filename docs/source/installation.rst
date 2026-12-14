@@ -20,6 +20,18 @@ installs all three; ``bayspec[nautilus]``, ``bayspec[ultranest]``, or
 `mpi4py <https://mpi4py.readthedocs.io/>`_.
 
 
+Optional: chat assistants (MCP)
+-------------------------------
+
+.. code:: bash
+
+   pip install "bayspec[mcp]"
+
+installs the ``bayspec-mcp`` server for Claude, Cursor, Antigravity and other
+MCP chat apps, together with the pure-pip samplers; see
+:doc:`mcp` for the client setup.
+
+
 Optional: ``MultiNest`` sampler
 -------------------------------
 

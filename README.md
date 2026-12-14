@@ -122,6 +122,30 @@ A public, hosted deployment runs on Hugging Face Spaces:
 [![Open in Spaces](https://huggingface.co/datasets/huggingface/badges/resolve/main/open-in-hf-spaces-sm.svg)](https://huggingface.co/spaces/jyangch/bayspec)
 
 
+## Chat assistants (MCP)
+
+`bayspec-mcp` lets you fit spectra by talking to a chat assistant
+(Claude Desktop, Claude Code, Cursor, Antigravity and other MCP apps)
+instead of writing code. The assistant asks you before it chooses energy
+ranges, statistics, models, priors or sampling plans, and every session
+exports a standalone script that reproduces the fit.
+
+```bash
+pip install "bayspec[mcp]"
+which bayspec-mcp    # absolute path for the app's configuration
+```
+
+For Claude Desktop, add to `claude_desktop_config.json`
+(*Settings > Developer > Edit Config*) and restart the app:
+
+```json
+{"mcpServers": {"bayspec": {"command": "/abs/path/to/bayspec-mcp"}}}
+```
+
+The [chat assistant guide](https://bayspec.readthedocs.io/en/latest/mcp.html)
+covers the other apps, server options and the *BaySpec* skill.
+
+
 ## Documentation
 
 Read the [full documentation](https://bayspec.readthedocs.io) or browse
