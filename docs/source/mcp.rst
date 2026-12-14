@@ -34,12 +34,31 @@ Chat apps start the server themselves and often do not see your shell's
    which bayspec-mcp
    # e.g. /Users/me/.venvs/bayspec/bin/bayspec-mcp
 
-Check the install with ``bayspec-mcp --version``.
+``bayspec-mcp --version`` prints the bayspec version, but it also works
+without the ``mcp`` extra. To check that the extra is installed, ask the same
+environment for the MCP SDK; it should print a 1.x version:
+
+.. code:: bash
+
+   /Users/me/.venvs/bayspec/bin/python -c "from importlib.metadata import version; print(version('mcp'))"
 
 .. note::
 
    Once a release with the ``mcp`` extra is on PyPI, ``uv`` users can skip the
-   install and use ``uvx --from "bayspec[mcp]" bayspec-mcp`` as the command.
+   install and let ``uvx`` run the server. In the configuration, ``command`` is
+   the absolute path of ``uvx`` (from ``which uvx``, often ``~/.local/bin/uvx``)
+   and the rest goes into ``args``:
+
+   .. code:: json
+
+      {
+        "mcpServers": {
+          "bayspec": {
+            "command": "/Users/me/.local/bin/uvx",
+            "args": ["--from", "bayspec[mcp]", "bayspec-mcp"]
+          }
+        }
+      }
 
 
 Configure your chat app
@@ -114,8 +133,11 @@ A typical single-detector fit looks like this:
    seed, result folder) and starts only after you say yes. Each new plan
    needs its own yes.
 5. Ask *"export the script"* to get ``exports/fit_script.py`` in the session
-   folder. It runs on its own with ``python fit_script.py`` and reproduces the
-   fit.
+   folder. It runs on its own and reproduces the fit. Run it with the Python
+   of the environment where bayspec is installed, which sits next to
+   ``bayspec-mcp`` (for example
+   ``/Users/me/.venvs/bayspec/bin/python fit_script.py``); a plain ``python``
+   from another environment cannot import bayspec.
 
 
 Long runs
