@@ -140,40 +140,82 @@ def _notc_intervals(notc):
     return [list(pair) for pair in notc]
 
 
+def check_statistic(entry):
+    """Check that the fit statistic matches whether a background is loaded.
+
+    bayspec's ``cstat``/``ppstat`` profile a Poisson background; with no
+    background file they fit a fake zero-count background that absorbs
+    source counts. bayspec's ``pstat`` ignores the background entirely,
+    unlike XSPEC's ``pstat``.
+
+    Args:
+        entry: Session entry of a data unit (``stat``, optional ``bkg``).
+
+    Returns:
+        ``block`` for ``cstat``/``ppstat`` without a background, ``warn``
+        for ``pstat`` with one.
+    """
+
+    stat = entry.get('stat', 'pgstat')
+    has_bkg = entry.get('bkg') is not None
+    if stat in ('cstat', 'ppstat') and not has_bkg:
+        return [
+            make_check(
+                'block',
+                'background_stat_without_background',
+                f'{stat} models a Poisson background but no background file was given; '
+                'use pstat for a spectrum with no background, or add the background file',
+            )
+        ]
+    if stat == 'pstat' and has_bkg:
+        return [
+            make_check(
+                'warn',
+                'pstat_ignores_background',
+                'pstat ignores the background file; use cstat for a Poisson background '
+                'or pgstat for a Gaussian one',
+            )
+        ]
+
+    return []
+
+
 def check_data_unit(unit, entry):
-    """Check a data unit's noticed energy range against its response.
+    """Check a data unit's statistic and noticed energy range.
 
     Args:
         unit: The built ``DataUnit``.
         entry: Its session entry; ``entry['notc']`` is the requested range.
 
     Returns:
-        ``block`` when every requested interval lies outside the response
-        channel range, ``warn`` when an interval is clipped by it.
+        The :func:`check_statistic` checks, then ``block`` when every
+        requested interval lies outside the response channel range, or
+        ``warn`` when an interval is clipped by it.
     """
 
+    checks = check_statistic(entry)
     chbin = np.asarray(unit.rsp_ins.chbin)
     low, high = float(np.min(chbin)), float(np.max(chbin))
     intervals = _notc_intervals(entry.get('notc'))
     if not intervals:
-        return []
+        return checks
 
     if all(hi <= low or lo >= high for lo, hi in intervals):
-        return [
+        checks.append(
             make_check(
                 'block',
                 'notc_outside_response',
                 f'notc {entry["notc"]} lies outside the response range {low:g}-{high:g} keV',
             )
-        ]
-    if any(lo < low or hi > high for lo, hi in intervals):
-        return [
+        )
+    elif any(lo < low or hi > high for lo, hi in intervals):
+        checks.append(
             make_check(
                 'warn',
                 'notc_clipped',
                 f'notc {entry["notc"]} extends beyond the response range {low:g}-{high:g} keV '
                 'and is clipped to it',
             )
-        ]
+        )
 
-    return []
+    return checks
