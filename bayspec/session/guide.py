@@ -6,7 +6,10 @@ directory (``SKILL.md`` plus ``references/*.md``). The MCP server sends
 references on request.
 """
 
-from importlib.resources import files
+import errno
+from importlib.resources import as_file, files
+import os
+import shutil
 
 _REFERENCES = ('skill', 'references')
 
@@ -36,3 +39,36 @@ def read_skill(topic='protocol'):
     return (
         files('bayspec.session').joinpath(*_REFERENCES, f'{topic}.md').read_text(encoding='utf-8')
     )
+
+
+def export_skill(dest_dir, force=False):
+    """Copy the packaged skill folder to ``<dest_dir>/bayspec``.
+
+    The folder name matches ``name: bayspec`` in ``SKILL.md``, which is
+    what clients that read local skills (Claude Code, Antigravity) expect.
+
+    Args:
+        dest_dir: Folder that receives the skill; created if missing, ``~``
+            is expanded.
+        force: Replace an existing ``<dest_dir>/bayspec`` folder.
+
+    Returns:
+        Absolute path of the copied skill folder.
+
+    Raises:
+        FileExistsError: If the target folder exists and ``force`` is false;
+            local edits there are never overwritten silently.
+    """
+
+    target = os.path.join(os.path.abspath(os.path.expanduser(dest_dir)), 'bayspec')
+    if os.path.exists(target):
+        if not force:
+            raise FileExistsError(
+                errno.EEXIST, 'skill folder already exists; pass force=True to replace it', target
+            )
+        shutil.rmtree(target)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with as_file(files('bayspec.session').joinpath('skill')) as source:
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns('__pycache__', '.*'))
+
+    return target
