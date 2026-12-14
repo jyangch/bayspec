@@ -208,6 +208,9 @@ class Session:
     # fields of a data-unit entry that change a likelihood
     _FINGERPRINT_KEYS = ('hashes', 'notc', 'grpg', 'stat', 'weight')
 
+    _FLUX_UNITS = MappingProxyType({'erg': 'erg cm^-2 s^-1', 'pht': 'photons cm^-2 s^-1'})
+    _EXPORT_FORMATS = MappingProxyType({'csv': '.csv', 'json': '.json', 'latex': '.tex'})
+
     def __init__(self, workdir, root_dir, lock_fd):
         """Hold an opened, locked working directory; use :meth:`open` instead."""
 
@@ -1436,6 +1439,150 @@ class Session:
         result = {'name': name, 'summary': summary, 'png': corner['result']['png']}
 
         return self._envelope('summarize_posterior', result, checks, files=corner['files'])
+
+    def compare_models(self, names, criterion='WAIC'):
+        """Compare posterior results of the same data by every available criterion.
+
+        Each posterior is rebuilt from its own frozen snapshot, and their
+        frozen data fingerprints must match (same units, file hashes,
+        ``notc``, ``grpg``, ``stat`` and ``weight``; provenance 1.1).
+
+        Args:
+            names: Two or more posterior result names.
+            criterion: Criterion whose choice is reported as ``best_model``
+                (``'lnZ'``, ``'BIC'``, ``'AIC'``, ``'AICc'``, ``'WAIC'``,
+                ``'LOOIC'``).
+
+        Returns:
+            Envelope whose result is the comparison table (see
+            ``analysis.compare_posteriors``).
+
+        Raises:
+            ValueError: If fewer than two distinct posterior results are
+                given or their data differ.
+        """
+
+        if not isinstance(names, list) or len(set(names)) < 2 or len(set(names)) != len(names):
+            raise ValueError(
+                f'names should be a list of two or more distinct results, got {names!r}'
+            )
+        for name in names:
+            if not self._is_posterior(name):
+                raise ValueError(f'{name!r} is not a posterior result')
+        reference = self._spec['results'][names[0]]['data_fingerprint']
+        for name in names[1:]:
+            if self._spec['results'][name]['data_fingerprint'] != reference:
+                raise ValueError(
+                    f'{names[0]!r} and {name!r} were not fitted to the same data (units, files, '
+                    'notc, grpg, stat and weight must match); their criteria cannot be compared'
+                )
+        posts = {name: self._posterior(name)['analyzer'] for name in names}
+        result, checks = analysis.compare_posteriors(posts, criterion)
+
+        return self._envelope('compare_models', result, checks)
+
+    def calc_flux(self, name, emin, emax, kind='erg', model=None, negrid=300, time=None):
+        """Compute a posterior's flux between ``emin`` and ``emax`` keV.
+
+        Uses the model of the posterior itself (rebuilt from its frozen
+        snapshot), never the live session's model.
+
+        Args:
+            name: Posterior result name.
+            emin: Lower energy, keV.
+            emax: Upper energy, keV.
+            kind: ``'erg'`` (erg cm^-2 s^-1) or ``'pht'`` (photons cm^-2 s^-1).
+            model: Session model name; needed when the inference has several.
+            negrid: Number of energy grid points (at least 2).
+            time: Optional time (s), scalar or ``[t1, t2]``, for
+                time-dependent models.
+
+        Returns:
+            Envelope whose result has ``median``, ``low`` and ``high`` (68.27%)
+            and the ``unit``.
+        """
+
+        if kind not in self._FLUX_UNITS:
+            raise ValueError(f'kind should be one of {tuple(self._FLUX_UNITS)}, got {kind!r}')
+        if not self._is_posterior(name):
+            raise ValueError(f'{name!r} is not a posterior result')
+        for label, value in (('emin', emin), ('emax', emax)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+                raise ValueError(f'{label} should be a positive energy in keV, got {value!r}')
+        if not emin < emax:
+            raise ValueError(f'emin should be below emax, got {emin} and {emax}')
+        if isinstance(negrid, bool) or not isinstance(negrid, int) or negrid < 2:
+            raise ValueError(f'negrid should be an integer >= 2, got {negrid!r}')
+
+        entry = self._spec['results'][name]
+        plan = jobs.read_plan(jobs.job_dir_of(self._workdir, entry['job']))
+        pairs = plan['spec']['infers'][entry['infer']]['pairs']
+        models = list(dict.fromkeys(m for _, m in pairs))
+        if model is None and len(models) > 1:
+            raise ValueError(f'{name!r} has models {", ".join(models)}; pass model=')
+        model = models[0] if model is None else model
+        if model not in models:
+            raise ValueError(f'model {model!r} is not in {name!r}; choose one of {models}')
+        index = next(i for i, (_, m) in enumerate(pairs) if m == model)
+        fitted = self._posterior(name)['analyzer'].Pair[index].model
+        sample = getattr(fitted, f'{kind}flux_sample')(emin, emax, negrid, time=time)
+        low, high = (float(v) for v in sample['Isigma'])
+        result = {
+            'name': name,
+            'model': model,
+            'kind': kind,
+            'emin': emin,
+            'emax': emax,
+            'unit': self._FLUX_UNITS[kind],
+            'median': float(sample['median']),
+            'low': low,
+            'high': high,
+            'interval': analysis.INTERVAL,
+        }
+
+        return self._envelope('calc_flux', result)
+
+    def calc_upperlimit(self, unit, cl=0.9):
+        """Return a data unit's net-count and net-rate upper limits at confidence ``cl``.
+
+        Returns:
+            Envelope whose result has ``net_counts`` (counts) and
+            ``net_ctsrate`` (counts/s).
+        """
+
+        self._require_healthy()
+        self._require('data_units', unit)
+        data_unit = self._objects['data_units'][unit]
+        result = {
+            'unit': unit,
+            'cl': cl,
+            'net_counts': float(data_unit.net_counts_upperlimit(cl)),
+            'net_ctsrate': float(data_unit.net_ctsrate_upperlimit(cl)),
+        }
+
+        return self._envelope('calc_upperlimit', result)
+
+    def export_results(self, name, format='csv', path=None, overwrite=False):
+        """Write a posterior's parameter table as CSV, JSON or a LaTeX row.
+
+        Args:
+            name: Posterior result name.
+            format: ``'csv'``, ``'json'`` or ``'latex'``.
+            path: Target file, default ``exports/<name>.<ext>`` in the workdir.
+            overwrite: Replace an existing file outside the workdir.
+        """
+
+        if format not in self._EXPORT_FORMATS:
+            raise ValueError(
+                f'format should be one of {tuple(self._EXPORT_FORMATS)}, got {format!r}'
+            )
+        if not self._is_posterior(name):
+            raise ValueError(f'{name!r} is not a posterior result')
+        extension = self._EXPORT_FORMATS[format]
+        target = self._export_target(path or f'exports/{name}{extension}', extension, overwrite)
+        analysis.write_result_table(name, self._spec['results'][name]['summary'], format, target)
+
+        return self._envelope('export_results', {'path': target}, files=[target])
 
     def _is_posterior(self, name):
         """Return whether ``name`` is a posterior result of the snapshot."""
