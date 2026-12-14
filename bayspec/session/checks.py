@@ -114,7 +114,12 @@ def check_prior(label, prior_spec):
     is_log = key.startswith('log')
     base = key[3:] if is_log else key
     if base in HEURISTIC_RANGES:
-        lin_low, lin_high = (10**low, 10**high) if is_log else (low, high)
+        # clamp exponents so a huge log bound cannot overflow a float
+        lin_low, lin_high = (
+            (10.0 ** np.clip(low, -300, 300), 10.0 ** np.clip(high, -300, 300))
+            if is_log
+            else (low, high)
+        )
         phys_low, phys_high = HEURISTIC_RANGES[base]
         if lin_low < phys_low or lin_high > phys_high:
             checks.append(

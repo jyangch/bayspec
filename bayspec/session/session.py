@@ -32,7 +32,7 @@ from ..infer import Infer, MaxLikeFit
 from ..model.local import local_models
 from ..util.plot import _CTS_STYLES, _FIT_STYLES, _MODEL_STYLES, Plot
 from . import fit as fitting
-from .checks import check_data_unit, has_block, make_check
+from .checks import check_data_unit, check_statistic, has_block, make_check
 from .data import build_data_unit, describe_data_unit, inspect_files, split_row_suffix
 from .model import (
     apply_changes,
@@ -221,7 +221,11 @@ class Session:
                 raise ValueError(f'data unit {name!r}: file {path} changed since it was added')
 
     def _file_problems(self, spec):
-        """Return ``{unit: message}`` for data units whose files are missing or changed."""
+        """Return ``{unit: message}`` for data units that cannot be rebuilt as saved.
+
+        A unit has a problem when a file is missing or changed, or when its
+        statistic is blocked for its inputs (``cstat`` without a background).
+        """
 
         problems = {}
         for name, entry in spec['data_units'].items():
@@ -229,6 +233,10 @@ class Session:
                 self._verify_files(name, entry)
             except ValueError as exc:
                 problems[name] = str(exc)
+                continue
+            blocks = [c['message'] for c in check_statistic(entry) if c['level'] == 'block']
+            if blocks:
+                problems[name] = f'data unit {name!r}: ' + '; '.join(blocks)
 
         return problems
 
@@ -465,13 +473,13 @@ class Session:
 
         if name in self._spec['models']:
             self._require_healthy()
-            model = self._objects['models'][name]
+            description = describe_model(self._objects['models'][name], name)
         elif name in local_models:
-            model = local_models[name]()
+            description = describe_model(local_models[name]())
         else:
             raise ValueError(f'unknown model {name!r}; not a session model nor a local model kind')
 
-        return self._envelope('describe_model', describe_model(model))
+        return self._envelope('describe_model', description)
 
     # ---- mutating operations ----
 
@@ -578,7 +586,7 @@ class Session:
 
         return self._envelope('build_model', result)
 
-    def update_params(self, changes, links=None):
+    def update_params(self, changes, links=None, unlinks=None):
         """Change parameter values, priors, frozen flags, configs and links.
 
         Args:
@@ -587,7 +595,11 @@ class Session:
                 Addresses: ``'<model>/<component>/<label>'`` or
                 ``'<unit>/<label>'``; labels may be written loosely
                 (``alpha``, ``logEp``).
-            links: Optional list of address groups to link together.
+            links: Optional list of address groups to link together. A group
+                equal (as a set) to an existing one is skipped.
+            unlinks: Optional list of addresses to take out of their link
+                group; each keeps the group's current value, prior and
+                frozen flag. Applied after ``links``.
 
         Returns:
             Envelope whose result lists the canonical addresses changed.
@@ -596,6 +608,7 @@ class Session:
         self._require_healthy()
         with self._mutex:
             links = list(links or [])
+            unlinks = list(unlinks or [])
             trial = self._build_objects(self._spec)
             models, units = trial['models'], trial['data_units']
             checks = apply_changes(models, units, changes)
@@ -617,16 +630,59 @@ class Session:
             if any('cfg' in change for change in changes):
                 checks.extend(self._drop_stale_settings(candidate, models, units))
 
-            apply_links(models, units, links)
+            new_links = []
             for group in links:
-                canonical = [canonical_address(models, units, a) for a in group]
+                canonical = list(dict.fromkeys(canonical_address(models, units, a) for a in group))
+                known = [set(g) for g in candidate['links'] + new_links]
+                if len(canonical) > 1 and set(canonical) not in known:
+                    new_links.append(canonical)
+            apply_links(models, units, new_links)
+            for canonical in new_links:
                 candidate['links'].append(canonical)
                 self._store_linked_state(candidate, models, units, owners, canonical)
+            if unlinks:
+                self._unlink(candidate, models, units, unlinks)
 
             checks.extend(self._stale_result_checks(touched))
-            self._commit('update_params', {'changes': changes, 'links': links}, candidate)
+            args = {'changes': changes, 'links': links, 'unlinks': unlinks}
+            self._commit('update_params', args, candidate)
 
-        return self._envelope('update_params', {'changed': touched, 'links': links}, checks)
+        result = {'changed': touched, 'links': new_links, 'unlinked': unlinks}
+
+        return self._envelope('update_params', result, checks)
+
+    def _unlink(self, candidate, models, units, addresses):
+        """Take ``addresses`` out of their link groups in ``candidate``.
+
+        Each unlinked parameter, and each remaining member of its group, gets
+        a copy of the group's setting under its new owner address, so values,
+        priors and frozen flags do not change.
+
+        Raises:
+            ValueError: If an address is not in any link group.
+        """
+
+        owners = list_param_owners(models, units)
+        affected = {}
+        for address in addresses:
+            canonical = canonical_address(models, units, address)
+            group = next((g for g in candidate['links'] if canonical in g), None)
+            if group is None:
+                raise ValueError(f'{canonical} is not linked to any parameter')
+            first = resolve_param(models, units, group[0])
+            state = candidate['params'].pop(owners[id(first)], None)
+            if state is None:
+                state = {'value': first.val, 'frozen': first.frozen}
+            for member in group:
+                affected[member] = state
+            group.remove(canonical)
+        candidate['links'] = [g for g in candidate['links'] if len(g) > 1]
+
+        trial = self._build_objects(candidate)
+        new_owners = list_param_owners(trial['models'], trial['data_units'])
+        for member, state in affected.items():
+            par = resolve_param(trial['models'], trial['data_units'], member)
+            candidate['params'][new_owners[id(par)]] = copy.deepcopy(state)
 
     @staticmethod
     def _drop_stale_settings(candidate, models, units):
@@ -961,7 +1017,9 @@ class Session:
             self._commit('run_maxlike', {'infer': infer, 'method': method, 'name': name}, candidate)
             self._results[name] = {'analyzer': bootstrap, 'objects': objects}
 
-        return self._envelope('run_maxlike', {'name': name, **summary}, files=[savepath])
+        files = sorted(os.path.join(savepath, f) for f in os.listdir(savepath))
+
+        return self._envelope('run_maxlike', {'name': name, **summary}, files=files)
 
     def _fit_target(self, target):
         """Return ``(infer_like, objects, infer_name)`` for an inference or a fit result.

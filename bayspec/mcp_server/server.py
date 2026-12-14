@@ -184,6 +184,9 @@ def build_server(workdir=None, root_dir=None):
 
         Reports role, telescope, exposure (s), channels, PHA II rows and the
         response energy range (keV). Confirm pairing and notc with the user.
+        Prefer an absolute path (or one starting with ~); a relative path is
+        read from the session folder, or from the allowed root folder before
+        a session is open.
         """
 
         if holder.session is not None:
@@ -191,7 +194,8 @@ def build_server(workdir=None, root_dir=None):
 
         def inspect():
 
-            resolved = resolve_path(path, os.getcwd(), holder.root_dir)
+            base = holder.root_dir if holder.root_dir is not None else os.getcwd()
+            resolved = resolve_path(path, base, holder.root_dir)
             return _envelope(inspect_files(resolved))
 
         return _call(inspect)
@@ -242,7 +246,7 @@ def build_server(workdir=None, root_dir=None):
 
         return _call(holder.require().build_data, name, units)
 
-    @tool(READ_ONLY)
+    @tool(WRITING)
     def bayspec_describe_data(name: str) -> Any:
         """Summarise a data container or unit (noticed channels, counts, exposure) with a plot."""
 
@@ -333,7 +337,15 @@ def build_server(workdir=None, root_dir=None):
         def fit_and_plot():
 
             fitted = session.run_maxlike(infer, method=method, name=name)
-            figure = session.plot(fitted['result']['name'], kind='spectrum', style='CE')
+            try:
+                figure = session.plot(fitted['result']['name'], kind='spectrum', style='CE')
+            except Exception as exc:
+                # the fit is already committed; report the plot failure instead of losing it
+                message = f'the fit succeeded but its plot failed: {exc}'
+                fitted['checks'].append(
+                    {'level': 'warn', 'code': 'plot_failed', 'message': message}
+                )
+                return fitted
             fitted['files'] += figure['files']
             return fitted
 

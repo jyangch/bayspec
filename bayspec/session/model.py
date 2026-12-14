@@ -88,16 +88,25 @@ def build_prior(prior_spec):
         raise ValueError(f'bad arguments {args} for prior {name}: {exc}') from exc
 
 
-def describe_model(model):
-    """Return a JSON-ready view of a model's components, parameters and configs."""
+def describe_model(model, name=None):
+    """Return a JSON-ready view of a model's components, parameters and configs.
+
+    Args:
+        model: A bayspec model.
+        name: Session name of ``model``; when given, each parameter row also
+            carries its full ``address`` (``name/component/label``).
+    """
 
     components = {}
     for key, params in model.pdicts.items():
+        rows = []
+        for label, par in params.items():
+            row = {'label': label, 'value': par.val, 'prior': par.prior_info, 'frozen': par.frozen}
+            if name is not None:
+                row['address'] = f'{name}/{key}/{label}'
+            rows.append(row)
         components[key] = {
-            'params': [
-                {'label': label, 'value': par.val, 'prior': par.prior_info, 'frozen': par.frozen}
-                for label, par in params.items()
-            ],
+            'params': rows,
             'cfgs': [
                 {'label': label, 'value': cfg.val} for label, cfg in model.cdicts[key].items()
             ],
