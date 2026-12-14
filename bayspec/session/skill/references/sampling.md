@@ -19,8 +19,10 @@ background sampling jobs, or assessing posterior convergence.
 recommends an installed sampler based on free-parameter dimension (`nfree`)
 and single-likelihood cost (`loglike_ms`):
 
-- **`nfree == 1`**: `nautilus` cannot run (requires at least 2 dimensions).
-  Use `ultranest`, `dynesty`, `multinest`, or `emcee`.
+- **`nfree == 1`**: `nautilus` cannot run (raises a `ValueError` requiring at
+  least 2 free parameters). Even for slow 1-D likelihoods, `plan_sampling`
+  falls back to `ultranest` (then `dynesty`, `multinest`, or `emcee` if only
+  `emcee` is installed, noting that `emcee` does not compute `lnZ`).
 - **`nfree <= 5` and `loglike_ms < 5` ms** (typical empirical models like
   `pl`, `cpl`, `band`, `tbabs*cpl`): recommends **`ultranest`** (alternatives:
   `dynesty`, `multinest`).
@@ -52,11 +54,13 @@ and single-likelihood cost (`loglike_ms`):
      the starting values still fall outside the prior support, the worker
      fails immediately (`start values lie outside the prior support`).
    - **Result-folder ownership (`bayspec_run.json`)**: `results/<name>/`
-     records which plan owns its checkpoint files. If that folder already
-     holds files from a *different* plan (e.g., after deleting a result,
-     changing priors/settings, and re-planning with the same name),
+     records which plan owns its checkpoint files (fit, sampler, settings,
+     seed, and start values). Deleting a posterior with `bayspec_delete_object`
+     keeps `results/<name>/` on disk; if that folder holds files from a
+     *different* plan (any change in priors, settings, seed, or start values),
      `plan_sampling`/`start_sampling` refuses rather than silently reusing old
-     samples — pick a new name or ask the user to remove the old folder.
+     samples — pick a new name or ask the user whether they want to delete the
+     old folder (never delete result folders on your own).
    - Present the full plan (`plan_id`, `sampler`, `recommended`, `reason`,
      `settings`, `seed`, `free_params`, `init_values`, `loglike_ms`,
      `savepath`, and every `warn`) and get explicit user confirmation.
@@ -75,8 +79,10 @@ and single-likelihood cost (`loglike_ms`):
      again later rather than polling in a tight loop.
    - Jobs survive MCP client restarts; worker liveness checks the process
      command line (so laptop sleep does not cause false timeouts, and a
-     rebooted/reused PID is safely reported `failed` with `job_orphaned`
-     without signalling unrelated processes).
+     rebooted/reused PID is safely reported `failed` with `job_orphaned` and
+     `"the worker stopped without reporting (killed, out of memory, or the
+     computer restarted); see stdout.log"` without signalling unrelated
+     processes).
    - When `state == 'done'`, `check_job` and `list_jobs` register the
      posterior once in `session.json`; `check_job` also returns the corner
      plot inline.
@@ -102,13 +108,16 @@ Use the sampler-appropriate diagnostics returned by
 `bayspec_summarize_posterior`:
 
 - **Nested samplers (`ultranest`, `dynesty`, `nautilus`, `multinest`)**:
-  - `nested_not_converged` (`warn`): `nautilus` stopped before reaching its
-    stopping criterion (`converged=False`) — increase budget or re-run.
+  - `nested_not_converged` (`warn`): emitted whenever a sampler's stats file
+    reports `converged=false` (e.g., `nautilus` stopped before reaching its
+    stopping criterion) — increase budget or re-run.
   - `low_ess` (`warn`): Kish effective sample size
     $\text{ESS} = (\sum w_i)^2 / \sum w_i^2 < 400$ (Buchner 2023, *Statistics
     Surveys* 17, 169–215; Vehtari et al. 2021 Sec. 2 target of 400 effective
-    draws for stable tail quantiles and MCSE) — increase `nlive` (or `neff`
-    for `nautilus`, or `dynamic=True` for `dynesty`).
+    draws for stable tail quantiles and MCSE; checked for `ultranest`,
+    `dynesty`, and `nautilus` — not currently checked for `multinest`) —
+    increase `nlive` (or `neff` for `nautilus`, or `dynamic=True` for
+    `dynesty`).
   - `heuristic:large_lnz_err` (`warn`): `lnZ_err > 0.5` (contributes $> 1$
     uncertainty to $2\ln B$ from a single model) — increase `nlive` or tighten
     `dlogz` before drawing strong Bayes-factor conclusions.

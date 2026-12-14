@@ -20,7 +20,7 @@ Ask whenever unstated, proposing a reasoned option:
 4. `bayspec_list_models` / `bayspec_build_model` -> `bayspec_describe_model` (exact addresses, defaults, priors) -> agree edits -> `bayspec_update_params` (`changes`, `links`, `unlinks`).
 5. `bayspec_setup_infer` -> `bayspec_preview_fit` -> `bayspec_run_maxlike` (diagnostic only: leaves session values unchanged, returns best fit with 1-sigma errors and inline CE plot).
 6. Bayesian sampling: `bayspec_plan_sampling` -> present plan (recommended sampler, reason, settings, `loglike_ms`, result folder; never invent total runtime) and get user confirmation -> `bayspec_start_sampling` -> `bayspec_check_job` (`bayspec_list_jobs`, `bayspec_cancel_job`). Only one job may run at a time; while running, tell the user elapsed time and check later rather than tight-looping; re-plan if the session changed.
-7. `bayspec_summarize_posterior` (summary, checks, inline corner plot), `bayspec_plot` (`spectrum`, `model`, `data`, `corner`), and as needed `bayspec_compare_models` (present the full table, not only the winner), `bayspec_calc_flux`, `bayspec_calc_upperlimit`, `bayspec_export_results`.
+7. `bayspec_summarize_posterior` (summary, checks, inline corner plot), `bayspec_plot` (`spectrum`, `model`, `data`, `corner`), and as needed `bayspec_compare_models` (requires identical data & unit order; present the full table, not only the winner), `bayspec_calc_flux`, `bayspec_calc_upperlimit`, `bayspec_export_results`.
 8. Offer `bayspec_export_script` at the end for a standalone reproducible Python script (and `bayspec_export_spec` to share or open the session in BaySpec App).
 
 ## Checks, Repair Mode, and Guides

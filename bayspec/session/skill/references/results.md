@@ -71,10 +71,12 @@ Present the **full table** (not only the winner) and relay every `warn` and
 
 1. **Bayesian Evidence `lnZ` — Bayes Factor (Kass & Raftery 1995, *JASA* 90,
    Sec. 3.2, p. 777)**:
-   - `bayspec` stores **natural log** `lnZ` (higher is better). The comparison
-     row reports **$2\Delta\ln Z = 2(\ln Z_1 - \ln Z_0)$** with numerical
-     error $\sigma_{2\Delta\ln Z} = 2\sqrt{\sigma_{\ln Z_1}^2 +
-     \sigma_{\ln Z_0}^2}$:
+   - `bayspec` stores **natural log** `lnZ` (higher is better). In
+     `bayspec_compare_models`, the `lnZ` row's `delta` is **already**
+     $2\Delta\ln Z = 2(\ln Z_1 - \ln Z_0)$ and `delta_error` is **already**
+     $2\sqrt{\sigma_{\ln Z_1}^2 + \sigma_{\ln Z_0}^2}$ — do **not** multiply
+     those tool outputs by 2 again (only multiply by 2 if computing manually
+     from raw `lnZ` values in `bayspec_summarize_posterior`):
 
    | $2\ln B_{10}$ (= $2\Delta\ln Z$) | $\Delta\ln Z$ | $B_{10}$ | Evidence against $H_0$ |
    |---|---|---|---|
