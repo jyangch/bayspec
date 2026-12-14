@@ -322,8 +322,10 @@ def build_server(workdir=None, root_dir=None):
     def bayspec_run_maxlike(infer: str, method: str = 'iminuit', name: str | None = None) -> Any:
         """Run a maximum-likelihood fit (iminuit or lmfit) as a diagnostic, with a plot.
 
-        Parameter values in the session do not change. The result is stored
-        as '<infer>_maxlike' unless name is given.
+        Returns best-fit values with 1-sigma errors (symmetric 'errors'; for
+        iminuit also asymmetric 'minos_errors' as [lower, upper]). Parameter
+        values in the session do not change. The result is stored as
+        '<infer>_maxlike' unless name is given.
         """
 
         session = holder.require()

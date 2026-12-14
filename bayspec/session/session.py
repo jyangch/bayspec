@@ -930,7 +930,8 @@ class Session:
             name: Result name, default ``'<infer>_maxlike'``.
 
         Returns:
-            Envelope whose result is ``{'name', 'method', 'best', 'stat', 'dof'}``.
+            Envelope whose result is ``{'name', 'method', 'best', 'errors',
+            'minos_errors', 'stat', 'dof'}`` (see ``fit.run_maxlike``).
         """
 
         self._require_healthy()
