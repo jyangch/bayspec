@@ -7,6 +7,16 @@ with open('bayspec/__info__.py') as f:
     exec(f.read(), _info_)
 
 
+# pure-pip samplers, shared by the 'samplers' and 'mcp' extras
+PURE_PIP_SAMPLERS = [
+    'nautilus-sampler>=1.0',
+    'ultranest>=4.0',
+    'dynesty>=2.0',
+    'h5py>=3.0',
+    'dill>=0.3',
+]
+
+
 readme_path = Path(__file__).parent / 'README.md'
 long_description = readme_path.read_text(encoding='utf-8')
 
@@ -52,16 +62,19 @@ setup(
         'nautilus': ['nautilus-sampler>=1.0', 'h5py>=3.0', 'dill>=0.3'],
         'ultranest': ['ultranest>=4.0', 'dill>=0.3'],
         'dynesty': ['dynesty>=2.0', 'dill>=0.3'],
-        'samplers': [
-            'nautilus-sampler>=1.0',
-            'ultranest>=4.0',
-            'dynesty>=2.0',
-            'h5py>=3.0',
-            'dill>=0.3',
-        ],
+        'samplers': PURE_PIP_SAMPLERS,
+        'mcp': ['mcp>=1.27', *PURE_PIP_SAMPLERS],
     },
+    entry_points={'console_scripts': ['bayspec-mcp = bayspec.mcp_server.cli:main']},
     packages=find_packages(exclude=['examples*', 'docs*']),
-    package_data={'bayspec': ['docs/xsect/*.npz', 'docs/xsect/*.fits']},
+    package_data={
+        'bayspec': [
+            'docs/xsect/*.npz',
+            'docs/xsect/*.fits',
+            'session/skill/*.md',
+            'session/skill/references/*.md',
+        ]
+    },
     include_package_data=True,
     project_urls={
         'Source Code': 'https://github.com/jyangch/bayspec',
