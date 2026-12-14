@@ -65,7 +65,7 @@ setup(
         'samplers': PURE_PIP_SAMPLERS,
         'mcp': ['mcp>=1.27,<2', *PURE_PIP_SAMPLERS],
     },
-    entry_points={'console_scripts': ['bayspec-mcp = bayspec.mcp_server.cli:main']},
+    entry_points={'console_scripts': ['bayspec-mcp = bayspec.mcp.cli:main']},
     packages=find_packages(exclude=['examples*', 'docs*']),
     package_data={
         'bayspec': [

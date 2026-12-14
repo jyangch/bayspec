@@ -11,7 +11,7 @@ Usage::
 This module imports only the standard library at load time, so
 ``export-skill``, ``--version`` and the install hint work without the
 optional ``mcp`` package. Serving isolates stdout before the server module
-is imported (see :mod:`bayspec.mcp_server.stdio`); bayspec itself is
+is imported (see :mod:`bayspec.mcp.stdio`); bayspec itself is
 already loaded by then and prints nothing on import.
 """
 

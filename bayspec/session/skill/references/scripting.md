@@ -52,7 +52,7 @@ from bayspec.util.prior import unif, norm, truncnorm
 - Import model subpackages explicitly (`bayspec.model.local`,
   `bayspec.model.xspec`, `bayspec.model.astro`); `bayspec.__init__` does not
   eagerly import XSPEC or astromodels.
-- `bayspec.session` and `bayspec.mcp_server` are also kept out of top-level
+- `bayspec.session` and `bayspec.mcp` are also kept out of top-level
   `import bayspec`.
 
 ### Core Pipeline

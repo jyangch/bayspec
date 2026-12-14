@@ -1,4 +1,4 @@
-"""Run the bayspec MCP server: ``python -m bayspec.mcp_server`` (same as ``bayspec-mcp``).
+"""Run the bayspec MCP server: ``python -m bayspec.mcp`` (same as ``bayspec-mcp``).
 
 Options:
     --workdir DIR    open this session directory at startup
