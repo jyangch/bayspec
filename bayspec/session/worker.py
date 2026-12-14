@@ -18,14 +18,15 @@ os.environ.setdefault('MPLBACKEND', 'Agg')
 
 
 def run_job(job_dir):
-    """Run the plan in ``job_dir`` and write its summary.
+    """Run the plan in ``job_dir`` and write its summary and checks.
 
     Returns:
-        The summary dict.
+        ``{'summary', 'checks'}`` as written to ``summary.json``.
     """
 
     from ..infer import BayesInfer
     from . import jobs
+    from .analysis import summarize_posterior
     from .model import list_param_addresses
     from .session import build_objects
 
@@ -47,14 +48,13 @@ def run_job(job_dir):
     )
 
     jobs.update_status(job_dir, phase='summarizing')
-    summary = {
-        'lnZ': posterior.lnZ,
-        'lnZ_err': posterior.lnZ_err,
-        'nsample': len(posterior.posterior_sample),
-    }
-    jobs.write_json(os.path.join(job_dir, 'summary.json'), summary)
+    summary, checks = summarize_posterior(
+        posterior, plan['free_params'], plan['sampler'], plan['savepath']
+    )
+    report = {'summary': summary, 'checks': checks}
+    jobs.write_json(os.path.join(job_dir, 'summary.json'), report)
 
-    return summary
+    return report
 
 
 def beat(job_dir, stop, started):

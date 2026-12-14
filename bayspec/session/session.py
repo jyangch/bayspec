@@ -33,7 +33,7 @@ from ..data import Data, DataUnit
 from ..infer import BayesInfer, Infer, MaxLikeFit
 from ..model.local import local_models
 from ..util.plot import _CTS_STYLES, _FIT_STYLES, _MODEL_STYLES, Plot
-from . import fit as fitting, jobs
+from . import analysis, fit as fitting, jobs
 from .checks import check_data_unit, check_statistic, has_block, make_check
 from .data import build_data_unit, describe_data_unit, inspect_files, split_row_suffix
 from .model import (
@@ -65,7 +65,12 @@ _FILE_KEYS = ('src', 'bkg', 'rsp', 'rmf', 'arf')
 _KIND_KEYS = ('data_units', 'data', 'models', 'infers')
 _NAME_KINDS = (*_KIND_KEYS, 'results')
 _PLOT_STYLES = MappingProxyType(
-    {'data': _CTS_STYLES, 'spectrum': _FIT_STYLES, 'model': _MODEL_STYLES}
+    {
+        'data': _CTS_STYLES,
+        'spectrum': _FIT_STYLES,
+        'model': _MODEL_STYLES,
+        'corner': ('default',),
+    }
 )
 _BARE_MODEL_RANGE = (1.0, 1e4)  # keV, grid for a model drawn without data
 
@@ -1388,6 +1393,7 @@ class Session:
                 u: {k: frozen['data_units'][u].get(k) for k in self._FINGERPRINT_KEYS}
                 for u in units
             }
+            report = jobs.read_json(os.path.join(job_dir, 'summary.json'))
             candidate = copy.deepcopy(self._spec)
             candidate['results'][job_id] = {
                 'kind': 'posterior',
@@ -1398,13 +1404,59 @@ class Session:
                 'init_values': plan['init_values'],
                 'savepath': plan['savepath'],
                 'job': job_id,
-                'summary': jobs.read_json(os.path.join(job_dir, 'summary.json')),
+                'summary': report['summary'],
+                'checks': report['checks'],
                 'versions': plan['versions'],
                 'data_fingerprint': fingerprint,
             }
             self._commit('register_job', {'job_id': job_id}, candidate)
 
         return []
+
+    def summarize_posterior(self, name):
+        """Summarise a posterior result, check it and draw its corner plot.
+
+        The posterior is rebuilt from the snapshot frozen in its plan, so
+        later edits to the session do not change it.
+
+        Returns:
+            Envelope whose result is ``{'name', 'summary', 'png'}`` (see
+            ``analysis.summarize_posterior``), with the posterior checks and
+            the corner plot files.
+        """
+
+        if not self._is_posterior(name):
+            raise ValueError(f'{name!r} is not a posterior result; finished sampling jobs are')
+        entry = self._spec['results'][name]
+        held = self._posterior(name)
+        summary, checks = analysis.summarize_posterior(
+            held['analyzer'], held['addresses'], entry['sampler'], entry['savepath']
+        )
+        corner = self.plot(name, kind='corner', style='default')
+        result = {'name': name, 'summary': summary, 'png': corner['result']['png']}
+
+        return self._envelope('summarize_posterior', result, checks, files=corner['files'])
+
+    def _is_posterior(self, name):
+        """Return whether ``name`` is a posterior result of the snapshot."""
+
+        entry = self._spec['results'].get(name)
+
+        return entry is not None and entry['kind'] == 'posterior'
+
+    def _posterior(self, name):
+        """Return the cached ``{'analyzer', 'objects', 'addresses'}`` of a posterior result."""
+
+        held = self._results.get(name)
+        if held is None:
+            entry = self._spec['results'][name]
+            job_dir = jobs.job_dir_of(self._workdir, entry['job'])
+            post, objects = analysis.load_posterior(job_dir, entry)
+            addresses = jobs.read_plan(job_dir)['free_params']
+            held = {'analyzer': post, 'objects': objects, 'addresses': addresses}
+            self._results[name] = held
+
+        return held
 
     def _fit_target(self, target):
         """Return ``(infer_like, objects, infer_name)`` for an inference or a fit result.
@@ -1413,6 +1465,11 @@ class Session:
         private objects it was fitted on.
         """
 
+        if self._is_posterior(target):
+            held = self._posterior(target)
+            post = held['analyzer']
+            post.at_par(post.par_median)
+            return post, held['objects'], self._spec['results'][target]['infer']
         if target in self._spec['results']:
             if target not in self._results:
                 raise ValueError(
@@ -1427,15 +1484,14 @@ class Session:
 
         return self._infer(target), self._objects, target
 
-    def _energy_grid(self, unit_names, objects):
-        """Return a log grid (keV) over the noticed channels of ``unit_names``."""
+    @staticmethod
+    def _energy_grid(units):
+        """Return a log grid (keV) over the noticed channels of ``DataUnit`` objects."""
 
-        if not unit_names:
+        if not units:
             low, high = _BARE_MODEL_RANGE
         else:
-            edges = np.concatenate(
-                [np.asarray(objects['data_units'][u].rsp_chbin).ravel() for u in unit_names]
-            )
+            edges = np.concatenate([np.asarray(u.rsp_chbin).ravel() for u in units])
             low, high = float(np.min(edges)), float(np.max(edges))
 
         return np.logspace(np.log10(low), np.log10(high), 300)
@@ -1443,18 +1499,24 @@ class Session:
     def _model_figure(self, target, style):
         """Return a ``build_figure(ploter)`` callable drawing the models of ``target``."""
 
+        band = self._is_posterior(target)
         if target in self._spec['models']:
-            entries = [(self._objects['models'][target], self._energy_grid([], None))]
+            entries = [(self._objects['models'][target], self._energy_grid([]))]
+        elif band:
+            post = self._posterior(target)['analyzer']
+            entries = [
+                (pair.model, self._energy_grid(list(pair.data.data.values()))) for pair in post.Pair
+            ]
         else:
             _, objects, infer = self._fit_target(target)
             entries = []
             for data_name, model_name in self._spec['infers'][infer]['pairs']:
-                grid = self._energy_grid(self._spec['data'][data_name], objects)
-                entries.append((objects['models'][model_name], grid))
+                units = [objects['data_units'][u] for u in self._spec['data'][data_name]]
+                entries.append((objects['models'][model_name], self._energy_grid(units)))
 
         def build_figure(ploter):
 
-            builder = Plot.model(ploter=ploter, style=style)
+            builder = Plot.model(ploter=ploter, style=style, post=band)
             for model, grid in entries:
                 builder.add_model(model, E=grid)
 
@@ -1468,11 +1530,13 @@ class Session:
         Args:
             target: For ``kind='data'`` a data container or unit; for
                 ``'spectrum'`` an inference (current values) or a fit result
-                (best fit); for ``'model'`` a model, an inference or a fit
-                result.
-            kind: ``'data'``, ``'spectrum'`` or ``'model'``.
+                (maxlike: best fit; posterior: median); for ``'model'`` a
+                model, an inference or a fit result (a posterior adds its
+                1-sigma band); for ``'corner'`` a posterior result.
+            kind: ``'data'``, ``'spectrum'``, ``'model'`` or ``'corner'``.
             style: ``data``: CC, CE; ``spectrum``: CC, CE, NE, Fv, ENE, vFv,
-                EENE; ``model``: NE, Fv, ENE, vFv, EENE, NoU.
+                EENE; ``model``: NE, Fv, ENE, vFv, EENE, NoU; ``corner``:
+                default.
 
         Returns:
             Envelope whose result names the ``png``; ``files`` lists all four.
@@ -1498,10 +1562,22 @@ class Session:
 
         elif kind == 'spectrum':
             analyzer = self._fit_target(target)[0]
+            at_par = 'median' if self._is_posterior(target) else None
 
             def build_figure(ploter):
 
-                return Plot.infer(analyzer, ploter=ploter, style=style)
+                return Plot.infer(analyzer, ploter=ploter, style=style, at_par=at_par)
+
+        elif kind == 'corner':
+            if not self._is_posterior(target):
+                raise ValueError(f'a corner plot needs a posterior result, got {target!r}')
+            post = self._posterior(target)['analyzer']
+
+            def build_figure(ploter):
+
+                # Plot.post_corner has no 'matplotlib' backend; corner.py draws with matplotlib
+                backend = 'cornerpy' if ploter == 'matplotlib' else 'plotly'
+                return Plot.post_corner(post, ploter=backend)
 
         else:
             build_figure = self._model_figure(target, style)

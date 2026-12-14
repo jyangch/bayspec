@@ -11,6 +11,8 @@ for hard rules, and ``heuristic:``-prefixed codes for engineering
 experience, which may only ``warn``.
 """
 
+import json
+import os
 from types import MappingProxyType
 
 import numpy as np
@@ -27,6 +29,14 @@ THRESHOLDS = MappingProxyType(
         'sparse_bkg_fraction': (0.5, 'heuristic: most background channels below low_counts'),
         'low_snr_sigma': (3.0, 'heuristic: net significance of the noticed channels'),
         'high_bkg_fraction': (0.9, 'heuristic: scaled background over source counts'),
+        'boundary_fraction': (0.02, 'heuristic (provenance 4): 1-sigma quantile near a bound'),
+        'min_ess': (400, 'provenance 2.3: nested-sampler ESS (Vehtari et al. 2021)'),
+        'emcee_tau_factor': (50, 'provenance 2.2: emcee docs, nstep >= 50 tau'),
+        'emcee_burnin_factor': (2, 'heuristic (provenance 2.2): discard >= 2 tau'),
+        'max_lnz_err': (0.5, 'heuristic (provenance 2.3): lnZ error, ln units'),
+        'max_stat_per_dof': (2.0, 'heuristic (provenance 3.3): poor fit'),
+        'min_stat_per_dof': (0.5, 'heuristic (provenance 3.3, Kaastra 2017): gstat/chi2 only'),
+        'residual_run': (7, 'heuristic (provenance 4): same-sign residual run, channels'),
     }
 )
 
@@ -355,5 +365,242 @@ def check_data_unit(unit, entry):
                 'and is clipped to it',
             )
         )
+
+    return checks
+
+
+# ---- posterior checks ----
+
+
+def find_sign_runs(values, min_run):
+    """Return ``[(start, length)]`` of runs of at least ``min_run`` same-sign values.
+
+    Zeros end a run and never start one.
+    """
+
+    signs = np.sign(np.asarray(values, dtype=float))
+    runs, start = [], 0
+    for i in range(1, len(signs) + 1):
+        if i < len(signs) and signs[i] == signs[start] and signs[i] != 0:
+            continue
+        if signs[start] != 0 and i - start >= min_run:
+            runs.append((start, i - start))
+        start = i
+
+    return runs
+
+
+def _read_output(savepath, name):
+    """Read ``1-<name>`` from a sampler's output folder, or ``None``."""
+
+    path = os.path.join(savepath, '1-' + name)
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+
+def check_sampler_output(sampler, savepath, lnz_err):
+    """Check a sampler's convergence from the files it wrote (provenance 2.2, 2.3).
+
+    R-hat is never computed: bayspec runs one ensemble or one nested run,
+    not the independent chains it needs (provenance 2.1).
+
+    Args:
+        sampler: Sampler name.
+        savepath: Folder holding the ``1-*`` output files.
+        lnz_err: Evidence uncertainty (ln units) or ``None``.
+
+    Returns:
+        ``nested_not_converged``, ``low_ess``, ``heuristic:large_lnz_err``,
+        ``emcee_short_chain`` and ``heuristic:emcee_burnin`` warnings.
+    """
+
+    checks = []
+    if sampler == 'emcee':
+        tau = _read_output(savepath, 'autocorr_time.json')
+        nstep = _read_output(savepath, 'nstep.json')
+        discard = _read_output(savepath, 'discard.json')
+        factor = THRESHOLDS['emcee_tau_factor'][0]
+        if tau is None or nstep is None:
+            checks.append(
+                make_check(
+                    'warn',
+                    'emcee_short_chain',
+                    'the chain is too short to estimate its autocorrelation time; '
+                    f'run more steps (at least {factor} autocorrelation times)',
+                )
+            )
+            return checks
+        max_tau = float(np.max(tau))
+        if nstep < factor * max_tau:
+            checks.append(
+                make_check(
+                    'warn',
+                    'emcee_short_chain',
+                    f'{nstep} steps is less than {factor} autocorrelation times '
+                    f'({factor} x {max_tau:.1f}); run more steps',
+                )
+            )
+        burnin = THRESHOLDS['emcee_burnin_factor'][0]
+        if discard is not None and discard < burnin * max_tau:
+            checks.append(
+                make_check(
+                    'warn',
+                    'heuristic:emcee_burnin',
+                    f'discard = {discard} is less than {burnin} autocorrelation times '
+                    f'({max_tau:.1f}); the start of the chain may still be in the sample',
+                )
+            )
+        return checks
+
+    stats_name = {'multinest': 'posterior_stats.json'}.get(sampler, f'{sampler}_stats.json')
+    stats = _read_output(savepath, stats_name)
+    if stats is None and sampler == 'dynesty':
+        stats = _read_output(savepath, 'dynesty_dynamic_stats.json')
+    stats = stats if isinstance(stats, dict) else {}
+    if stats.get('converged') is False:
+        checks.append(
+            make_check(
+                'warn',
+                'nested_not_converged',
+                f'{sampler} reports that it did not converge; run it again with more '
+                'live points or a larger call budget',
+            )
+        )
+    min_ess = THRESHOLDS['min_ess'][0]
+    ess = stats.get('ess')
+    if ess is not None and ess < min_ess:
+        checks.append(
+            make_check(
+                'warn',
+                'low_ess',
+                f'effective sample size {ess:.0f} is below {min_ess}; quantiles and '
+                'intervals are noisy, increase the live points',
+            )
+        )
+    max_err = THRESHOLDS['max_lnz_err'][0]
+    if lnz_err is not None and lnz_err > max_err:
+        checks.append(
+            make_check(
+                'warn',
+                'heuristic:large_lnz_err',
+                f'the lnZ error is {lnz_err:.2f} (> {max_err}); evidence comparisons '
+                'need more live points',
+            )
+        )
+
+    return checks
+
+
+def check_posterior(post, summary, sampler, savepath):
+    """Check a posterior sample and its best fit.
+
+    Args:
+        post: A bayspec ``Posterior``.
+        summary: Its summary from ``analysis.summarize_posterior``.
+        sampler: Sampler name.
+        savepath: Folder holding the sampler's output files.
+
+    Returns:
+        List of warning records (see ``THRESHOLDS`` for each threshold).
+    """
+
+    checks = _check_boundaries(post, summary)
+    checks += check_sampler_output(sampler, savepath, summary['lnZ_err'])
+    if post.waic().warning:
+        checks.append(
+            make_check(
+                'warn',
+                'waic_unreliable',
+                'WAIC is unreliable here (posterior variance of the log-likelihood > 0.4 '
+                'for some channels); prefer LOO',
+            )
+        )
+    if post.loo(scale='log', pointwise=False).warning:
+        checks.append(
+            make_check(
+                'warn',
+                'loo_unreliable',
+                'PSIS-LOO is unreliable here (Pareto k too large for some channels); '
+                'treat LOO comparisons with care',
+            )
+        )
+    checks += _check_fit_quality(post, summary)
+
+    return checks
+
+
+def _check_boundaries(post, summary):
+    """Warn when a 1-sigma quantile sits at a finite prior bound."""
+
+    fraction = THRESHOLDS['boundary_fraction'][0]
+    checks = []
+    for par, (address, row) in zip(post.free_par.values(), summary['params'].items(), strict=True):
+        low, high = float(par.prior.ppf(0.0)), float(par.prior.ppf(1.0))
+        if not (np.isfinite(low) and np.isfinite(high)):
+            continue
+        margin = fraction * (high - low)
+        side = None
+        if row['low'] - low < margin:
+            side = f'lower bound {low:g}'
+        elif high - row['high'] < margin:
+            side = f'upper bound {high:g}'
+        if side:
+            checks.append(
+                make_check(
+                    'warn',
+                    'heuristic:boundary_hit',
+                    f'{address}: the posterior piles up at the prior {side}; the data may '
+                    'want values outside the prior, so widen it if that is physical',
+                )
+            )
+
+    return checks
+
+
+def _check_fit_quality(post, summary):
+    """Warn on a poor stat/dof and on long same-sign residual runs at the median."""
+
+    checks = []
+    stats = [stat for pair in post.Pair for stat in pair.data.stats]
+    names = [name for pair in post.Pair for name in pair.data.data]
+    stat, dof = summary['stat'], summary['dof']
+    if stat is not None and dof:
+        ratio = stat / dof
+        high = THRESHOLDS['max_stat_per_dof'][0]
+        low = THRESHOLDS['min_stat_per_dof'][0]
+        gaussian = all(s in ('gstat', 'chi2') for s in stats)
+        if ratio > high or (gaussian and ratio < low):
+            checks.append(
+                make_check(
+                    'warn',
+                    'heuristic:stat_per_dof',
+                    f'stat/dof = {stat:.1f}/{dof} = {ratio:.2f}; the model may not describe '
+                    'the data (look at the residuals)'
+                    if ratio > high
+                    else f'stat/dof = {ratio:.2f} < {low}; the errors may be overestimated',
+                )
+            )
+
+    min_run = THRESHOLDS['residual_run'][0]
+    post.at_par(post.par_median)
+    try:
+        residuals = post.residual
+    finally:
+        post.at_par(post.par_best)
+    for name, values in zip(names, residuals, strict=True):
+        runs = find_sign_runs(values, min_run)
+        if runs:
+            longest = max(length for _, length in runs)
+            checks.append(
+                make_check(
+                    'warn',
+                    'heuristic:residual_run',
+                    f'{name}: {len(runs)} run(s) of >= {min_run} adjacent channels with '
+                    f'residuals of one sign (longest {longest}); the model misses a '
+                    'feature there',
+                )
+            )
 
     return checks
