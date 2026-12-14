@@ -1697,10 +1697,13 @@ class Session:
         band = self._is_posterior(target)
         if target in self._spec['models']:
             entries = [(self._objects['models'][target], self._energy_grid([]))]
-        elif band:
-            post = self._posterior(target)['analyzer']
+        elif band or target in self._spec['results']:
+            # a fit result draws its own fitted copies (a maxlike analyzer is set to
+            # the best fit by _fit_target); the session objects keep the start values
+            analyzer = self._posterior(target)['analyzer'] if band else self._fit_target(target)[0]
             entries = [
-                (pair.model, self._energy_grid(list(pair.data.data.values()))) for pair in post.Pair
+                (pair.model, self._energy_grid(list(pair.data.data.values())))
+                for pair in analyzer.Pair
             ]
         else:
             _, objects, infer = self._fit_target(target)
