@@ -1005,7 +1005,22 @@ class Session:
         with open(target, 'w') as f:
             f.write(spec_to_script(self._spec))
 
-        return self._envelope('export_script', {'path': target}, files=[target])
+        checks = []
+        current = fit_hash(self._spec)
+        for name, entry in self._spec['results'].items():
+            if entry['kind'] != 'posterior':
+                continue
+            job_dir = jobs.job_dir_of(self._workdir, entry['job'])
+            plan_path = os.path.join(job_dir, 'plan.json')
+            if os.path.exists(plan_path) and jobs.read_plan(job_dir)['fit_hash'] == current:
+                continue
+            message = (
+                f'the session changed after {name!r} was sampled; the script rebuilds the '
+                f'current session, so its {name!r} run will not reproduce the saved posterior'
+            )
+            checks.append(make_check('warn', 'script_differs_from_posterior', message))
+
+        return self._envelope('export_script', {'path': target}, checks, files=[target])
 
     def import_spec(self, path):
         """Replace the session state with a snapshot file.

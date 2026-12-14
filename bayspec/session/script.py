@@ -2,19 +2,23 @@
 
 The script follows ``examples/quickstart.py``: data units, data
 containers, models, then settings in the same order the session rebuilds
-them (configs, links, then priors, values and frozen flags), then one
-maximum-likelihood fit per saved result. Data paths are absolute, so the
-script runs from any directory; results go under a relative ``savepath``.
+them (configs, links, then priors, values and frozen flags), then one fit
+per saved result: a maximum-likelihood fit, or a sampling run with the
+plan's sampler, settings, seed and start values. Fits move parameter
+values, so with several results every fit starts again from the values the
+settings left. Data paths are absolute, so the script runs from any
+directory; results go under a relative ``savepath``.
 """
 
 import ast
 import keyword
+import textwrap
 
 from .spec import parse_address, validate_spec
 
 SAVEPATH_TOKEN = './bayspec_results'
 _UNIT_KEYS = ('src', 'bkg', 'rmf', 'arf', 'rsp', 'notc', 'stat', 'grpg', 'rebn', 'time')
-_BASE_IMPORTS = ('Data', 'DataUnit', 'MaxLikeFit')
+_BASE_IMPORTS = ('BayesInfer', 'Data', 'DataUnit', 'MaxLikeFit')
 
 
 def _session_names(spec):
@@ -98,6 +102,53 @@ def _unit_lines(var, entry):
     return lines
 
 
+def _start_lines(spec, variables):
+    """Return lines that record every parameter value once the settings are applied."""
+
+    owners = [f'*{variables[name]}.pdicts.values()' for name in spec['models']]
+    owners += [f'{variables[name]}.params' for name in spec['data_units']]
+
+    return [
+        'start_values = [',
+        '    (par, par.val)',
+        f'    for params in [{", ".join(owners)}]',
+        '    for par in params.values()',
+        ']',
+    ]
+
+
+def _fit_lines(name, entry, spec, variables, restore):
+    """Return the lines of one saved result: a maxlike fit or a sampling run."""
+
+    lines = ['for par, value in start_values:', '    par.val = value'] if restore else []
+    pairs = spec['infers'][entry['infer']]['pairs']
+    pair_text = ', '.join(f'({variables[d]}, {variables[m]})' for d, m in pairs)
+    var, target = variables[name], f'savepath + {"/" + name!r}'
+    if entry['kind'] == 'maxlike':
+        lines.append(f'{var} = MaxLikeFit([{pair_text}]).{entry["method"]}(savepath={target})')
+        lines.append(f'print({var})')
+        return lines
+
+    for address, value in (entry.get('init_values') or {}).items():
+        lines.append(f'{_par_ref(address, variables)}.val = {value!r}')
+    lines.append(f'{var} = BayesInfer([{pair_text}]).{entry["sampler"]}(')
+    lines += [f'    {key}={value!r},' for key, value in entry['settings'].items()]
+    lines += [f'    savepath={target},', f'    random_seed={entry["seed"]!r},', ')']
+    lines += [f'print({var})', f'{var}.save({target})']
+
+    return lines
+
+
+def _needs_main_guard(spec):
+    """Return whether a sampling run uses worker processes, which need a main guard."""
+
+    return any(
+        (entry['settings'].get('n_workers') or 1) > 1
+        for entry in spec['results'].values()
+        if entry['kind'] == 'posterior'
+    )
+
+
 def _setting_lines(spec, variables):
     """Return config, link and parameter lines in the session's rebuild order."""
 
@@ -139,14 +190,15 @@ def spec_to_script(spec, savepath=SAVEPATH_TOKEN):
 
     validate_spec(spec)
     kinds, priors = _model_kinds(spec), _prior_names(spec)
-    used = [
-        name
-        for name, needed in zip(
-            _BASE_IMPORTS, (spec['data'], spec['data_units'], spec['results']), strict=True
-        )
-        if needed
-    ]
-    variables = _make_variables(spec, {*used, *kinds, *priors, 'savepath'})
+    kinds_of_results = {entry['kind'] for entry in spec['results'].values()}
+    needed = (
+        'posterior' in kinds_of_results,
+        spec['data'],
+        spec['data_units'],
+        'maxlike' in kinds_of_results,
+    )
+    used = [name for name, need in zip(_BASE_IMPORTS, needed, strict=True) if need]
+    variables = _make_variables(spec, {*used, *kinds, *priors, 'savepath', 'start_values'})
 
     blocks = []
     imports = [f'from bayspec import {", ".join(used)}'] if used else []
@@ -177,18 +229,17 @@ def spec_to_script(spec, savepath=SAVEPATH_TOKEN):
     if settings:
         blocks.append(settings)
 
-    for name, entry in spec['results'].items():
-        if entry['kind'] != 'maxlike':
-            continue
-        pairs = spec['infers'][entry['infer']]['pairs']
-        pair_text = ', '.join(f'({variables[d]}, {variables[m]})' for d, m in pairs)
-        var = variables[name]
-        blocks.append(
-            [
-                f'{var} = MaxLikeFit([{pair_text}]).{entry["method"]}('
-                f'savepath=savepath + {"/" + name!r})',
-                f'print({var})',
-            ]
-        )
+    several = len(spec['results']) > 1
+    if several:
+        blocks.append(_start_lines(spec, variables))
+    for i, (name, entry) in enumerate(spec['results'].items()):
+        blocks.append(_fit_lines(name, entry, spec, variables, restore=several and i > 0))
 
-    return '\n\n'.join('\n'.join(block) for block in blocks if block) + '\n'
+    text = [block for block in blocks if block]
+    if not _needs_main_guard(spec):
+        return '\n\n'.join('\n'.join(block) for block in text) + '\n'
+
+    body = '\n\n'.join('\n'.join(block) for block in text[1:])
+    head = '\n'.join(text[0])
+
+    return f"{head}\n\n\nif __name__ == '__main__':\n{textwrap.indent(body, '    ')}\n"
