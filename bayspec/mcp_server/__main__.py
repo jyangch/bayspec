@@ -5,6 +5,7 @@ Options:
     --root-dir DIR   allowed root for all paths (default: the home directory;
                      data on an external volume such as /Volumes/... needs a
                      wider value)
+    --log-level LVL  DEBUG, INFO, WARNING (default) or ERROR
     --version        print the version and exit
 
 Subcommand:

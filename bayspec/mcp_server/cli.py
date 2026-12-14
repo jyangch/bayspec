@@ -2,8 +2,10 @@
 
 Usage::
 
-    bayspec-mcp [--workdir DIR] [--root-dir DIR]   serve MCP over stdio
-    bayspec-mcp export-skill DIR [--force]         copy the skill to DIR/bayspec
+    bayspec-mcp [--workdir DIR] [--root-dir DIR] [--log-level LEVEL]
+        serve MCP over stdio
+    bayspec-mcp export-skill DIR [--force]
+        copy the skill to DIR/bayspec
     bayspec-mcp --version
 
 This module imports only the standard library at load time, so
@@ -41,6 +43,12 @@ def build_parser() -> argparse.ArgumentParser:
         help='allowed root for all paths (default: the home folder; data on an '
         'external volume such as /Volumes/... needs a wider value)',
     )
+    parser.add_argument(
+        '--log-level',
+        default='WARNING',
+        choices=('DEBUG', 'INFO', 'WARNING', 'ERROR'),
+        help='server log level on stderr (default: WARNING)',
+    )
     commands = parser.add_subparsers(dest='command')
     export = commands.add_parser('export-skill', help='copy the bayspec skill to DIR/bayspec')
     export.add_argument('dir', help='folder that receives the skill folder')
@@ -77,7 +85,7 @@ def serve(args: argparse.Namespace) -> None:
 
     from .server import build_server
 
-    server = build_server(workdir=args.workdir, root_dir=args.root_dir)
+    server = build_server(workdir=args.workdir, root_dir=args.root_dir, log_level=args.log_level)
     anyio.run(run_stdio, server, saved_fd)
 
 

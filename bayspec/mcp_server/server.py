@@ -136,7 +136,7 @@ def _call(operation, *args, **kwargs):
     return _prefix_next(envelope)
 
 
-def build_server(workdir=None, root_dir=None):
+def build_server(workdir=None, root_dir=None, log_level='WARNING'):
     """Build the bayspec FastMCP server.
 
     Args:
@@ -144,12 +144,15 @@ def build_server(workdir=None, root_dir=None):
             for ``bayspec_open_session``.
         root_dir: Directory every data, workdir and export path must stay
             inside; ``None`` means no restriction.
+        log_level: Root logging level FastMCP sets when it configures
+            logging; ``'WARNING'`` keeps request logs and the fontTools
+            lines written on every PDF save out of the client's log.
 
     Returns:
         A ``FastMCP`` instance whose instructions are the skill protocol.
     """
 
-    server = FastMCP(name='bayspec', instructions=read_skill('protocol'))
+    server = FastMCP(name='bayspec', instructions=read_skill('protocol'), log_level=log_level)
     holder = _SessionHolder(root_dir)
     if workdir is not None:
         try:
