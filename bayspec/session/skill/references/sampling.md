@@ -63,8 +63,10 @@ and single-likelihood cost (`loglike_ms`):
      old folder (never delete result folders on your own).
    - Present the full plan (`plan_id`, `sampler`, `recommended`, `reason`,
      `settings`, `seed`, `free_params`, `init_values`, `loglike_ms`,
-     `savepath`, and every `warn`) and get explicit user confirmation.
-     **Never invent a total runtime estimate.**
+     `savepath`, and every `warn`) and wait for an explicit yes. Confirmation
+     is strictly **per plan**: a yes to one plan never covers a subsequent
+     plan, even with identical settings or when the user asked for the
+     follow-up fit in advance. **Never invent a total runtime estimate.**
 2. **Start**: call `bayspec_start_sampling(plan_id, wait=False)` (or
    `wait=True` to wait up to 30 s for fast fits; if still running it returns
    `state='running'` without cancelling).
