@@ -178,6 +178,8 @@ def spec_to_script(spec, savepath=SAVEPATH_TOKEN):
         blocks.append(settings)
 
     for name, entry in spec['results'].items():
+        if entry['kind'] != 'maxlike':
+            continue
         pairs = spec['infers'][entry['infer']]['pairs']
         pair_text = ', '.join(f'({variables[d]}, {variables[m]})' for d, m in pairs)
         var = variables[name]

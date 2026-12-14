@@ -21,7 +21,9 @@ import fcntl
 import importlib.util
 import json
 import os
+import shutil
 import threading
+import time
 from types import MappingProxyType
 
 import numpy as np
@@ -189,8 +191,17 @@ class Session:
             'run_maxlike': ('plot', 'export_script'),
             'plot': ('export_script',),
             'import_spec': ('get_session',),
+            'plan_sampling': ('start_sampling',),
+            'start_sampling': ('check_job',),
+            'check_job': ('check_job',),
         }
     )
+
+    # seconds start_sampling(wait=True) waits for a job before returning
+    _START_WAIT_S = 30
+
+    # fields of a data-unit entry that change a likelihood
+    _FINGERPRINT_KEYS = ('hashes', 'notc', 'grpg', 'stat', 'weight')
 
     def __init__(self, workdir, root_dir, lock_fd):
         """Hold an opened, locked working directory; use :meth:`open` instead."""
@@ -317,6 +328,24 @@ class Session:
                 if entry.get(key):
                     resolve_path(entry[key], self._workdir, self._root_dir, must_exist=False)
 
+    def _check_result_paths(self, spec):
+        """Require the sampler files of an imported posterior result inside this session.
+
+        Only ``import_spec`` checks this; a session folder moved as a whole
+        still opens, and its posterior results report missing files when read.
+        """
+
+        workdir = os.path.realpath(self._workdir)
+        for name, entry in spec['results'].items():
+            if entry['kind'] != 'posterior':
+                continue
+            savepath = os.path.realpath(entry['savepath'])
+            if os.path.commonpath([savepath, workdir]) != workdir:
+                raise ValueError(
+                    f'result {name!r}: sampler files {entry["savepath"]} should be inside '
+                    f'the session folder {self._workdir}'
+                )
+
     def _commit(self, op, args, candidate):
         """Rebuild from ``candidate``, then swap it in and persist it.
 
@@ -431,6 +460,7 @@ class Session:
             'bayspec_version': __version__,
             'objects': {kind: list(self._spec[kind]) for kind in _KIND_KEYS},
             'results': list(self._spec['results']),
+            'jobs': [{'job_id': j, 'state': s['state']} for j, s in self._read_jobs().items()],
             'history': history,
         }
 
@@ -815,13 +845,16 @@ class Session:
         ]
 
     def delete_object(self, name):
-        """Delete a data unit, data container, model or inference.
+        """Delete a data unit, data container, model, inference or result.
 
         Settings stored for the object (parameters, configs, links) go with
-        it; an inference also takes its results.
+        it; an inference also takes its results. A posterior result also
+        takes its job directory, but the sampler files under ``results/``
+        stay.
 
         Raises:
-            ValueError: If the name is unknown or another object uses it.
+            ValueError: If the name is unknown, another object uses it, or a
+                sampling job of it is running.
         """
 
         with self._mutex:
@@ -831,6 +864,7 @@ class Session:
             users = self._users_of(name, kind)
             if users:
                 raise ValueError(f'{name!r} is used by {", ".join(users)}; delete those first')
+            self._refuse_running_job(name, kind)
 
             candidate = copy.deepcopy(self._spec)
             del candidate[kind][name]
@@ -848,11 +882,32 @@ class Session:
                 dropped = [r for r, e in candidate['results'].items() if e['infer'] == name]
                 for result in dropped:
                     del candidate['results'][result]
+            job_ids = [
+                self._spec['results'][r]['job']
+                for r in dropped
+                if self._spec['results'][r]['kind'] == 'posterior'
+            ]
             self._commit('delete_object', {'name': name}, candidate)
             for result in dropped:
                 self._results.pop(result, None)
+            for job_id in job_ids:
+                shutil.rmtree(jobs.job_dir_of(self._workdir, job_id), ignore_errors=True)
 
         return self._envelope('delete_object', {'deleted': name, 'kind': kind})
+
+    def _refuse_running_job(self, name, kind):
+        """Refuse deleting an inference or result while one of its jobs runs."""
+
+        if kind not in ('infers', 'results'):
+            return
+        for job_id, status in self._read_jobs().items():
+            if status['state'] != 'running':
+                continue
+            infer = jobs.read_plan(jobs.job_dir_of(self._workdir, job_id))['infer']
+            if name in (job_id, infer):
+                raise ValueError(
+                    f'sampling job {job_id!r} of {name!r} is running; cancel it with cancel_job first'
+                )
 
     def _unlinked_survivors(self, name):
         """Return the settings that link-group survivors keep when ``name`` is deleted.
@@ -960,6 +1015,7 @@ class Session:
                 spec = json.load(f)
             validate_spec(spec)
             self._check_spec_paths(spec)
+            self._check_result_paths(spec)
             self._commit('import_spec', {'path': source}, spec)
             self._results = {}
 
@@ -1170,6 +1226,185 @@ class Session:
         )
 
         return None, [make_check('warn', 'heuristic:no_maxlike_prefit', message)]
+
+    def start_sampling(self, plan_id, wait=False):
+        """Start a planned sampling job in a detached worker.
+
+        A plan that failed or was cancelled may be started again; samplers
+        that support it resume from the files already in its result
+        directory.
+
+        Args:
+            plan_id: The ``plan_id`` returned by ``plan_sampling``.
+            wait: Wait up to 30 s for the job before returning, which is
+                enough for small fits to finish.
+
+        Returns:
+            Envelope whose result is the job status (see ``check_job``).
+
+        Raises:
+            ValueError: If the session changed after the plan, another job is
+                running, or this job is running or done.
+        """
+
+        self._require_healthy()
+        with self._mutex:
+            job_dir = jobs.job_dir_of(self._workdir, plan_id)
+            check_name(plan_id)
+            plan = jobs.read_plan(job_dir)
+            if plan['fit_hash'] != fit_hash(self._spec):
+                raise ValueError(
+                    f'the session changed after this plan ({plan_id!r}); run plan_sampling again'
+                )
+            for job_id, status in self._read_jobs().items():
+                if status['state'] == 'running':
+                    raise ValueError(
+                        f'job {job_id!r} is running; wait for it or cancel it with cancel_job'
+                    )
+            if jobs.read_raw_status(job_dir)['state'] == 'done':
+                raise ValueError(f'job {plan_id!r} is done; plan again under a new name')
+            self._check_new_name(plan_id, 'results')
+            jobs.spawn_worker(job_dir)
+            self._log('start_sampling', {'plan_id': plan_id, 'wait': wait})
+
+        if wait:
+            deadline = time.monotonic() + self._START_WAIT_S
+            while time.monotonic() < deadline:
+                if jobs.read_status(job_dir)['state'] != 'running':
+                    break
+                time.sleep(0.5)
+
+        return self._job_envelope('start_sampling', plan_id)
+
+    def check_job(self, job_id):
+        """Report a sampling job's progress; register it as a result when done.
+
+        Returns:
+            Envelope whose result is ``{'job_id', 'state', 'phase',
+            'elapsed', 'log_tail', 'error', 'summary'}``; ``summary`` is set
+            once the job is done.
+        """
+
+        check_name(job_id)
+        if not os.path.exists(os.path.join(jobs.job_dir_of(self._workdir, job_id), 'plan.json')):
+            raise ValueError(f'unknown sampling job {job_id!r}')
+
+        return self._job_envelope('check_job', job_id)
+
+    def list_jobs(self):
+        """List sampling jobs with their state, registering finished ones."""
+
+        rows, checks = [], []
+        for job_id, status in self._read_jobs().items():
+            if status['state'] == 'done':
+                checks += self._register_job(job_id)
+            plan = jobs.read_plan(jobs.job_dir_of(self._workdir, job_id))
+            rows.append(
+                {
+                    'job_id': job_id,
+                    'infer': plan['infer'],
+                    'sampler': plan['sampler'],
+                    'state': status['state'],
+                    'elapsed': status.get('elapsed'),
+                }
+            )
+
+        return self._envelope('list_jobs', rows, checks)
+
+    def cancel_job(self, job_id):
+        """Stop a running sampling job; its checkpoint files stay for a restart."""
+
+        check_name(job_id)
+        job_dir = jobs.job_dir_of(self._workdir, job_id)
+        status = jobs.cancel(job_dir)
+        self._log('cancel_job', {'job_id': job_id})
+
+        return self._envelope('cancel_job', {'job_id': job_id, 'state': status['state']})
+
+    def _read_jobs(self):
+        """Return ``{job_id: status}`` for every job directory, oldest first."""
+
+        root = os.path.join(self._workdir, 'jobs')
+        if not os.path.isdir(root):
+            return {}
+        found = {}
+        for job_id in sorted(os.listdir(root)):
+            job_dir = os.path.join(root, job_id)
+            if os.path.exists(os.path.join(job_dir, 'plan.json')):
+                found[job_id] = jobs.read_status(job_dir)
+
+        return found
+
+    def _job_envelope(self, op, job_id):
+        """Return the status envelope of one job, registering it when done."""
+
+        job_dir = jobs.job_dir_of(self._workdir, job_id)
+        status = jobs.read_status(job_dir)
+        checks = []
+        if status['state'] == 'done':
+            checks = self._register_job(job_id)
+        elif status['state'] == 'failed':
+            message = f'sampling job {job_id!r} failed: {status.get("error")}'
+            checks = [make_check('warn', 'job_failed', message)]
+        result = {
+            'job_id': job_id,
+            **{k: status.get(k) for k in ('state', 'phase', 'elapsed', 'log_tail', 'error')},
+            'summary': None,
+        }
+        if job_id in self._spec['results']:
+            result['summary'] = self._spec['results'][job_id]['summary']
+        envelope = self._envelope(op, result, checks)
+        if status['state'] == 'running':
+            envelope['next'] = ['check_job']
+
+        return envelope
+
+    def _register_job(self, job_id):
+        """Add a finished job to the snapshot's results, once.
+
+        The entry records what the sample was drawn from: the sampler run
+        and a fingerprint of each data unit as frozen in the plan.
+
+        Returns:
+            Checks: a warning when the job's inference no longer exists.
+        """
+
+        with self._mutex:
+            if job_id in self._spec['results']:
+                return []
+            job_dir = jobs.job_dir_of(self._workdir, job_id)
+            plan = jobs.read_plan(job_dir)
+            infer = plan['infer']
+            if infer not in self._spec['infers']:
+                message = (
+                    f'sampling job {job_id!r} finished, but inference {infer!r} was deleted, '
+                    'so it is not kept as a result'
+                )
+                return [make_check('warn', 'job_orphaned', message)]
+
+            frozen = plan['spec']
+            units = [u for d, _ in frozen['infers'][infer]['pairs'] for u in frozen['data'][d]]
+            fingerprint = {
+                u: {k: frozen['data_units'][u].get(k) for k in self._FINGERPRINT_KEYS}
+                for u in units
+            }
+            candidate = copy.deepcopy(self._spec)
+            candidate['results'][job_id] = {
+                'kind': 'posterior',
+                'infer': infer,
+                'sampler': plan['sampler'],
+                'settings': plan['settings'],
+                'seed': plan['seed'],
+                'init_values': plan['init_values'],
+                'savepath': plan['savepath'],
+                'job': job_id,
+                'summary': jobs.read_json(os.path.join(job_dir, 'summary.json')),
+                'versions': plan['versions'],
+                'data_fingerprint': fingerprint,
+            }
+            self._commit('register_job', {'job_id': job_id}, candidate)
+
+        return []
 
     def _fit_target(self, target):
         """Return ``(infer_like, objects, infer_name)`` for an inference or a fit result.

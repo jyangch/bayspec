@@ -24,7 +24,7 @@ import re
 from ..__info__ import __version__
 from ..model.local import local_models
 from ..util.prior import all_priors
-from .fit import MAXLIKE_METHODS
+from .fit import MAXLIKE_METHODS, SAMPLERS
 
 SPEC_FORMAT = 'bayspec-session'
 SPEC_VERSION = 1
@@ -176,10 +176,13 @@ def _validate_references(spec):
             require(pair[0], 'data', f'inference {name!r}')
             require(pair[1], 'models', f'inference {name!r}')
     for name, entry in spec['results'].items():
-        if not isinstance(entry, dict) or entry.get('kind') != 'maxlike':
-            raise ValueError(f'result {name!r} should be a maxlike result')
-        if entry.get('method') not in MAXLIKE_METHODS:
+        kind = entry.get('kind') if isinstance(entry, dict) else None
+        if kind == 'maxlike' and entry.get('method') not in MAXLIKE_METHODS:
             raise ValueError(f'result {name!r} has unknown method {entry.get("method")!r}')
+        elif kind == 'posterior' and entry.get('sampler') not in SAMPLERS:
+            raise ValueError(f'result {name!r} has unknown sampler {entry.get("sampler")!r}')
+        elif kind not in ('maxlike', 'posterior'):
+            raise ValueError(f'result {name!r} should be a maxlike or posterior result')
         require(entry.get('infer'), 'infers', f'result {name!r}')
 
     owners = {**spec['data_units'], **spec['models']}
