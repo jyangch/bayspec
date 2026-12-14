@@ -105,9 +105,13 @@ class Data:
     def _validate_unit(key, unit):
         """Check that ``unit`` can be stored under ``key``, before anything is mutated.
 
+        Warns when ``unit`` uses ``pstat`` with a background file, which
+        bayspec's ``pstat`` ignores (unlike XSPEC's ``pstat``).
+
         Raises:
             TypeError: If ``unit`` is not a :class:`DataUnit`.
-            ValueError: If ``unit`` lacks a response.
+            ValueError: If ``unit`` lacks a response, or uses ``cstat``/``ppstat``
+                without a background file.
         """
 
         if not isinstance(unit, DataUnit):
@@ -116,6 +120,15 @@ class Data:
         if not unit.completeness:
             raise ValueError(
                 f'DataUnit {key!r} is incomplete; set its response before adding it to Data'
+            )
+
+        DataUnit._check_stat_background(unit.stat, unit.bkg is not None, key)
+        if unit.stat == 'pstat' and unit.bkg is not None:
+            warnings.warn(
+                f"DataUnit {key!r}: stat='pstat' ignores the background; use 'cstat' for a "
+                "Poisson background or 'pgstat' for a Gaussian one",
+                UserWarning,
+                stacklevel=3,
             )
 
     def _attach_unit(self, key, unit):
@@ -1005,6 +1018,7 @@ class DataUnit:
 
     _UNSET = object()
     _ALLOWED_STATS = ('gstat', 'chi2', 'pstat', 'ppstat', 'cstat', 'pgstat')
+    _BACKGROUND_STATS = ('cstat', 'ppstat')
     _BINNING_OPTIONS = ('stat', 'notc', 'grpg', 'rebn')
     _INPUT_CLASSES = MappingProxyType(
         {
@@ -1362,6 +1376,8 @@ class DataUnit:
             for slot, value in zip(self._INPUT_CLASSES, (src, bkg, rmf, arf, rsp), strict=True)
             if value is not self._UNSET
         }
+        if self._containers and 'bkg' in assigned_inputs:
+            self._check_stat_background(self._stat, assigned_inputs['bkg'] is not None, self.name)
         reload_slots, raw_inputs, zero_bkg_factor = self._plan_input_reload(assigned_inputs)
         loaded_inputs = self._load_planned_inputs(reload_slots, raw_inputs, zero_bkg_factor)
         self._commit_inputs(raw_inputs, loaded_inputs)
@@ -1416,6 +1432,27 @@ class DataUnit:
             raise ValueError(f"unsupported <stat>='{value}'; expected one of {cls._ALLOWED_STATS}")
 
         return value
+
+    @classmethod
+    def _check_stat_background(cls, stat, has_bkg, name):
+        """Reject a background statistic that has no background file to model.
+
+        bayspec's ``cstat``/``ppstat`` profile a Poisson background. Without a
+        background file they fit a zero-count background that absorbs source
+        counts, which gives a wrong statistic. A standalone unit may be built in
+        any order; the check runs when the unit joins a :class:`Data` and on
+        later changes to a unit that belongs to one.
+
+        Raises:
+            ValueError: If ``stat`` is ``cstat`` or ``ppstat`` and ``has_bkg``
+                is false.
+        """
+
+        if stat in cls._BACKGROUND_STATS and not has_bkg:
+            raise ValueError(
+                f"DataUnit {name!r} uses stat='{stat}' but has no background; "
+                "add the background file or use stat='pstat'"
+            )
 
     @staticmethod
     def _validate_notc_pair(pair):
@@ -1799,6 +1836,8 @@ class DataUnit:
             if value is not self._UNSET
         }
         options = self._parse_binning_options(assigned_options)
+        if self._containers:
+            self._check_stat_background(options['stat'], self._bkg is not None, self.name)
         if not self.completeness:
             self._set_binning_options(options)
             return
