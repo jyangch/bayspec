@@ -147,21 +147,25 @@ def recommend_sampler(nfree, loglike_ms, installed):
     fast = nfree <= _FAST_NFREE and loglike_ms < _FAST_LOGLIKE_MS
     if fast:
         order = ('ultranest', 'dynesty', 'multinest', 'nautilus', 'emcee')
-        why = (
-            f'{nfree} free parameters and {loglike_ms:.2g} ms per likelihood: a nested '
-            'sampler is fastest and gives the evidence'
-        )
     else:
         order = ('nautilus', 'ultranest', 'dynesty', 'multinest', 'emcee')
-        why = (
-            f'{nfree} free parameters and {loglike_ms:.2g} ms per likelihood: nautilus '
-            'pays off for slow or high-dimensional problems'
-        )
-    for sampler in order:
-        if installed.get(sampler) and not (sampler == 'nautilus' and nfree < 2):
-            return sampler, why
+    usable = [s for s in order if installed.get(s) and not (s == 'nautilus' and nfree < 2)]
+    if not usable:
+        raise ValueError('no usable sampler is installed; install ultranest or dynesty')
 
-    raise ValueError('no usable sampler is installed; install ultranest or dynesty')
+    sampler = usable[0]
+    cost = f'{nfree} free parameters and {loglike_ms:.2g} ms per likelihood'
+    if sampler == 'nautilus':
+        why = f'{cost}: nautilus pays off for slow or high-dimensional problems'
+    elif sampler == 'emcee':
+        why = f'{cost}: emcee is the only usable sampler installed; it gives no evidence (lnZ)'
+    elif fast:
+        why = f'{cost}: a nested sampler is fastest and gives the evidence'
+    else:
+        missing = 'needs two free parameters' if nfree < 2 else 'is not installed'
+        why = f'{cost}: nautilus would pay off but {missing}, so the next nested sampler'
+
+    return sampler, why
 
 
 def sampler_version(sampler):
