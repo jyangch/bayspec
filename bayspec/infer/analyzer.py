@@ -14,6 +14,7 @@ from collections import OrderedDict
 from contextlib import contextmanager
 import copy
 from functools import wraps
+import json
 import os
 import threading
 import types
@@ -947,6 +948,15 @@ class Posterior(SampleAnalyzer):
     analyzer_type = 'Posterior Results'
     save_prefix = 'post'
     _INFER_TYPE = BayesInfer
+    _SAMPLER_TYPES = types.MappingProxyType(
+        {
+            'multinest': 'nested',
+            'nautilus': 'nested',
+            'ultranest': 'nested',
+            'dynesty': 'nested',
+            'emcee': 'mcmc',
+        }
+    )
 
     def __init__(self, infer):
         """Absorb a :class:`BayesInfer` and attach its ``posterior_sample``.
@@ -1233,6 +1243,109 @@ class Posterior(SampleAnalyzer):
         }
 
         return bundle
+
+    @staticmethod
+    def _read_json(path):
+
+        with open(path) as f:
+            return json.load(f)
+
+    @classmethod
+    def _read_sampler_outputs(cls, savepath, sampler, ins):
+        """Read a finished run's sample and evidence; see :meth:`load` for the files."""
+
+        prefix = os.path.join(os.fspath(savepath), '1-')
+        sample_path = prefix + 'posterior_sample.txt'
+        if not os.path.exists(sample_path):
+            raise FileNotFoundError(f'no {sampler} output: {sample_path} is missing')
+        outputs = {'posterior_sample': np.loadtxt(sample_path, ndmin=2)}
+
+        if sampler == 'emcee':
+            with np.load(prefix + '.npz') as archive:
+                chain = archive['chain']
+            discard = cls._read_json(prefix + 'discard.json')
+            if chain.ndim != 3:
+                raise ValueError(
+                    f'emcee chain should be (nstep, nwalkers, ndim), got {chain.shape}'
+                )
+            if not 0 <= discard < chain.shape[0]:
+                raise ValueError(f'discard {discard} outside the chain of {chain.shape[0]} steps')
+            outputs['mcmc_chain'] = chain
+            return outputs
+
+        if sampler == 'multinest':
+            from .samplers.multinest import get_multinest_evidence_from_stats
+
+            stats = cls._read_json(prefix + 'posterior_stats.json')
+            logz, logz_err = get_multinest_evidence_from_stats(stats, ins)
+        else:
+            names = {
+                'nautilus': ['nautilus_stats.json'],
+                'ultranest': ['ultranest_stats.json'],
+                'dynesty': ['dynesty_stats.json', 'dynesty_dynamic_stats.json'],
+            }[sampler]
+            found = [prefix + name for name in names if os.path.exists(prefix + name)]
+            if len(found) != 1:
+                raise (FileNotFoundError if not found else ValueError)(
+                    f'expected one of {names} under {savepath}, found {len(found)}'
+                )
+            stats = cls._read_json(found[0])
+            logz, logz_err = stats['logevidence'], stats['logevidence_err']
+        outputs['logevidence'] = float(logz)
+        outputs['logevidence_err'] = float(logz_err)
+
+        return outputs
+
+    @classmethod
+    def load(cls, infer, savepath, sampler, ins=True):
+        """Rebuild a :class:`Posterior` from a finished run's files on disk.
+
+        ``infer`` must describe the same free parameters, in the same order,
+        as the run that wrote ``savepath``. Files read (prefix ``1-``):
+
+        - every sampler: ``posterior_sample.txt``;
+        - ``multinest``: ``posterior_stats.json`` (INS evidence when ``ins``);
+        - ``nautilus``, ``ultranest``: ``<sampler>_stats.json``;
+        - ``dynesty``: ``dynesty_stats.json`` or ``dynesty_dynamic_stats.json``;
+        - ``emcee``: ``.npz`` (the chain) and ``discard.json``; no evidence.
+
+        Args:
+            infer: A :class:`BayesInfer` rebuilt like the sampled one.
+            savepath: The ``savepath`` the sampler wrote to.
+            sampler: ``'multinest'``, ``'nautilus'``, ``'ultranest'``,
+                ``'dynesty'`` or ``'emcee'``.
+            ins: MultiNest only; read the importance nested sampling evidence,
+                as ``BayesInfer.multinest(ins=...)`` does.
+
+        Returns:
+            A :class:`Posterior` equal to the one the run returned.
+
+        Raises:
+            ValueError: On an unknown ``sampler``, a sample whose width differs
+                from ``infer.free_nparams``, or inconsistent emcee files.
+            FileNotFoundError: If an expected output file is missing.
+        """
+
+        if sampler not in cls._SAMPLER_TYPES:
+            raise ValueError(
+                f'sampler should be one of {tuple(cls._SAMPLER_TYPES)}, got {sampler!r}'
+            )
+        outputs = cls._read_sampler_outputs(savepath, sampler, ins)
+        sample = outputs['posterior_sample']
+        if sample.shape[1] != infer.free_nparams:
+            raise ValueError(
+                f'sample has {sample.shape[1]} free parameters, infer has {infer.free_nparams}'
+            )
+        if 'mcmc_chain' in outputs:
+            chain = outputs['mcmc_chain']
+            if chain.shape[2] != sample.shape[1]:
+                raise ValueError(f'emcee chain width {chain.shape[2]} differs from the sample')
+
+        infer._begin_sampler_run(cls._SAMPLER_TYPES[sampler])
+        for key, value in outputs.items():
+            setattr(infer, key, value)
+
+        return cls(infer)
 
 
 class Bootstrap(SampleAnalyzer):
