@@ -93,6 +93,24 @@ def _with_image(envelope):
     return [envelope, Image(path=pngs[-1])]
 
 
+def _add_plot(envelope, draw):
+    """Add a figure's files to ``envelope``; a plot failure becomes a ``plot_failed`` warning.
+
+    The operation behind ``envelope`` has already been committed, so a
+    failing plot must not turn it into an error.
+    """
+
+    try:
+        figure = draw()
+    except Exception as exc:
+        message = f'the step succeeded but its plot failed: {exc}'
+        envelope['checks'].append({'level': 'warn', 'code': 'plot_failed', 'message': message})
+        return envelope
+    envelope['files'] += figure['files']
+
+    return envelope
+
+
 def _call(operation, *args, **kwargs):
     """Run a session operation and translate any failure into a readable ``ToolError``."""
 
@@ -135,6 +153,12 @@ def build_server(workdir=None, root_dir=None):
     def tool(annotations):
 
         return server.tool(annotations=annotations)
+
+    @server.resource('bayspec://skill/{topic}', mime_type='text/markdown')
+    def skill_reference(topic: str) -> str:
+        """One reference of the bayspec skill (protocol, data, models, sampling, ...)."""
+
+        return read_skill(topic)
 
     # ---- session ----
 
@@ -337,19 +361,152 @@ def build_server(workdir=None, root_dir=None):
         def fit_and_plot():
 
             fitted = session.run_maxlike(infer, method=method, name=name)
-            try:
-                figure = session.plot(fitted['result']['name'], kind='spectrum', style='CE')
-            except Exception as exc:
-                # the fit is already committed; report the plot failure instead of losing it
-                message = f'the fit succeeded but its plot failed: {exc}'
-                fitted['checks'].append(
-                    {'level': 'warn', 'code': 'plot_failed', 'message': message}
-                )
-                return fitted
-            fitted['files'] += figure['files']
-            return fitted
+            result_name = fitted['result']['name']
+            return _add_plot(fitted, lambda: session.plot(result_name, kind='spectrum', style='CE'))
 
         return _with_image(_call(fit_and_plot))
+
+    # ---- sampling ----
+
+    @tool(WRITING)
+    def bayspec_plan_sampling(
+        infer: str,
+        sampler: str | None = None,
+        settings: dict[str, Any] | None = None,
+        name: str | None = None,
+        seed: int = 42,
+    ) -> Any:
+        """Plan a Bayesian sampling run; nothing runs yet.
+
+        Times the likelihood and recommends a sampler (multinest, nautilus,
+        ultranest, dynesty, emcee) when none is given. settings are the
+        sampler's own arguments (nlive, dlogz, nstep, discard, n_workers, ...).
+        Show the user the plan (sampler, reason, settings, free parameters,
+        result folder) and relay every warn before starting it.
+        """
+
+        return _call(
+            holder.require().plan_sampling,
+            infer,
+            sampler=sampler,
+            settings=settings,
+            name=name,
+            seed=seed,
+        )
+
+    @tool(WRITING)
+    def bayspec_start_sampling(plan_id: str, wait: bool = False) -> Any:
+        """Start a planned sampling run in the background, only after the user said yes to the plan.
+
+        Only one run at a time: never start a second one while a job runs.
+        wait=true waits up to 30 s, enough for small fits; otherwise poll
+        bayspec_check_job. A plan made before the session changed is refused;
+        plan again.
+        """
+
+        return _call(holder.require().start_sampling, plan_id, wait=wait)
+
+    @tool(WRITING)
+    def bayspec_check_job(job_id: str) -> Any:
+        """Report a sampling job's state, progress and log tail.
+
+        A finished job is registered as a posterior result and its corner
+        plot is shown inline; relay every warn. While it runs, tell the user
+        the elapsed time and check again later rather than in a tight loop.
+        """
+
+        session = holder.require()
+
+        def check_and_plot():
+
+            report = session.check_job(job_id)
+            if report['result']['state'] != 'done':
+                return report
+            return _add_plot(report, lambda: session.plot(job_id, kind='corner', style='default'))
+
+        return _with_image(_call(check_and_plot))
+
+    @tool(WRITING)
+    def bayspec_list_jobs() -> Any:
+        """List sampling jobs with their state; finished ones are registered as posterior results."""
+
+        return _call(holder.require().list_jobs)
+
+    @tool(DESTRUCTIVE)
+    def bayspec_cancel_job(job_id: str) -> Any:
+        """Stop a running sampling job; its checkpoint files stay so a restart resumes."""
+
+        return _call(holder.require().cancel_job, job_id)
+
+    # ---- posterior results ----
+
+    @tool(WRITING)
+    def bayspec_summarize_posterior(name: str) -> Any:
+        """Summarise a posterior result with convergence and fit checks; the corner plot is inline.
+
+        Reports per-parameter median and 68.27% interval, lnZ, WAIC, LOO, AIC,
+        AICc, BIC and stat/dof. Relay every warn verbatim.
+        """
+
+        return _with_image(_call(holder.require().summarize_posterior, name))
+
+    @tool(READ_ONLY)
+    def bayspec_compare_models(names: list[str], criterion: str = 'WAIC') -> Any:
+        """Compare posterior results fitted to the same data, by lnZ, BIC, AICc, WAIC and LOOIC.
+
+        Each row gives deltas against the best model with the published
+        verbal grade. Posteriors of different data are refused. Present the
+        table, not just the winner, and relay every warn and info.
+        """
+
+        return _call(holder.require().compare_models, names, criterion=criterion)
+
+    @tool(READ_ONLY)
+    def bayspec_calc_flux(
+        name: str,
+        emin: float,
+        emax: float,
+        kind: str = 'erg',
+        model: str | None = None,
+        negrid: int = 300,
+        time: float | list[float] | None = None,
+    ) -> Any:
+        """Compute a posterior's flux between emin and emax (keV): median and 68.27% interval.
+
+        kind 'erg' gives erg cm^-2 s^-1, 'pht' photons cm^-2 s^-1. model is
+        needed when the inference has several models.
+        """
+
+        return _call(
+            holder.require().calc_flux,
+            name,
+            emin,
+            emax,
+            kind=kind,
+            model=model,
+            negrid=negrid,
+            time=time,
+        )
+
+    @tool(READ_ONLY)
+    def bayspec_calc_upperlimit(unit: str, cl: float = 0.9) -> Any:
+        """Return a data unit's net-count (counts) and net-rate (counts/s) upper limits at cl."""
+
+        return _call(holder.require().calc_upperlimit, unit, cl=cl)
+
+    @tool(WRITING)
+    def bayspec_export_results(
+        name: str, format: str = 'csv', path: str | None = None, overwrite: bool = False
+    ) -> Any:
+        """Write a posterior's parameter table as csv, json or latex (default exports/<name>.<ext>).
+
+        An existing file outside the workdir is only replaced with overwrite=true;
+        set it only after the user confirms.
+        """
+
+        return _call(
+            holder.require().export_results, name, format=format, path=path, overwrite=overwrite
+        )
 
     # ---- results ----
 
@@ -358,8 +515,10 @@ def build_server(workdir=None, root_dir=None):
         """Draw and save a figure (PDF, PNG, HTML, JSON under figures/); the PNG is shown inline.
 
         kind 'data' (style CC, CE) takes a data container or unit; 'spectrum'
-        (CC, CE, NE, Fv, ENE, vFv, EENE) an inference or fit result; 'model'
-        (NE, Fv, ENE, vFv, EENE, NoU) a model, inference or fit result.
+        (CC, CE, NE, Fv, ENE, vFv, EENE) an inference or fit result (a
+        posterior at its median); 'model' (NE, Fv, ENE, vFv, EENE, NoU) a
+        model, inference or fit result (a posterior adds its 1-sigma band);
+        'corner' (style default) a posterior result.
         """
 
         return _with_image(_call(holder.require().plot, target, kind=kind, style=style))
