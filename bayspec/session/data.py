@@ -21,6 +21,25 @@ _BKG_EXTS = ('.bkg', '.bak', '.bkg2', '.bak2')
 _ENTRY_KEYS = ('src', 'bkg', 'rmf', 'arf', 'rsp', 'stat', 'notc', 'grpg', 'rebn', 'time', 'weight')
 
 
+def read_poisserr(path):
+    """Read the ``POISSERR`` keyword of a spectrum file.
+
+    Args:
+        path: Spectrum file, optionally with a ``":ii"`` row suffix.
+
+    Returns:
+        ``True`` or ``False`` as the SPECTRUM header states, ``None`` when
+        the file has no SPECTRUM extension or no ``POISSERR`` keyword.
+    """
+
+    with fits.open(split_row_suffix(path)[0]) as hdul:
+        if 'SPECTRUM' not in [hdu.name for hdu in hdul]:
+            return None
+        value = hdul['SPECTRUM'].header.get('POISSERR')
+
+    return None if value is None else bool(value)
+
+
 def split_row_suffix(path):
     """Split bayspec's ``"path:ii"`` row suffix off a file path.
 

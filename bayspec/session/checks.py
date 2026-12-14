@@ -11,9 +11,24 @@ for hard rules, and ``heuristic:``-prefixed codes for engineering
 experience, which may only ``warn``.
 """
 
+from types import MappingProxyType
+
 import numpy as np
 
+from ..util.significance import pgsig, ppsig
+
 _LEVELS = ('info', 'warn', 'block')
+
+# every numeric threshold with its source; 'heuristic' marks engineering experience
+# (see docs/design/2026-12-14-statistical-thresholds-provenance.md)
+THRESHOLDS = MappingProxyType(
+    {
+        'low_counts': (5, 'XSPEC User Guide App. B: chi-square wants >= 5 counts per channel'),
+        'sparse_bkg_fraction': (0.5, 'heuristic: most background channels below low_counts'),
+        'low_snr_sigma': (3.0, 'heuristic: net significance of the noticed channels'),
+        'high_bkg_fraction': (0.9, 'heuristic: scaled background over source counts'),
+    }
+)
 
 # normalised labels whose value must not be negative; defaults start at 0 or 1e-4
 NONNEGATIVE_LABELS = ('nh', 'nh,0', 'e(b-v)', 'tau')
@@ -185,6 +200,120 @@ def check_statistic(entry):
     return []
 
 
+def check_background_type(unit, entry):
+    """Warn when the statistic does not suit the background's error type.
+
+    The background error type comes from its ``POISSERR`` keyword
+    (OGIP/92-007); the statistic premises follow XSPEC App. B.
+
+    Args:
+        unit: The built ``DataUnit``.
+        entry: Its session entry (``stat``, ``bkg``).
+
+    Returns:
+        ``bkg_gaussian_with_cstat``, ``bkg_poisson_with_pgstat`` or
+        ``low_counts_with_chi2`` warnings.
+    """
+
+    from .data import read_poisserr
+
+    stat = entry.get('stat', 'pgstat')
+    low_counts = THRESHOLDS['low_counts'][0]
+    checks = []
+    if stat in ('gstat', 'chi2'):
+        sparse = int(np.sum(np.asarray(unit.src_counts) < low_counts))
+        if sparse:
+            checks.append(
+                make_check(
+                    'warn',
+                    'low_counts_with_chi2',
+                    f'{sparse} noticed source channels have fewer than {low_counts} counts, '
+                    f'where {stat} is biased; use cstat or pgstat, or group channels with grpg',
+                )
+            )
+    if entry.get('bkg') is None:
+        return checks
+
+    poisserr = read_poisserr(entry['bkg'])
+    if stat in ('cstat', 'ppstat') and poisserr is False:
+        checks.append(
+            make_check(
+                'warn',
+                'bkg_gaussian_with_cstat',
+                f'the background has Gaussian errors (POISSERR = F) but {stat} assumes a '
+                'Poisson background; pgstat is usually the right statistic',
+            )
+        )
+    if stat == 'pgstat' and poisserr is True:
+        fraction = float(np.mean(np.asarray(unit.bkg_counts) < low_counts))
+        if fraction > THRESHOLDS['sparse_bkg_fraction'][0]:
+            checks.append(
+                make_check(
+                    'warn',
+                    'bkg_poisson_with_pgstat',
+                    f'the background is Poisson (POISSERR = T) and {fraction:.0%} of its noticed '
+                    f'channels have fewer than {low_counts} counts, too few for the Gaussian '
+                    'background pgstat assumes; cstat is usually the right statistic',
+                )
+            )
+
+    return checks
+
+
+def check_signal(unit, entry):
+    """Warn on a weak signal or a background-dominated spectrum.
+
+    Uses the noticed channels: ``pgsig`` with the scaled background and its
+    error for Gaussian backgrounds, ``ppsig`` (Li & Ma) for ``cstat`` and
+    ``ppstat``. Units without a background are skipped.
+
+    Args:
+        unit: The built ``DataUnit``.
+        entry: Its session entry.
+
+    Returns:
+        ``heuristic:low_snr`` and ``heuristic:high_bkg_fraction`` warnings.
+    """
+
+    stat = entry.get('stat', 'pgstat')
+    if entry.get('bkg') is None or stat == 'pstat':
+        return []
+
+    alpha = float(unit.corr_alpha)
+    source = float(np.sum(unit.src_counts))
+    background = float(np.sum(unit.bkg_counts))
+    if stat in ('cstat', 'ppstat'):
+        sigma = float(ppsig(source, background, alpha))
+    else:
+        error = float(np.sqrt(np.sum(np.asarray(unit.bkg_errors) ** 2)))
+        sigma = float(pgsig(source, alpha * background, alpha * error))
+
+    checks = []
+    min_sigma = THRESHOLDS['low_snr_sigma'][0]
+    if sigma < min_sigma:
+        checks.append(
+            make_check(
+                'warn',
+                'heuristic:low_snr',
+                f'net significance of the noticed channels is {sigma:.1f} sigma (< {min_sigma:g}); '
+                'parameters will be poorly constrained, consider an upper limit instead',
+            )
+        )
+    fraction = alpha * background / source if source > 0 else np.inf
+    max_fraction = THRESHOLDS['high_bkg_fraction'][0]
+    if fraction > max_fraction:
+        checks.append(
+            make_check(
+                'warn',
+                'heuristic:high_bkg_fraction',
+                f'the scaled background is {fraction:.0%} of the source counts '
+                f'(> {max_fraction:.0%}); results depend strongly on the background model',
+            )
+        )
+
+    return checks
+
+
 def check_data_unit(unit, entry):
     """Check a data unit's statistic and noticed energy range.
 
@@ -193,12 +322,16 @@ def check_data_unit(unit, entry):
         entry: Its session entry; ``entry['notc']`` is the requested range.
 
     Returns:
-        The :func:`check_statistic` checks, then ``block`` when every
+        The :func:`check_statistic` checks; unless they block, the
+        :func:`check_background_type` and :func:`check_signal` warnings;
+        then ``block`` when every
         requested interval lies outside the response channel range, or
         ``warn`` when an interval is clipped by it.
     """
 
     checks = check_statistic(entry)
+    if not has_block(checks):
+        checks += check_background_type(unit, entry) + check_signal(unit, entry)
     chbin = np.asarray(unit.rsp_ins.chbin)
     low, high = float(np.min(chbin)), float(np.max(chbin))
     intervals = _notc_intervals(entry.get('notc'))
