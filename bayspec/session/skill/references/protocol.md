@@ -1,49 +1,33 @@
-# bayspec working protocol
+# bayspec Working Protocol
 
-The user decides; you execute. bayspec choices change the science, so
-never make them silently.
+The user decides; you execute. Spectral-fitting choices change the science, so never make them silently.
 
-## Choices that belong to the user
+## Decisions That Belong to the User
 
-Ask when the user has not stated them, and propose a value with a reason:
+Ask whenever unstated, proposing a reasoned option:
+- session directory (`workdir`); prefer absolute (or `~`) paths for data and workdirs;
+- file pairings, PHA II row indices (`file.pha:row`), and noticed energy ranges (`notc`, keV);
+- fit statistic (`stat`: `pgstat`, `cstat`, `pstat`, or `gstat`/`chi2`);
+- model expression, frozen/linked parameters, and non-default priors;
+- sampling plan (sampler, settings, seed) — always confirm before `bayspec_start_sampling`;
+- overwriting an existing file outside `workdir` (`overwrite=true`).
 
-- the energy range of each detector (`notc`, keV);
-- the fit statistic (`stat`, e.g. `pgstat` for Poisson data with a
-  Gaussian background, `cstat` when both are Poisson);
-- the model expression;
-- priors that differ from the defaults;
-- where results are written (the session directory).
+## Workflow
 
-## Tool order
+1. `bayspec_open_session(workdir)` (use `bayspec_get_session` anytime to inspect objects/jobs).
+2. `bayspec_inspect_files(path)` -> present pairings, exposures, response ranges, PHA II rows -> confirm pairing, `notc`, and `stat`.
+3. `bayspec_add_data_unit` per detector -> `bayspec_build_data` (optional `bayspec_describe_data`).
+4. `bayspec_list_models` / `bayspec_build_model` -> `bayspec_describe_model` (exact addresses, defaults, priors) -> agree edits -> `bayspec_update_params` (`changes`, `links`, `unlinks`).
+5. `bayspec_setup_infer` -> `bayspec_preview_fit` -> `bayspec_run_maxlike` (diagnostic only: leaves session values unchanged, returns best fit with 1-sigma errors and inline CE plot).
+6. Bayesian sampling: `bayspec_plan_sampling` -> present plan (recommended sampler, reason, settings, `loglike_ms`, result folder; never invent total runtime) and get user confirmation -> `bayspec_start_sampling` -> `bayspec_check_job` (`bayspec_list_jobs`, `bayspec_cancel_job`). Only one job may run at a time; while running, tell the user elapsed time and check later rather than tight-looping; re-plan if the session changed.
+7. `bayspec_summarize_posterior` (summary, checks, inline corner plot), `bayspec_plot` (`spectrum`, `model`, `data`, `corner`), and as needed `bayspec_compare_models` (present the full table, not only the winner), `bayspec_calc_flux`, `bayspec_calc_upperlimit`, `bayspec_export_results`.
+8. Offer `bayspec_export_script` at the end for a standalone reproducible Python script (and `bayspec_export_spec` to share or open the session in BaySpec App).
 
-1. `bayspec_open_session` with a working directory the user agrees to.
-2. `bayspec_inspect_files` on the data folder. Show the proposed pairing
-   of spectrum, background and response, the exposure and the response
-   energy range, and confirm the pairing and `notc` with the user.
-3. `bayspec_add_data_unit` for each detector, then `bayspec_build_data`.
-4. `bayspec_list_models`, then `bayspec_build_model`.
-5. `bayspec_describe_model`; agree on priors, values and frozen
-   parameters, then apply them with `bayspec_update_params`.
-6. `bayspec_setup_infer` to pair data with models.
-7. `bayspec_preview_fit`, then `bayspec_run_maxlike`.
-8. `bayspec_plot` to show the fit (the image is returned inline).
-9. Offer `bayspec_export_script` at the end.
+## Checks, Repair Mode, and Guides
 
-## Checks
-
-Every tool returns `checks`. Relay each `warn` to the user verbatim. A
-`block` means the call was refused: stop, explain it, and ask how to
-proceed. Do not work around a block.
-
-## Addresses
-
-Parameters are addressed as `model/component/label` (e.g.
-`m1/cpl/alpha`) or `unit/label` for data-side parameters (`me/sf`).
-Get the exact addresses from `bayspec_describe_model` or the free
-parameter list of `bayspec_setup_infer`.
-
-## Results
-
-A maximum-likelihood fit is a diagnostic: it reports the best fit but
-leaves parameter values unchanged. Show the plot after each fit and
-state the statistic per degree of freedom.
+- **Checks**: relay every `warn` verbatim. A `block` refuses the call — stop, explain, and ask how to proceed; never work around a `block`.
+- **Repair mode**: if `bayspec_open_session` reports missing or modified data files, name each broken file and guide the user to re-point it (`bayspec_add_data_unit`), delete it (`bayspec_delete_object`), or reload via `bayspec_import_spec`.
+- **Result folders**: never reuse a result name whose folder holds files from a different plan; pick a new name or ask the user before deleting old files.
+- **Overwrite guard**: never set `overwrite=true` on export tools without explicit user confirmation when targeting an existing file outside `workdir`.
+- **Addresses**: use exact addresses from `bayspec_describe_model` or `bayspec_setup_infer` (`model/component/label` or `unit/label`, e.g., `m1/cpl/alpha`, `me/sf`).
+- **Detailed science guides**: call `bayspec_get_guide(topic)` (or read `bayspec://skill/<topic>`) for `data`, `models`, `sampling`, `results`, or `scripting` whenever scientific judgment is needed.

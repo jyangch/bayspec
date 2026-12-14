@@ -1,0 +1,138 @@
+# Spectral Models, Conventions, and Priors
+
+Use this guide when proposing candidate models, translating astrophysical
+requests into `bayspec` expressions, configuring `Cfg` options, or checking
+parameter priors and cross-calibration setups.
+
+## 1. Local Model Catalog (MCP v1)
+
+MCP v1 exposes the 29 local models in `bayspec.model.local` (XSPEC `XS_*` and
+astromodels `AS_*` models are available via Python scripts; see `scripting`).
+Always call `bayspec_describe_model(name)` — every parameter row returns its
+exact `address`, current value, prior, and frozen state — before calling
+`bayspec_update_params`.
+
+| Category | Model names (`type`) | Typical use |
+|---|---|---|
+| Empirical power-law / GRB continua | `pl`, `cpl`, `band`, `sbpl`, `sb2pl`, `cband`, `dband`, `csbpl`, `csb2pl`, `dsbpl`, `sb3pl`, `sb4pl`, `tsbpl` (`add`) | Prompt GRB and broadband non-thermal continua (1 to 4 power-law segments or exponential cutoff). |
+| Thermal continua | `bb`, `mbb` (`add`) | Single-temperature or multicolor blackbody (photospheric emission, soft X-ray thermal excess). |
+| Curvature / high-latitude | `hlecpl`, `hleband` (`add`) | Time-dependent high-latitude curvature emission (requires `DataUnit.time`). |
+| Physical synchrotron | `uzsync`, `eatssync`, `zxhsync`, `katu` (`add`) | Time-evolving synchrotron radiation models (6–10 free params; requires `DataUnit.time`; slower per likelihood call — see `sampling`). |
+| ISM / X-ray absorption | `tbabs`, `phabs`, `wabs`, `tinvabs` (`mul`) | Photoelectric X-ray absorption (`tbabs` uses Wilms et al. 2000 `wilm` abundances; `tinvabs` is time-evolving). |
+| Dust extinction & cutoff | `redden`, `zdust`, `hecut` (`mul`) | Galactic/host optical–UV dust extinction (`redden`, `zdust`); multiplicative exponential high-energy cutoff (`hecut`). |
+| Cross-calibration | `const` (`math`) | Multiplicative constant factor (alternative to freeing data-side `rf`). |
+
+## 2. Model-Selection Ladder
+
+Propose models from simple to complex, checking residuals (`bayspec_plot`)
+before adding components:
+
+1. **Gamma-ray prompt emission (e.g., GBM / GECAM / HXMT)**:
+   - Start with `pl` (baseline) and `cpl` (3 free params).
+   - Test `band` (4 free params) if high-energy residuals show a power-law
+     tail above $E_p$ rather than an exponential cutoff.
+   - Add `+ bb` (`cpl+bb` or `band+bb`) if low/mid-energy residuals indicate
+     a narrow thermal hump.
+   - Test a low-energy break (`cband`, `dband`, `csbpl`, `dsbpl`) when the
+     sub-peak slope bends (e.g., synchrotron cooling break).
+   - Move to physical synchrotron models (`uzsync`, `eatssync`) when testing
+     physical jet/magnetic-field evolution across time slices.
+2. **Soft X-ray and broadband X-ray + gamma-ray (e.g., Swift-XRT / EP-WXT /
+   EP-FXT + GBM)**:
+   - Include Galactic photoelectric absorption: `tbabs*pl`, `tbabs*cpl`, or
+     `tbabs*band`. Fix Galactic `$N_H$` to the known line-of-sight value if
+     available, or add a second redshifted host absorber (`tbabs*(tbabs*cpl)`
+     with the host component's `redshift` set to $z$).
+   - Check soft-excess residuals for `+ bb` (`tbabs*(pl+bb)`).
+3. **Optical/UV + X-ray**: combine `redden` / `zdust` with `tbabs` and the
+   intrinsic continuum.
+
+## 3. Critical `bayspec` Conventions (Avoid Common Pitfalls)
+
+- **Photon index sign ($\alpha < 0$)**: `bayspec` defines power-law photon
+  flux as $N(E) = A (E / E_{\text{piv}})^{\alpha}$. Falling spectra therefore
+  have **negative** indices (typical GRB $\alpha \approx -1$,
+  $\beta \approx -2.5$; X-ray afterglow $\alpha \approx -2$), opposite in sign
+  to XSPEC's `powerlaw` $\Gamma = -\alpha > 0$.
+- **Base-10 log parameters**: `log$E_p$`, `log$E_c$`, `log$E_b$`, `log$kT$`,
+  and `log$A$` are $\log_{10}$ values (energies in keV; $A$ in
+  $\text{photons}\,\text{cm}^{-2}\,\text{s}^{-1}\,\text{keV}^{-1}$ at
+  `pivot_energy`). Negative prior lower bounds on `log$A$` or `log$kT$` are
+  completely normal.
+- **`vfv_peak` config (`cpl`, `sbpl`, `sb2pl`, `csbpl`, `csb2pl`, `dsbpl`)**:
+  - Default `vfv_peak=True` parameterizes the cutoff via the $\nu F_\nu$ peak
+    `log$E_p$`, using $E_c = E_p / (2 + \alpha)$, which **mathematically
+    requires $\alpha > -2$** (`alpha <= -2` returns `NaN`).
+  - If fitting a soft spectrum where $\alpha$ approaches or falls below $-2$,
+    propose setting `vfv_peak=False` (which switches the parameter table from
+    `log$E_p$` to `log$E_c$`).
+- **Absorption column density `$N_H$`**: linear, in units of
+  **$10^{22}\,\text{cm}^{-2}$** (`tbabs`, `phabs`, `wabs`, `tinvabs`).
+- **`pivot_energy` config**: defaults to `100.0` keV on `band`/`hleband` and
+  `1.0` keV on `pl`/`cpl`/`sbpl`/`cband`/`dband`. Setting `pivot_energy` near
+  the geometric center of the noticed band (e.g., `100` keV for GBM) reduces
+  correlation between $\alpha$ and `log$A$`.
+- **`redshift` config**: defaults to `0.0` on empirical models (`1.0` on
+  `eatssync`, `uzsync`, `zxhsync`, `katu`). Always confirm whether the user
+  wants observer-frame (`redshift=0.0`) or rest-frame parameters when $z$ is
+  known.
+
+## 4. Expressions, Shared Components, and Cross-Calibration
+
+- **Safe expression grammar**: `bayspec_build_model(name, expr)` allows `+`,
+  `-`, `*`, `/` over local model names and previously built session model
+  names. Repeated local kinds auto-number (`cpl`, `cpl_2`, ...). Session
+  object names share one namespace and cannot collide with local model kinds.
+- **Sharing a model across detectors or composites**: referencing an existing
+  session model name inside a new expression shares the underlying component
+  parameters by reference. Place an existing session model on the **left** if
+  combining it with a new instance of the same kind (e.g., `base+cpl`, not
+  `cpl+base`), so `bayspec` renames the new leaf rather than mutating the
+  existing model.
+- **Multi-detector cross-calibration**: when fitting multiple instruments
+  (e.g., LE + ME + HE, or NaI + BGO, or XRT + GBM), keep one reference
+  detector's calibration fixed at `1.0` and allow secondary detectors to vary
+  within a physically plausible range (e.g., `unif(0.5, 1.5)` or a tight
+  `truncnorm` centered on `1.0`):
+  - **Preferred**: unfreeze each secondary detector's data-side `<unit>/rf`
+    (or `<unit>/sf`) via `bayspec_update_params`.
+  - **Alternative**: build a shared base continuum `base`, then per-detector
+    models `m_det2 = const * base` paired separately in `bayspec_setup_infer`.
+    Note that `const`'s default prior is `unif(-10, 10)` and linear — always
+    set a positive prior like `unif(0.5, 1.5)` for cross-calibration!
+
+## 5. Priors and Atomic Parameter Updates
+
+- **Available priors** (`bayspec_list_priors`): `unif(min, max)`,
+  `logunif(min, max)`, `norm(loc, scale)`, `truncnorm(a, b, loc, scale)`,
+  `lognorm(s, loc, scale)`, `cauchy(loc, scale)`, `cosine(loc, scale)`,
+  `beta(a, b, loc, scale)`, `gamma(a, loc, scale)`, `expon(loc, scale)`,
+  `plaw(a, loc, scale)`.
+  - **Watch `truncnorm` arguments**: `a` and `b` are in **standardized**
+    units, i.e., `a = (low - loc) / scale`, `b = (high - loc) / scale`
+    (matching `scipy.stats.truncnorm`).
+  - **Avoid unbounded `norm` on strictly positive parameters** (such as `sf`,
+    `bf`, `rf`, `$N_H$`): use `unif` or `truncnorm` truncated at `> 0` (or
+    `>= 0`) so nested samplers never draw unphysical negative values.
+- **Atomic batch updates**: `bayspec_update_params(changes, links=...,
+  unlinks=...)` applies changes in the order `cfg -> links -> unlinks ->
+  params` and rolls back completely if any check blocks or an address is
+  invalid.
+  - `settings_dropped` (`warn`): changing a `cfg` (e.g., `vfv_peak`) dropped
+    stale settings belonging to removed parameters.
+  - `value_outside_prior` (`warn`): a parameter's current value lies outside
+    its prior support (update the value before running `emcee`).
+  - `result_stale` (`warn`): editing a model already used by a saved result
+    means new fits or scripts will differ from that earlier result.
+- **Hard blocks vs heuristic warnings**:
+  - **Blocks**: `prior_negative` (lower bound `< 0` on `$N_H$`, `$N_{H,0}$`,
+    `$E(B-V)$`, `$\tau$`); `prior_not_positive` (lower bound `<= 0` on `sf`,
+    `bf`, `rf`).
+  - **Warnings (`heuristic:range_*`)**: prior bounds extending beyond typical
+    astrophysical ranges (checked in linear space after converting `log`
+    parameters). Relay verbatim and ask the user whether to tighten or keep.
+- **Nested-sampling prior sensitivity**: unlike `BIC`/`AICc`, the Bayesian
+  evidence `lnZ` depends directly on prior volume (Occam penalty; Kass &
+  Raftery 1995 Sec. 5). When comparing two models with `lnZ`, keep priors on
+  shared parameters identical and physically motivated rather than arbitrarily
+  wide.

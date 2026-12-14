@@ -1,30 +1,39 @@
 ---
 name: bayspec
-description: Fit X-ray and gamma-ray spectra (GRBs, transients, OGIP PHA and Fermi GBM data) with bayspec, through the bayspec MCP tools or by writing bayspec scripts.
+description: Fit, compare, and plot X-ray and gamma-ray spectra (GRBs, transients, OGIP PHA I/II and Fermi-GBM data) with bayspec 0.5+, via bayspec MCP tools or standalone Python scripts.
 ---
 
-# bayspec spectral fitting
+# bayspec Spectral Fitting
 
-Use this skill when a user wants to fit, compare or plot high-energy
-spectra with bayspec: load spectrum, background and response files, build
-a model such as `cpl` or `tbabs*(cpl+bb)`, fit it, and report the result.
+Use this skill whenever the user wants to load high-energy spectral files,
+build and fit spectral models, run Bayesian posterior sampling, compare
+candidate models, compute fluxes or upper limits, or write/extend `bayspec`
+analysis scripts.
 
-## Two ways to work
+## Choose Your Mode
 
-- **MCP tools** (`bayspec_*`). The default for an ordinary fit, and the
-  only way in clients that cannot run code. Each tool checks its inputs,
-  records every step in the session directory, and can export the work
-  as a script.
-- **Scripts.** For batches of time slices, custom models or paper
-  figures, write a bayspec script. If the user already has an MCP
-  session, start from `bayspec_export_script` rather than writing a new
-  script from scratch.
+- **MCP tools (`bayspec_*`) — default for interactive fitting.** Use MCP
+  tools for single-spectrum or multi-detector joint fits, exploratory model
+  comparisons, and whenever the client cannot run local Python code. Every
+  step is validated, persisted to `session.json`, plots are returned inline,
+  and the session can be exported to a reproducible script at any point.
+- **Standalone Python scripts (`bayspec` API).** Use scripts for batch
+  time-resolved slice loops, custom user models, XSPEC/astromodels models
+  (not exposed in MCP v1), or publication-layout figures. If an MCP session
+  already exists, start from `bayspec_export_script` instead of rewriting
+  from scratch.
 
-## References
+## Topic Guides
 
-Read `references/protocol.md` before the first tool call. It says which
-choices belong to the user and the order of the tools.
+Read `references/protocol.md` before the first tool call. Fetch the other
+guides on demand via `bayspec_get_guide(topic)` or resource
+`bayspec://skill/<topic>`:
 
-| Topic | Read it when |
+| Topic | Read when |
 |---|---|
-| `protocol` | Always, first. |
+| `protocol` | **Always first** — user decisions, tool sequence, checks, repair mode, overwrite guard. |
+| `data` | Inspecting FITS files, picking `notc`, `stat` (`pgstat`/`cstat`/`pstat`/`gstat`), `grpg` vs `rebn`, PHA II rows, or `sf`/`bf`/`rf`. |
+| `models` | Choosing empirical or physical models (`pl` -> `cpl` -> `band` -> `+bb` -> synchrotron), absorption, `vfv_peak`, cross-calibration, and priors. |
+| `sampling` | Choosing and configuring a sampler (`ultranest`, `dynesty`, `multinest`, `nautilus`, `emcee`), running/polling/cancelling background jobs, and judging convergence. |
+| `results` | Interpreting posteriors, goodness-of-fit, model comparison (`lnZ`, `BIC`, `AICc`, `WAIC`, `LOO`), fluxes, upper limits, and reporting results. |
+| `scripting` | Deciding when to leave MCP for Python, continuing from an exported script, or writing `bayspec 0.5+` scripts directly. |
