@@ -8,16 +8,18 @@ parameter priors and cross-calibration setups.
 
 MCP v1 exposes the 29 local models in `bayspec.model.local` (XSPEC `XS_*` and
 astromodels `AS_*` models are available via Python scripts; see `scripting`).
-Always call `bayspec_describe_model(name)` — every parameter row returns its
-exact `address`, current value, prior, and frozen state — before calling
-`bayspec_update_params`.
+Always call `bayspec_describe_model(name)` before calling
+`bayspec_update_params`: for a built session model, every parameter row
+returns its exact `address`, current value, prior, and frozen state (passing a
+bare local model name like `'cpl'` inspects its defaults without session
+addresses).
 
 | Category | Model names (`type`) | Typical use |
 |---|---|---|
 | Empirical power-law / GRB continua | `pl`, `cpl`, `band`, `sbpl`, `sb2pl`, `cband`, `dband`, `csbpl`, `csb2pl`, `dsbpl`, `sb3pl`, `sb4pl`, `tsbpl` (`add`) | Prompt GRB and broadband non-thermal continua (1 to 4 power-law segments or exponential cutoff). |
 | Thermal continua | `bb`, `mbb` (`add`) | Single-temperature or multicolor blackbody (photospheric emission, soft X-ray thermal excess). |
 | Curvature / high-latitude | `hlecpl`, `hleband` (`add`) | Time-dependent high-latitude curvature emission (requires `DataUnit.time`). |
-| Physical synchrotron | `uzsync`, `eatssync`, `zxhsync`, `katu` (`add`) | Time-evolving synchrotron radiation models (6–10 free params; requires `DataUnit.time`; slower per likelihood call — see `sampling`). |
+| Physical synchrotron | `uzsync`, `eatssync`, `zxhsync`, `katu` (`add`) | Time-evolving synchrotron radiation models (7–10 free params; requires `DataUnit.time`; slower per likelihood call — see `sampling`). |
 | ISM / X-ray absorption | `tbabs`, `phabs`, `wabs`, `tinvabs` (`mul`) | Photoelectric X-ray absorption (`tbabs` uses Wilms et al. 2000 `wilm` abundances; `tinvabs` is time-evolving). |
 | Dust extinction & cutoff | `redden`, `zdust`, `hecut` (`mul`) | Galactic/host optical–UV dust extinction (`redden`, `zdust`); multiplicative exponential high-energy cutoff (`hecut`). |
 | Cross-calibration | `const` (`math`) | Multiplicative constant factor (alternative to freeing data-side `rf`). |
@@ -80,14 +82,15 @@ before adding components:
 ## 4. Expressions, Shared Components, and Cross-Calibration
 
 - **Safe expression grammar**: `bayspec_build_model(name, expr)` allows `+`,
-  `-`, `*`, `/` over local model names and previously built session model
-  names. Repeated local kinds auto-number (`cpl`, `cpl_2`, ...). Session
-  object names share one namespace and cannot collide with local model kinds.
+  `-`, `*`, `/`, parentheses, numeric constants, local model names, and
+  previously built session model names. Repeated local models auto-number
+  (`cpl`, `cpl_2`, ...). Session object names share one namespace and cannot
+  collide with local model names.
 - **Sharing a model across detectors or composites**: referencing an existing
   session model name inside a new expression shares the underlying component
   parameters by reference. Place an existing session model on the **left** if
-  combining it with a new instance of the same kind (e.g., `base+cpl`, not
-  `cpl+base`), so `bayspec` renames the new leaf rather than mutating the
+  combining it with a new instance of the same local model (e.g., `base+cpl`,
+  not `cpl+base`), so `bayspec` renames the new leaf rather than mutating the
   existing model.
 - **Multi-detector cross-calibration**: when fitting multiple instruments
   (e.g., LE + ME + HE, or NaI + BGO, or XRT + GBM), keep one reference
@@ -115,25 +118,29 @@ before adding components:
     `bf`, `rf`, `$N_H$`): use `unif` or `truncnorm` truncated at `> 0` (or
     `>= 0`) so nested samplers never draw unphysical negative values.
 - **Atomic batch updates**: `bayspec_update_params(changes, links=...,
-  unlinks=...)` applies `changes` first (configs and parameter settings, in
-  list order), then `links`, then `unlinks`, and rolls back completely if any
-  check blocks or an address is invalid.
+  unlinks=...)` applies `changes` first (all `cfg` entries first, then
+  parameter settings `prior`/`value`/`frozen`; a single change dict cannot mix
+  `cfg` with `value`/`prior`/`frozen`), then `links`, then `unlinks`, and
+  rolls back completely if any check blocks or an address is invalid.
   - A link group takes its first member's value and prior, and is frozen if
     any member was frozen; `link_settings_replaced` (`warn`) lists every
     member whose own setting was replaced. Agree the shared setting with the
     user before linking.
   - `unlinks` takes addresses out of their groups; each keeps the group's
     current value, prior and frozen flag.
+  - Unfreezing a parameter with `prior=None` (such as data-side `sf`, `bf`,
+    `rf`) is refused unless a valid prior is set in the same call or earlier.
   - `settings_dropped` (`warn`): changing a `cfg` (e.g., `vfv_peak`) dropped
     stale settings belonging to removed parameters.
   - `value_outside_prior` (`warn`): a parameter's current value lies outside
     its prior support (update the value before running `emcee`).
-  - `result_stale` (`warn`): editing a model already used by a saved result
-    means new fits or scripts will differ from that earlier result.
+  - `result_stale` (`warn`): editing a model, data unit, or link used by a
+    saved result means new fits or scripts will differ from that earlier result.
 - **Hard blocks vs heuristic warnings**:
-  - **Blocks**: `prior_negative` (lower bound `< 0` on `$N_H$`, `$N_{H,0}$`,
-    `$E(B-V)$`, `$\tau$`); `prior_not_positive` (lower bound `<= 0` on `sf`,
-    `bf`, `rf`).
+  - **Hard blocks (refused as tool errors)**: lower bound `< 0` on `$N_H$`,
+    `$N_{H,0}$`, `$E(B-V)$`, `$\tau$`; lower bound `<= 0` on `sf`, `bf`, `rf`;
+    unfreezing a parameter with no prior; invalid numeric `cfg` values (e.g.,
+    `redshift < 0`, `pivot_energy <= 0`).
   - **Warnings (`heuristic:range_*`)**: prior bounds extending beyond typical
     astrophysical ranges (checked in linear space after converting `log`
     parameters). Relay verbatim and ask the user whether to tighten or keep.

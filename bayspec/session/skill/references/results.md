@@ -46,25 +46,31 @@ Relay every `warn` verbatim:
     2017, *Stat. Comput.* 27, Sec. 2.2). Prefer `LOO` and inspect influential
     channels.
   - `loo_unreliable`: PSIS tail shape $\hat{k}_i > \min(1 - 1/\log_{10}(S),
-    0.7)$ (Vehtari et al. 2024, *JMLR* 25(72), Alg. 1 & Table 1; equals `0.7`
-    for $S > 2000$) or PSIS tail fit failed for at least one channel. Inspect
-    outlier/influential channels before trusting LOO differences.
+    0.7)$ (Vehtari et al. 2024, *JMLR* 25(72), Alg. 1 & Table 1; reaches `0.7`
+    for $S \ge 2155$, exact $10^{10/3} \approx 2154.4$) or PSIS tail fit failed
+    for at least one channel. Inspect outlier/influential channels before
+    trusting LOO differences.
+  - `power_likelihood`: emitted when any data unit has `weight != 1`, because
+    weighted likelihoods alter standard `WAIC`/`LOO` interpretation.
 
 ## 2. Model Comparison (`bayspec_compare_models`)
 
-### Hard Precondition (`block`)
+### Hard Precondition
 
 Models are comparable **only** if every posterior was fitted to the exact same
-data units in the **same unit order**, with identical file hashes, `notc`,
-`grpg`, `stat`, and `weight` (Burnham & Anderson 2002 Sec. 2.11).
-`bayspec_compare_models` refuses comparisons across differing datasets or unit
-orders (`not fitted to the same data`).
+data units in the **same unit order**, with identical file hashes, PHA II row
+selectors, `notc`, `grpg`, `stat`, `weight`, and `time` when set (Burnham &
+Anderson 2002 Sec. 2.11). `bayspec_compare_models` refuses comparisons across
+differing datasets or unit orders with an error (`not fitted to the same
+data`).
 
 ### Verified Interpretation Scales
 
-`bayspec_compare_models(names, criterion='WAIC')` returns `criterion`,
-`best_model`, `selection_status`, `n_data_points`, and a `table` ordered by
-`lnZ`, `BIC`, `AICc` (or `AIC` when `AICc` is undefined), `WAIC`, and `LOOIC`.
+`bayspec_compare_models(names, criterion='WAIC')` accepts `criterion` in
+`'lnZ'`, `'BIC'`, `'AIC'`, `'AICc'`, `'WAIC'`, or `'LOOIC'` and returns
+`criterion`, `best_model`, `selection_status`, `n_data_points`, and a `table`
+ordered by `lnZ`, `BIC`, `AICc` (or `AIC` when requested / `AICc` is
+undefined), `WAIC`, and `LOOIC`.
 Present the **full table** (not only the winner) and relay every `warn` and
 `info` (`criterion_unavailable`, `predictive_difference_small`, `few_channels`,
 `selection_provisional`). Pay strict attention to **scale conventions**:
@@ -97,17 +103,18 @@ Present the **full table** (not only the winner) and relay every `warn` and
      (`0–2 / 2–6 / 6–10 / >10`).
    - Caveat: $\Delta\text{BIC}$ is an asymptotic approximation ($O(1)$ error on
      $B_{10}$ unless unit-information priors hold) and depends on bin count
-     $n$ (`npoint`).
+     $n$ (`n_data_points`).
 
 3. **`AIC` and `AICc` (Burnham & Anderson 2002, Sec. 2.4 p. 66 & Sec. 2.6
    p. 70; 2004, *SMR* 33, p. 271)**:
    - Use **`AICc`** whenever $n / K < 40$ (undefined when $n \le K + 1$, in
      which case `AIC` is shown with a note). Lower is better.
    - For $\Delta_i = \text{AIC}_{(c),i} - \text{AIC}_{(c),\min}$:
-     - `0–2`: Substantial empirical support
-     - `4–7`: Considerably less support
-     - `> 10`: Essentially no support
-     - (`2 < Δ_i < 4` and `7 < Δ_i <= 10` are transitional bands.)
+     - `[0, 2)`: Substantial empirical support
+     - `[2, 4)`: Transitional
+     - `[4, 7)`: Considerably less support
+     - `[7, 10)`: Transitional
+     - `>= 10`: Essentially no support
 
 4. **`WAIC` and `LOOIC` / `PSIS-LOO` (Vehtari et al. 2017, Sec. 5.1–5.2
    Eq. 23; Sivula et al. 2020/2025, *Bayesian Analysis*, arXiv:2008.10296,

@@ -47,20 +47,26 @@ and single-likelihood cost (`loglike_ms`):
      `random_seed`, and `verbose` are managed by the session and rejected if
      passed in `settings`.
    - `name` defaults to `<infer>_<sampler>` and cannot collide with a local
-     model kind or an existing maxlike result name.
-   - **Start values (`init_values`)**: adopted from the latest `maxlike` fit
-     only if every value lies inside the current prior support (otherwise
-     `init_values=None` with `heuristic:no_maxlike_prefit`). For `emcee`, if
-     the starting values still fall outside the prior support, the worker
-     fails immediately (`start values lie outside the prior support`).
+     model name, an existing session object, a non-posterior result, or a
+     `running`/`done` job.
+   - **Start values (`init_values`)**: adopted from the newest `maxlike` fit of
+     the same `infer` only if its `free_params` match and every value lies
+     inside the current prior support (otherwise `init_values=None` with
+     `heuristic:no_maxlike_prefit`). For `emcee`, if the starting values still
+     fall outside the prior support, the worker fails immediately (`start
+     values lie outside the prior support`).
+   - **High-dimensional warning (`heuristic:high_dim_multimodal`)**: emitted
+     when `nfree >= 6` — ask the user whether to expect multimodality before
+     confirming the sampler and live-point budget.
    - **Result-folder ownership (`bayspec_run.json`)**: `results/<name>/`
-     records which plan owns its checkpoint files (fit, sampler, settings,
-     seed, and start values). Deleting a posterior with `bayspec_delete_object`
-     keeps `results/<name>/` on disk; if that folder holds files from a
-     *different* plan (any change in priors, settings, seed, or start values),
-     `plan_sampling`/`start_sampling` refuses rather than silently reusing old
-     samples — pick a new name or ask the user whether they want to delete the
-     old folder (never delete result folders on your own).
+     records which plan owns its checkpoint files (fit, inference, free
+     parameters, sampler, settings, seed, and start values). Deleting a
+     posterior with `bayspec_delete_object` keeps `results/<name>/` on disk; if
+     that folder holds files from a *different* plan (any change in inference,
+     priors, settings, seed, or start values), `plan_sampling`/`start_sampling`
+     refuses rather than silently reusing old samples — pick a new name or ask
+     the user whether they want to delete the old folder (never delete result
+     folders on your own).
    - Present the full plan (`plan_id`, `sampler`, `recommended`, `reason`,
      `settings`, `seed`, `free_params`, `init_values`, `loglike_ms`,
      `savepath`, and every `warn`) and wait for an explicit yes. Confirmation
@@ -81,13 +87,23 @@ and single-likelihood cost (`loglike_ms`):
      again later rather than polling in a tight loop.
    - Jobs survive MCP client restarts; worker liveness checks the process
      command line (so laptop sleep does not cause false timeouts, and a
-     rebooted/reused PID is safely reported `failed` with `job_orphaned` and
-     `"the worker stopped without reporting (killed, out of memory, or the
+     rebooted/reused PID is safely reported `state='failed'` with `job_failed`
+     and `"the worker stopped without reporting (killed, out of memory, or the
      computer restarted); see stdout.log"` without signalling unrelated
      processes).
    - When `state == 'done'`, `check_job` and `list_jobs` register the
-     posterior once in `session.json`; `check_job` also returns the corner
-     plot inline.
+     posterior once in `session.json` and relay all posterior convergence and
+     fit warnings; `check_job` also returns the corner plot inline.
+   - Job-stage warnings to relay verbatim:
+     - `job_failed`: worker stopped or raised an error (inspect `error` and
+       `log_tail`).
+     - `job_orphaned`: job finished, but its inference was deleted beforehand,
+       so it cannot be registered as a result.
+     - `job_name_taken`: job finished, but another object or non-posterior
+       result now holds its name, so it is not registered (its files stay in
+       `jobs/<job_id>`).
+     - `plot_failed`: the fit or job step committed, only the inline figure
+       failed to render.
 4. **Cancel & resume**: call `bayspec_cancel_job(job_id)` only when the user
    asks. Checkpoints are preserved so restarting the *same* `plan_id` after
    `failed` or `cancelled` resumes (`resume=True`). If a forced kill corrupted
@@ -110,9 +126,12 @@ Use the sampler-appropriate diagnostics returned by
 `bayspec_summarize_posterior`:
 
 - **Nested samplers (`ultranest`, `dynesty`, `nautilus`, `multinest`)**:
-  - `nested_not_converged` (`warn`): emitted whenever a sampler's stats file
-    reports `converged=false` (e.g., `nautilus` stopped before reaching its
-    stopping criterion) — increase budget or re-run.
+  - `nested_not_converged` (`warn`): emitted when `multinest` writes
+    `1-max_iter_warning.txt` or a sampler's stats file reports
+    `converged=false` — increase live points or call budget and re-run. (Note:
+    when `nautilus` stops short of its stopping criterion, it raises an error
+    and finishes as `state='failed'` with `job_failed`; increase budget and
+    restart the plan to resume from its checkpoint.)
   - `low_ess` (`warn`): Kish effective sample size
     $\text{ESS} = (\sum w_i)^2 / \sum w_i^2 < 400$ (Buchner 2023, *Statistics
     Surveys* 17, 169–215; Vehtari et al. 2021 Sec. 2 target of 400 effective

@@ -22,7 +22,7 @@ If the user already has an MCP session, **always start from
 `bayspec_export_script`** rather than writing a new script from scratch. The
 exported script preserves:
 
-- exact absolute data paths (and PHA II `:row` selectors), `notc`, `stat`,
+- exact absolute data paths (and PHA II `:row` / RSP2 `:extver` selectors), `notc`, `stat`,
   `grpg`, `rebn`, `time`, and `weight`;
 - exact model expressions, shared component references, and rebuild order
   (`cfg -> links -> priors/values/frozen`);
@@ -119,7 +119,7 @@ post_reloaded = Posterior.load(BayesInfer([(data, mo)]), './fit_un', sampler='ul
     `.html` with `fig.fig.write_html(..., include_plotlyjs='cdn')` if
     `kaleido` is absent.
 - **XSPEC models (`bayspec.model.xspec`)**:
-  - Require HEASoft (`HEADAS` sourced) and `xspec-models-cxc` / PyXspec.
+  - Require HEASoft (`HEADAS` sourced) and `xspec-models-cxc`.
   - In `0.5.0`, XSPEC components are evaluated on micro-bins around the
     photon-energy quadrature points; smooth continua are accurate, while very
     narrow spectral lines (e.g., `XS_apec`, ultra-narrow `XS_gaussian`,
