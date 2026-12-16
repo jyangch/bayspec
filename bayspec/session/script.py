@@ -14,6 +14,7 @@ import ast
 import keyword
 import textwrap
 
+from .model import parse_model_expr
 from .snapshot import parse_address, validate_spec
 
 SAVEPATH_TOKEN = './bayspec_results'
@@ -35,11 +36,8 @@ def _collect_model_names(spec):
 
     model_names = set()
     for entry in spec['models'].values():
-        names = {
-            node.id
-            for node in ast.walk(ast.parse(entry['expr'], mode='eval'))
-            if isinstance(node, ast.Name)
-        }
+        tree = parse_model_expr(entry['expr'], spec['models'])
+        names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
         model_names |= names - set(spec['models'])
 
     return sorted(model_names)
@@ -200,7 +198,8 @@ def spec_to_script(spec, savepath=SAVEPATH_TOKEN, addresses=None):
         The script source, ending with a newline.
 
     Raises:
-        ValueError: If ``spec`` is not a valid snapshot; names and settings
+        ValueError: If ``spec`` is not a valid snapshot; names, settings and
+            model expressions (the arithmetic whitelist of model building)
             are checked before any of them is written as code.
     """
 
@@ -242,7 +241,7 @@ def spec_to_script(spec, savepath=SAVEPATH_TOKEN, addresses=None):
         writer = _ExprWriter(variables, spec['models'])
         lines = []
         for name, entry in spec['models'].items():
-            tree = writer.visit(ast.parse(entry['expr'], mode='eval'))
+            tree = writer.visit(parse_model_expr(entry['expr'], spec['models']))
             lines.append(f'{variables[name]} = {ast.unparse(tree)}')
         blocks.append(lines)
     settings = _build_setting_lines(spec, variables)

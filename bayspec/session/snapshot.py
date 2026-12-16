@@ -25,7 +25,7 @@ from types import MappingProxyType
 from ..__info__ import __version__
 from ..model.local import local_models
 from ..util.prior import all_priors
-from .infer import MAXLIKE_METHODS, SAMPLERS
+from .infer import MAXLIKE_METHODS, SAMPLERS, check_sampler_settings
 
 SPEC_FORMAT = 'bayspec-session'
 SPEC_VERSION = 1
@@ -149,11 +149,15 @@ def parse_address(address):
 
     Raises:
         ValueError: If ``address`` is not a string with two or three
-            non-empty parts.
+            non-empty parts, or holds a line break or other non-printable
+            character (an address is written into comments of exported
+            scripts, where a line break would start a line of code).
     """
 
     if not isinstance(address, str):
         raise ValueError(f'address should be a string, got {type(address).__name__}')
+    if not address.isprintable():
+        raise ValueError(f'bad address {address!r}: non-printable characters are not allowed')
 
     parts = address.split('/')
     if any(not part for part in parts) or len(parts) not in (2, 3):
@@ -229,11 +233,12 @@ def _validate_posterior_entry(name, entry):
     if not isinstance(entry.get('data_fingerprint'), dict):
         raise ValueError(f'{where} should record a data_fingerprint mapping')
     settings = entry.get('settings')
-    if not isinstance(settings, dict) or not all(
-        isinstance(key, str) and key.isidentifier() and not keyword.iskeyword(key)
-        for key in settings
-    ):
+    if not isinstance(settings, dict):
         raise ValueError(f'{where} should record its sampler settings as name: value pairs')
+    try:
+        check_sampler_settings(entry['sampler'], settings)
+    except ValueError as exc:
+        raise ValueError(f'{where} has bad sampler settings: {exc}') from None
     seed = entry.get('seed')
     if isinstance(seed, bool) or not isinstance(seed, int):
         raise ValueError(f'{where} should record an integer seed, got {seed!r}')
@@ -251,6 +256,24 @@ def _validate_posterior_entry(name, entry):
             raise ValueError(f'{where} has a non-numeric init_values entry for {address}')
 
 
+def _validate_maxlike_entry(name, entry):
+    """Check the method and best fit of a maximum-likelihood result.
+
+    Raises:
+        ValueError: On an unknown method, or a best fit that is not a mapping
+            of addresses to finite numbers (sampling plans start from it).
+    """
+
+    if entry.get('method') not in MAXLIKE_METHODS:
+        raise ValueError(f'result {name!r} has unknown method {entry.get("method")!r}')
+    summary = entry.get('summary')
+    if not isinstance(summary, dict):
+        return
+    best = summary.get('best')
+    if not isinstance(best, dict) or not all(is_real_number(v) for v in best.values()):
+        raise ValueError(f'result {name!r} should record its best fit as address: number pairs')
+
+
 def _validate_references(spec):
     """Check that every reference between sections points at an existing object."""
 
@@ -262,6 +285,8 @@ def _validate_references(spec):
     for name, entry in spec['data_units'].items():
         if not isinstance(entry, dict) or not isinstance(entry.get('src'), str):
             raise ValueError(f'data unit {name!r} should be a mapping with a src path')
+        if not isinstance(entry.get('hashes', {}), dict):
+            raise ValueError(f'data unit {name!r} should record file hashes as a mapping')
     for name, units in spec['data'].items():
         if not isinstance(units, list) or not units:
             raise ValueError(f'data {name!r} should list its data units')
@@ -281,16 +306,20 @@ def _validate_references(spec):
             require_object(pair[1], 'models', f'inference {name!r}')
     for name, entry in spec['results'].items():
         kind = entry.get('kind') if isinstance(entry, dict) else None
-        if kind == 'maxlike' and entry.get('method') not in MAXLIKE_METHODS:
-            raise ValueError(f'result {name!r} has unknown method {entry.get("method")!r}')
+        if kind == 'maxlike':
+            _validate_maxlike_entry(name, entry)
         elif kind == 'posterior':
             _validate_posterior_entry(name, entry)
-        elif kind not in ('maxlike', 'posterior'):
+        else:
             raise ValueError(f'result {name!r} should be a maxlike or posterior result')
+        if not isinstance(entry.get('summary'), dict):
+            raise ValueError(f'result {name!r} should record its summary as a mapping')
         require_object(entry.get('infer'), 'infers', f'result {name!r}')
 
     owners = {**spec['data_units'], **spec['models']}
     addresses = [*spec['params'], *spec['cfgs']]
+    for entry in spec['results'].values():
+        addresses += list(entry.get('init_values') or {})
     if not isinstance(spec['links'], list):
         raise ValueError('session spec links should be a list of address lists')
     for group in spec['links']:
@@ -311,7 +340,9 @@ def validate_spec(spec):
 
     Raises:
         ValueError: If ``spec`` is not a dict, has a foreign ``format``, an
-            unsupported ``version``, or misses a section.
+            unsupported ``version``, misses a section, has a section or field
+            of the wrong type, or holds a malformed name, reference, setting,
+            sampler setting or result summary.
     """
 
     if not isinstance(spec, dict):
@@ -325,6 +356,9 @@ def validate_spec(spec):
     missing = [key for key in _SPEC_KEYS if key not in spec]
     if missing:
         raise ValueError(f'session spec misses sections: {", ".join(missing)}')
+    for section in ('params', 'cfgs'):
+        if not isinstance(spec[section], dict):
+            raise ValueError(f'session spec section {section!r} should be a mapping')
     _validate_names(spec)
     _validate_references(spec)
     for address, state in spec['params'].items():

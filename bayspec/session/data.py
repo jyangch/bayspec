@@ -196,6 +196,20 @@ def _describe_file(path):
     return row
 
 
+def is_inside_root(path, root_dir):
+    """Return whether ``path`` resolves inside ``root_dir``; always true when it is ``None``.
+
+    Both sides go through ``realpath``: macOS reports ``/var`` as
+    ``/private/var``, and symbolic links may lead out of the root.
+    """
+
+    if root_dir is None:
+        return True
+    real, real_root = os.path.realpath(path), os.path.realpath(root_dir)
+
+    return os.path.commonpath([real, real_root]) == real_root
+
+
 def _is_type2(row):
     """Return ``True`` for type II spectra and responses (by rows or a trailing '2')."""
 
@@ -219,19 +233,27 @@ def _resolve_linked_path(folder, name):
     return path if row is None else f'{path}:{row}'
 
 
-def _identify_role(path, roles):
-    """Return the role of ``path``, inspecting the file when not cached."""
+def _identify_role(path, roles, root_dir=None):
+    """Return the role of ``path``, inspecting the file when not cached.
+
+    A file outside ``root_dir`` is never opened; its role is ``None``.
+    """
 
     path = split_row_suffix(path)[0]
     if path in roles:
         return roles[path]
-    row = _describe_file(path) if os.path.isfile(path) else None
+    readable = is_inside_root(path, root_dir) and os.path.isfile(path)
+    row = _describe_file(path) if readable else None
 
     return None if row is None else row['role']
 
 
-def _pair_group(src, rows):
+def _pair_group(src, rows, root_dir=None):
     """Build the pairing group for one source spectrum row.
+
+    OGIP links (``BACKFILE``, ``RESPFILE``, ``ANCRFILE``) are followed only
+    when every linked file exists inside ``root_dir``; a link that leaves
+    the root is neither probed nor opened, and pairing falls back to stems.
 
     ``RESPFILE`` goes to ``rmf`` when the spectrum also names an
     ``ANCRFILE`` or the file is a redistribution matrix (``.rmf``); bayspec
@@ -245,11 +267,16 @@ def _pair_group(src, rows):
 
     roles = {row['path']: row['role'] for row in rows}
     response = _resolve_linked_path(folder, src['respfile']) if src['respfile'] else None
-    is_rmf = src['ancrfile'] or (response is not None and _identify_role(response, roles) == 'rmf')
+    is_rmf = src['ancrfile'] or (
+        response is not None and _identify_role(response, roles, root_dir) == 'rmf'
+    )
     linked = {'bkg': src['backfile'], 'arf': src['ancrfile']}
     linked['rmf' if is_rmf else 'rsp'] = src['respfile']
     linked = {k: _resolve_linked_path(folder, v) for k, v in linked.items() if v}
-    if linked and all(os.path.exists(split_row_suffix(v)[0]) for v in linked.values()):
+    linked_files = [split_row_suffix(v)[0] for v in linked.values()]
+    if linked and all(
+        is_inside_root(path, root_dir) and os.path.exists(path) for path in linked_files
+    ):
         group.update(linked)
         group['basis'] = 'ogip'
         return group
@@ -273,11 +300,14 @@ def _pair_group(src, rows):
     return group
 
 
-def inspect_files(path):
+def inspect_files(path, root_dir=None):
     """Describe the spectral FITS files at ``path`` and propose pairings.
 
     Args:
         path: A FITS file or a directory (not searched recursively).
+        root_dir: Folder no file may be read outside of, or ``None``. Files
+            of a directory that link out of it are skipped, and OGIP links
+            that leave it are not followed.
 
     Returns:
         ``{'files': [...], 'groups': [...]}``. Each file row has ``path``,
@@ -302,7 +332,7 @@ def inspect_files(path):
         candidates = sorted(
             os.path.join(path, name) for name in os.listdir(path) if not name.startswith('.')
         )
-        candidates = [c for c in candidates if os.path.isfile(c)]
+        candidates = [c for c in candidates if os.path.isfile(c) and is_inside_root(c, root_dir)]
     else:
         candidates = [path]
 
@@ -315,9 +345,39 @@ def inspect_files(path):
     for row in rows:
         if row['role'] == 'src' and row['path'] in backfiles:
             row['role'] = 'bkg'
-    groups = [_pair_group(row, rows) for row in rows if row['role'] == 'src']
+    groups = [_pair_group(row, rows, root_dir) for row in rows if row['role'] == 'src']
 
     return {'files': rows, 'groups': groups}
+
+
+def check_response_files(entry):
+    """Check that a data unit names one usable response.
+
+    bayspec takes either ``rsp`` (which already holds the effective area)
+    or ``rmf`` together with ``arf``, from which it builds the response.
+
+    Args:
+        entry: Mapping with optional ``rsp``, ``rmf`` and ``arf`` paths.
+
+    Raises:
+        ValueError: If no response is given, ``rsp`` comes with ``rmf`` or
+            ``arf``, or ``rmf`` and ``arf`` come without each other.
+    """
+
+    rsp, rmf, arf = (entry.get(key) is not None for key in ('rsp', 'rmf', 'arf'))
+    if not (rsp or rmf):
+        raise ValueError('a data unit needs a response: pass rsp or rmf (with arf)')
+    if rsp and rmf:
+        raise ValueError('pass either rsp or rmf, not both')
+    if rsp and arf:
+        raise ValueError(
+            'rsp already includes the effective area, so bayspec would ignore arf; '
+            'pass the matrix as rmf together with arf, or drop arf'
+        )
+    if rmf != arf:
+        raise ValueError(
+            'rmf and arf build the response together: pass both, or pass the full matrix as rsp'
+        )
 
 
 def build_data_unit(entry):
@@ -330,9 +390,12 @@ def build_data_unit(entry):
             ``[t1, t2]`` in s) and ``weight``. Other keys are ignored.
 
     Raises:
-        ValueError: If a type II response row names no extension of its file.
+        ValueError: If the response files do not form one response (see
+            :func:`check_response_files`), or a type II response row names
+            no extension of its file.
     """
 
+    check_response_files(entry)
     check_extvers(entry)
     kwargs = {key: entry[key] for key in _ENTRY_KEYS if entry.get(key) is not None}
     if isinstance(kwargs.get('time'), list):

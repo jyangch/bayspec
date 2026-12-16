@@ -37,6 +37,7 @@ from .build import FILE_KEYS, build_objects, resolve_path, resolve_workdir, veri
 from .check import check_data_unit, check_statistic, has_block, make_check
 from .data import (
     build_data_unit,
+    check_response_files,
     describe_data_unit,
     inspect_files,
     split_row_suffix,
@@ -44,11 +45,11 @@ from .data import (
 from .model import (
     apply_changes,
     apply_links,
-    canonical_address,
     check_replaced_links,
     describe_local_model,
     describe_model,
     expr_names,
+    find_par_address,
     is_local_model,
     list_cfg_owners,
     list_local_models,
@@ -223,11 +224,15 @@ class Session:
 
     @staticmethod
     def _strip_units(spec, broken):
-        """Return a copy of ``spec`` without ``broken`` data units and dependents."""
+        """Return a copy of ``spec`` without ``broken`` data units and dependents.
+
+        A broken unit that ``spec`` no longer holds (a candidate that deletes
+        it) is skipped.
+        """
 
         trial = copy.deepcopy(spec)
         for unit in broken:
-            del trial['data_units'][unit]
+            trial['data_units'].pop(unit, None)
         trial['data'] = {d: u for d, u in trial['data'].items() if not set(u) & set(broken)}
         trial['infers'] = {
             i: e
@@ -322,16 +327,21 @@ class Session:
 
         A running or finished sampling job also holds its name, for objects
         and maximum-likelihood results alike: it becomes a posterior result of
-        that name once registered.
+        that name once registered. A job whose worker died is marked failed
+        first (see :func:`job.read_status`), so its name is free again.
         """
 
         check_name(name)
         existing = self._find_kind(name)
         if existing is not None and existing != kind:
             raise ValueError(f'name {name!r} is already used by an object in {existing}')
-        status = job.read_raw_status(job.job_dir_of(self._workdir, name))
+        job_dir = job.job_dir_of(self._workdir, name)
+        status = job.read_status(job_dir) if job.read_raw_status(job_dir) is not None else None
         if status is not None and status['state'] in ('running', 'done'):
-            raise ValueError(f'job {name!r} is {status["state"]}; choose another name')
+            raise ValueError(
+                f'job {name!r} is {status["state"]}; choose another name, or remove a finished '
+                'job that is no result with delete_object'
+            )
 
     def _require(self, kind, name):
         """Raise a readable error when ``name`` is not an object of ``kind``."""
@@ -449,8 +459,9 @@ class Session:
     def _resolve_fit_target(self, target):
         """Return ``(infer_like, objects, infer_name)`` for an inference or fit result.
 
-        A fit result returns its analyzer, set to the best fit, with the
-        private objects it was fitted on.
+        A fit result returns its analyzer with the private objects it was
+        fitted on, set to the posterior median for a posterior result and to
+        the best fit for a maximum-likelihood result.
         """
 
         if self._is_posterior(target):
@@ -731,7 +742,7 @@ class Session:
 
         resolved = self._resolve_path(path, allow_row=True)
 
-        return self._build_envelope('inspect_files', inspect_files(resolved))
+        return self._build_envelope('inspect_files', inspect_files(resolved, self._root_dir))
 
     def describe_data(self, name):
         """Summarise a data container or a single data unit."""
@@ -814,16 +825,8 @@ class Session:
 
         with self._mutex:
             self._check_new_name(name, 'data_units')
-            if rsp is None and rmf is None:
-                raise ValueError('a data unit needs a response: pass rsp or rmf (with arf)')
-            if rsp is not None and rmf is not None:
-                raise ValueError('pass either rsp or rmf, not both')
-            if rsp is not None and arf is not None:
-                raise ValueError(
-                    'rsp already includes the effective area, so bayspec would ignore arf; '
-                    'pass the matrix as rmf together with arf, or drop arf'
-                )
             files = {'src': src, 'bkg': bkg, 'rsp': rsp, 'rmf': rmf, 'arf': arf}
+            check_response_files(files)
             entry = {
                 k: self._resolve_path(v, allow_row=True) for k, v in files.items() if v is not None
             }
@@ -908,11 +911,15 @@ class Session:
 
     @staticmethod
     def _filter_new_links(candidate, models, units, links):
-        """Return canonical link groups from ``links`` that are not linked already."""
+        """Return link groups from ``links`` that are not linked already.
+
+        Each address is replaced by the first address of its parameter (see
+        :func:`find_par_address`), the form stored in ``links``.
+        """
 
         new_links = []
         for group in links:
-            canonical = list(dict.fromkeys(canonical_address(models, units, a) for a in group))
+            canonical = list(dict.fromkeys(find_par_address(models, units, a) for a in group))
             known = merge_link_groups(candidate['links'] + new_links)
             if len(canonical) > 1 and not any(set(canonical) <= set(g) for g in known):
                 new_links.append(canonical)
@@ -978,7 +985,7 @@ class Session:
 
         leaving = []
         for address in addresses:
-            canonical = canonical_address(models, units, address)
+            canonical = find_par_address(models, units, address)
             if not any(canonical in g for g in candidate['links']):
                 raise ValueError(f'{canonical} is not linked to any parameter')
             leaving.append(canonical)
@@ -1006,7 +1013,10 @@ class Session:
 
         A config such as ``vfv_peak`` swaps a component's parameter table
         (``log$E_p$`` becomes ``log$E_c$``); settings and links that name a
-        parameter of the old table no longer apply.
+        parameter of the old table no longer apply. A link group loses only
+        its removed members: the others stay linked (a single survivor is
+        unlinked) and keep the group's stored setting under their owner
+        address, as when a linked object is deleted.
         """
 
         def is_valid_address(address):
@@ -1017,12 +1027,25 @@ class Session:
                 return False
             return True
 
-        stale = [a for a in candidate['params'] if not is_valid_address(a)]
-        for address in stale:
-            del candidate['params'][address]
-        kept = [g for g in candidate['links'] if all(is_valid_address(a) for a in g)]
-        stale += [a for g in candidate['links'] if g not in kept for a in g]
+        owners = list_param_owners(models, units)
+        group_states, kept, stale = {}, [], []
+        for group in candidate['links']:
+            survivors = [a for a in group if is_valid_address(a)]
+            if len(survivors) == len(group):
+                kept.append(group)
+                continue
+            stale += [a for a in group if a not in survivors]
+            stored = [candidate['params'][a] for a in group if a in candidate['params']]
+            if survivors and stored:
+                owner = owners[id(resolve_param(models, units, survivors[0]))]
+                group_states[owner] = copy.deepcopy(stored[0])
+            if len(survivors) > 1:
+                kept.append(survivors)
         candidate['links'] = kept
+        for address in [a for a in candidate['params'] if not is_valid_address(a)]:
+            del candidate['params'][address]
+            stale.append(address)
+        candidate['params'].update(group_states)
         if not stale:
             return []
 
@@ -1155,8 +1178,9 @@ class Session:
         Deleting an object takes its parameters out of their link groups;
         the other members stay linked and keep the group's value, prior and
         frozen flag. The setting is read from the live objects, or, under
-        repair, from a build of the snapshot's healthy part; a group that
-        reaches a broken data unit falls back to its stored setting.
+        repair, from a build of the snapshot's healthy part. A group that
+        reaches a broken data unit takes its stored setting instead: that
+        build drops the group, so its members there hold default settings.
 
         Returns:
             ``{address: state}`` for every surviving member of an affected group.
@@ -1169,12 +1193,12 @@ class Session:
         for group in self._spec['links']:
             if all(parse_address(a)[1] != name for a in group):
                 continue
-            try:
+            stored = [self._spec['params'][a] for a in group if a in self._spec['params']]
+            if any(parse_address(a)[1] in self._problems for a in group):
+                state = stored[0] if stored else None
+            else:
                 par = resolve_param(objects['models'], objects['data_units'], group[0])
                 state = read_param_state(par)
-            except ValueError:
-                stored = [self._spec['params'][a] for a in group if a in self._spec['params']]
-                state = stored[0] if stored else None
             for address in group:
                 if state is not None and parse_address(address)[1] != name:
                     survivors[address] = copy.deepcopy(state)
@@ -1198,13 +1222,33 @@ class Session:
 
         return []
 
+    def _delete_orphan_job(self, name):
+        """Remove the directory of a job that is no object, unless it runs.
+
+        Raises:
+            ValueError: If ``name`` is neither an object nor a job, or the job runs.
+        """
+
+        check_name(name)
+        status = self._read_jobs().get(name)
+        if status is None:
+            raise ValueError(f'unknown object {name!r}')
+        if status['state'] == 'running':
+            raise ValueError(f'sampling job {name!r} is running; cancel it with cancel_job first')
+        shutil.rmtree(job.job_dir_of(self._workdir, name), ignore_errors=True)
+        self._log('delete_object', {'name': name})
+
+        return self._build_envelope('delete_object', {'deleted': name, 'kind': 'jobs'})
+
     def delete_object(self, name):
         """Delete a data unit, data container, model, inference or result.
 
         Settings stored for the object (parameters, configs, links) go with
-        it; an inference also takes its results. A posterior result also
-        takes its job directory, but the sampler files under ``results/``
-        stay.
+        it; an inference also takes its results and the directories of its
+        jobs that are not running. A posterior result also takes its job
+        directory, but the sampler files under ``results/`` stay. A name
+        that is only a job directory (a job orphaned by a deleted or changed
+        inference) removes that directory, so the name can be used again.
 
         Raises:
             ValueError: If the name is unknown, another object uses it, or a
@@ -1214,7 +1258,7 @@ class Session:
         with self._mutex:
             kind = self._find_kind(name)
             if kind is None:
-                raise ValueError(f'unknown object {name!r}')
+                return self._delete_orphan_job(name)
             users = self._find_users(name, kind)
             if users:
                 raise ValueError(f'{name!r} is used by {", ".join(users)}; delete those first')
@@ -1241,6 +1285,14 @@ class Session:
                 for r in dropped
                 if self._spec['results'][r]['kind'] == 'posterior'
             ]
+            if kind == 'infers':
+                job_ids += [
+                    job_id
+                    for job_id, status in self._read_jobs().items()
+                    if status['state'] != 'running'
+                    and job_id not in candidate['results']
+                    and job.read_plan(job.job_dir_of(self._workdir, job_id))['infer'] == name
+                ]
             self._commit('delete_object', {'name': name}, candidate)
             for result in dropped:
                 self._results.pop(result, None)
@@ -1251,12 +1303,31 @@ class Session:
 
     # ---- export and import ----
 
+    def _find_workdir_entry(self, path):
+        """Return the top-level workdir entry that ``path`` lies under, or ``None``.
+
+        Ancestors are compared with :func:`os.path.samefile`, so a path that
+        spells the workdir in another letter case (the same folder on macOS
+        and Windows) still counts as inside.
+        """
+
+        child, folder = None, os.path.realpath(path)
+        while True:
+            if os.path.isdir(folder) and os.path.samefile(folder, self._workdir):
+                return child
+            parent = os.path.dirname(folder)
+            if parent == folder:
+                return None
+            child, folder = os.path.basename(folder), parent
+
     def _resolve_export_target(self, path, extension, overwrite):
         """Resolve an export path and guard session or external files.
 
         Inside the workdir, the session's own files (``session.json``,
         ``history.jsonl``, ``.lock``) and the ``jobs/`` and ``results/``
-        folders are reserved; any other file there may be replaced.
+        folders are reserved; any other file there may be replaced. Names
+        are compared case-insensitively, as macOS and Windows file systems
+        treat ``Session.json`` as ``session.json``.
 
         Raises:
             ValueError: If the extension is not ``extension``, the path is
@@ -1267,16 +1338,12 @@ class Session:
         target = self._resolve_path(path, must_exist=False)
         if not target.endswith(extension):
             raise ValueError(f'export path should end in {extension}, got {target}')
-        workdir = os.path.realpath(self._workdir)
-        real_target = os.path.realpath(target)
-        inside = os.path.commonpath([real_target, workdir]) == workdir
-        if inside:
-            parts = os.path.relpath(real_target, workdir).split(os.sep)
-            if parts[0] in self._RESERVED_FILES or parts[0] in self._RESERVED_FOLDERS:
-                raise ValueError(
-                    f'{target} is reserved for the session itself; export to exports/ or '
-                    'another file'
-                )
+        entry = self._find_workdir_entry(target)
+        inside = entry is not None
+        if inside and entry.casefold() in (*self._RESERVED_FILES, *self._RESERVED_FOLDERS):
+            raise ValueError(
+                f'{target} is reserved for the session itself; export to exports/ or another file'
+            )
         if os.path.exists(target) and not inside and not overwrite:
             raise ValueError(f'{target} already exists; pass overwrite=true to replace it')
         os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -1351,19 +1418,34 @@ class Session:
         """Replace the session state with a snapshot file.
 
         In-memory fit results are dropped. On any failure the current state
-        is kept.
+        is kept. Finished jobs that were not yet kept as results are kept
+        only if the imported snapshot defines their inference as it was
+        sampled (see :meth:`_register_job`).
 
         Raises:
-            ValueError: If the file is not a valid snapshot or cannot be rebuilt.
+            ValueError: If the file is not a valid snapshot or cannot be
+                rebuilt, a sampling job is running, or (outside repair mode)
+                a data file is missing or changed or a data unit's statistic
+                is blocked for its inputs.
         """
 
         with self._mutex:
+            running = [j for j, s in self._read_jobs().items() if s['state'] == 'running']
+            if running:
+                raise ValueError(
+                    f'sampling job {running[0]!r} is running; wait for it or cancel it with '
+                    'cancel_job before importing'
+                )
             source = self._resolve_path(path)
             with open(source) as f:
                 spec = json.load(f)
             validate_spec(spec)
             self._check_spec_paths(spec)
             self._check_result_paths(spec)
+            # under repair a snapshot with broken units keeps the repair going (see _commit)
+            problems = {} if self._problems else self._find_file_problems(spec)
+            if problems:
+                raise ValueError('cannot import: ' + '; '.join(problems.values()))
             self._commit('import_spec', {'path': source}, spec)
             self._results = {}
 
@@ -1414,7 +1496,7 @@ class Session:
                     f'method should be one of {infer_ops.MAXLIKE_METHODS}, got {method!r}'
                 )
             name = f'{infer}_maxlike' if name is None else name
-            self._check_new_name(name, 'results')
+            self._check_maxlike_name(name)
 
             objects = build_objects(self._spec)
             savepath = os.path.join(self._workdir, 'results', name)
@@ -1439,6 +1521,26 @@ class Session:
         files = sorted(os.path.join(savepath, f) for f in os.listdir(savepath))
 
         return self._build_envelope('run_maxlike', {'name': name, **summary}, files=files)
+
+    def _check_maxlike_name(self, name):
+        """Refuse a maximum-likelihood result name held by a posterior result or a job.
+
+        A fit writes to ``results/<name>``, the folder a sampling job of that
+        name uses, so any job directory holds the name, even a planned one.
+
+        Raises:
+            ValueError: Naming what holds ``name``.
+        """
+
+        self._check_new_name(name, 'results')
+        entry = self._spec['results'].get(name)
+        if entry is not None and entry['kind'] == 'posterior':
+            raise ValueError(f'name {name!r} is already used by a posterior result')
+        if job.read_raw_status(job.job_dir_of(self._workdir, name)) is not None:
+            raise ValueError(
+                f'name {name!r} is held by a sampling job and its result folder; '
+                'choose another name'
+            )
 
     def _check_job_name(self, name):
         """Refuse a job name held by an object, non-posterior result or live job.
@@ -1618,15 +1720,44 @@ class Session:
 
         return fingerprint
 
+    @staticmethod
+    def _describe_infer_inputs(spec, infer):
+        """Return what ``infer`` samples in ``spec``, or ``None`` if it has no such inference.
+
+        The pairs, the data containers, the data files (by hash) and the
+        expressions of the models, with the session models they use.
+        """
+
+        if infer not in spec['infers']:
+            return None
+        pairs = spec['infers'][infer]['pairs']
+        data = {d: spec['data'][d] for d, _ in pairs}
+        files = {u: spec['data_units'][u].get('hashes') for units in data.values() for u in units}
+        pending, exprs = [m for _, m in pairs], {}
+        while pending:
+            name = pending.pop()
+            if name in exprs:
+                continue
+            exprs[name] = spec['models'][name]['expr']
+            pending += [n for n in expr_names(exprs[name]) if n in spec['models']]
+
+        return {'pairs': pairs, 'data': data, 'files': files, 'models': exprs}
+
     def _register_job(self, job_id):
         """Add a finished job to the snapshot's results, once.
 
         The entry records what the sample was drawn from: the sampler run
         and a fingerprint of each data unit as frozen in the plan.
 
+        A job is kept only while its inference is the one sampled: same
+        pairs, data containers, data files and model expressions. A deleted
+        inference, or one an imported snapshot or a re-made inference
+        defines differently, leaves the job orphaned.
+
         Returns:
-            Checks: a warning when the job's inference no longer exists, or
-            when an object took the job's name (the job files stay on disk).
+            Checks: a warning when the job's inference no longer exists or
+            changed, or when an object took the job's name (the job files
+            stay on disk).
         """
 
         with self._mutex:
@@ -1645,16 +1776,23 @@ class Session:
             job_dir = job.job_dir_of(self._workdir, job_id)
             plan = job.read_plan(job_dir)
             infer = plan['infer']
-            if infer not in self._spec['infers']:
+            frozen = plan['spec']
+            current = self._describe_infer_inputs(self._spec, infer)
+            if current != self._describe_infer_inputs(frozen, infer):
+                reason = 'was deleted' if current is None else 'no longer has the sampled inputs'
                 message = (
-                    f'sampling job {job_id!r} finished, but inference {infer!r} was deleted, '
-                    'so it is not kept as a result'
+                    f'sampling job {job_id!r} finished, but inference {infer!r} {reason}, '
+                    f'so it is not kept as a result; remove its files with delete_object({job_id!r})'
                 )
                 return [make_check('warn', 'job_orphaned', message)]
 
-            frozen = plan['spec']
             units = [u for d, _ in frozen['infers'][infer]['pairs'] for u in frozen['data'][d]]
             fingerprint = {u: self._build_fingerprint(frozen['data_units'][u]) for u in units}
+            # a unit used more than once records where, as pointwise terms follow that order
+            for unit, entry in fingerprint.items():
+                positions = [i for i, u in enumerate(units) if u == unit]
+                if len(positions) > 1:
+                    entry['positions'] = positions
             report = job.read_json(os.path.join(job_dir, 'summary.json'))
             candidate = copy.deepcopy(self._spec)
             candidate['results'][job_id] = {
@@ -1799,12 +1937,17 @@ class Session:
         return self._build_envelope('list_jobs', rows, checks)
 
     def cancel_job(self, job_id):
-        """Stop a running sampling job; its checkpoint files stay for a restart."""
+        """Stop a running sampling job; its checkpoint files stay for a restart.
+
+        Runs under the session lock, so no job starts while one is being
+        stopped.
+        """
 
         check_name(job_id)
         job_dir = job.job_dir_of(self._workdir, job_id)
-        status = job.cancel(job_dir)
-        self._log('cancel_job', {'job_id': job_id})
+        with self._mutex:
+            status = job.cancel(job_dir)
+            self._log('cancel_job', {'job_id': job_id})
 
         return self._build_envelope('cancel_job', {'job_id': job_id, 'state': status['state']})
 
@@ -1841,9 +1984,10 @@ class Session:
         """Compare posterior results of the same data by every available criterion.
 
         Each posterior is rebuilt from its own frozen snapshot, and their
-        frozen data fingerprints must match: same units in the same order,
-        file hashes, PHA II row selectors, ``notc``, ``grpg``, ``stat``,
-        ``weight`` and ``time`` when set (Burnham & Anderson 2002, Sec. 2.11).
+        frozen data fingerprints must match: same units in the same order
+        (a unit used twice counts twice), file hashes, PHA II spectrum rows
+        and response ``EXTVER``s, ``notc``, ``grpg``, ``stat``, ``weight``
+        and ``time`` when set (Burnham & Anderson 2002, Sec. 2.11).
 
         Args:
             names: Two or more posterior result names.
@@ -1856,8 +2000,9 @@ class Session:
             ``result.compare_posteriors``).
 
         Raises:
-            ValueError: If fewer than two distinct posterior results are
-                given or their data differ.
+            ValueError: If fewer than two distinct results are given, a name
+                is not a posterior result, their data differ, or
+                ``criterion`` is unknown or unavailable for a posterior.
         """
 
         if not isinstance(names, list) or len(set(names)) < 2 or len(set(names)) != len(names):

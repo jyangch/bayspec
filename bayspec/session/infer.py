@@ -89,6 +89,26 @@ def installed_samplers():
     return installed
 
 
+def _matches_default_type(value, default):
+    """Return whether ``value`` has the type of a sampler default.
+
+    An int default takes an int, a float default any real number, a bool or
+    str default its own type (a bool is never a number here); a ``None``
+    default takes any JSON value.
+    """
+
+    if default is None:
+        return True
+    if isinstance(default, bool) or isinstance(value, bool):
+        return isinstance(value, bool) and isinstance(default, bool)
+    if isinstance(default, int):
+        return isinstance(value, int)
+    if isinstance(default, float):
+        return isinstance(value, (int, float))
+
+    return isinstance(value, type(default))
+
+
 def check_sampler_settings(sampler, settings):
     """Merge ``settings`` over bayspec's defaults for ``sampler``.
 
@@ -102,7 +122,8 @@ def check_sampler_settings(sampler, settings):
     Raises:
         ValueError: On an unknown sampler, a key the sampler does not take
             (``savepath``, ``resume``, ``random_seed`` and ``verbose`` are set
-            by the session), or a value that is not plain JSON.
+            by the session), a value of another type than the default's (see
+            :func:`_matches_default_type`), or a value that is not plain JSON.
     """
 
     if sampler not in SAMPLERS:
@@ -114,6 +135,11 @@ def check_sampler_settings(sampler, settings):
         raise ValueError(
             f'{sampler} does not take {", ".join(unknown)}; allowed settings: {", ".join(defaults)}'
         )
+    for key, value in settings.items():
+        if not _matches_default_type(value, defaults[key]):
+            raise ValueError(
+                f'{sampler} setting {key} should be a {type(defaults[key]).__name__}, got {value!r}'
+            )
     try:
         json.dumps(settings, allow_nan=False)
     except (TypeError, ValueError) as exc:

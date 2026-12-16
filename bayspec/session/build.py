@@ -8,7 +8,7 @@ nothing from :mod:`bayspec.session.session`.
 import os
 
 from ..data import Data
-from .data import build_data_unit, split_row_suffix
+from .data import build_data_unit, is_inside_root, split_row_suffix
 from .model import apply_changes, apply_links, build_model_from_expr
 from .snapshot import hash_file
 
@@ -44,11 +44,10 @@ def resolve_path(path, base_dir, root_dir=None, must_exist=True, allow_row=False
         file_path = os.path.join(base_dir, file_path)
     file_path = os.path.abspath(file_path)
 
-    if root_dir is not None:
-        # realpath on both sides: macOS reports /var as /private/var, and links may lead out
-        real, real_root = os.path.realpath(file_path), os.path.realpath(root_dir)
-        if os.path.commonpath([real, real_root]) != real_root:
-            raise ValueError(f'path {file_path} is outside the allowed root folder {real_root}')
+    if not is_inside_root(file_path, root_dir):
+        raise ValueError(
+            f'path {file_path} is outside the allowed root folder {os.path.realpath(root_dir)}'
+        )
     if must_exist and not os.path.exists(file_path):
         raise FileNotFoundError(2, 'No such file or directory', file_path)
 

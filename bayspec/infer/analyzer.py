@@ -1321,11 +1321,16 @@ class Posterior(SampleAnalyzer):
             A :class:`Posterior` equal to the one the run returned.
 
         Raises:
+            TypeError: If ``infer`` is not a :class:`BayesInfer`.
             ValueError: On an unknown ``sampler``, a sample whose width differs
                 from ``infer.free_nparams``, or inconsistent emcee files.
             FileNotFoundError: If an expected output file is missing.
         """
 
+        if not isinstance(infer, cls._INFER_TYPE):
+            raise TypeError(
+                f'infer should be a {cls._INFER_TYPE.__name__}, got {type(infer).__name__}'
+            )
         if sampler not in cls._SAMPLER_TYPES:
             raise ValueError(
                 f'sampler should be one of {tuple(cls._SAMPLER_TYPES)}, got {sampler!r}'

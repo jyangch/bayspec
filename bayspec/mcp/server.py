@@ -52,7 +52,8 @@ class _SessionHolder:
     def open(self, workdir):
         """Open ``workdir``, closing any other session that was open before.
 
-        Reopening the directory of the current session returns that session
+        Reopening the directory of the current session (under any path or
+        letter case that names the same folder) returns that session
         while its data files are unchanged, which keeps in-memory fit results.
         When files moved or changed since (or it is in repair mode), it is
         closed and opened again, so the reopen reports them as a fresh start
@@ -60,8 +61,9 @@ class _SessionHolder:
         """
 
         if self.session is not None:
-            same = os.path.realpath(resolve_workdir(workdir, self.root_dir))
-            if same == os.path.realpath(self.session.workdir):
+            target = resolve_workdir(workdir, self.root_dir)
+            # samefile, not string equality: case-insensitive file systems give one folder two names
+            if os.path.isdir(target) and os.path.samefile(target, self.session.workdir):
                 current = self.session
                 if not current.in_repair_mode and not current.check_files():
                     return current
@@ -264,7 +266,11 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
 
     @tool(DESTRUCTIVE)
     def bayspec_delete_object(name: str) -> Any:
-        """Delete a data unit, data container, model, inference or fit result by name."""
+        """Delete a data unit, data container, model, inference or fit result by name.
+
+        Also removes a finished sampling job that never became a result (for
+        example one orphaned because its inputs changed), so its name is free.
+        """
 
         return _call(holder.require().delete_object, name)
 
@@ -288,7 +294,7 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
 
             base = holder.root_dir if holder.root_dir is not None else os.getcwd()
             resolved = resolve_path(path, base, holder.root_dir, allow_row=True)
-            return _build_envelope(inspect_files(resolved))
+            return _build_envelope(inspect_files(resolved, holder.root_dir))
 
         return _call(inspect)
 
@@ -627,7 +633,11 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
 
     @tool(DESTRUCTIVE)
     def bayspec_import_spec(path: str) -> Any:
-        """Replace the whole session state with a snapshot file; current objects are discarded."""
+        """Replace the whole session state with a snapshot file; current objects are discarded.
+
+        Refused while a sampling job runs, and (outside repair mode) when a
+        data file of the snapshot is missing or changed.
+        """
 
         return _call(holder.require().import_spec, path)
 

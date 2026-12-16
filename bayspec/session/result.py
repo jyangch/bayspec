@@ -300,6 +300,11 @@ def compare_posteriors(posts, criterion='WAIC'):
         choice, preferring fewer parameters) and per-model ``value``,
         ``delta``, ``delta_error`` and ``grade``.
 
+    A criterion that is missing for a posterior, or that ``select_model``
+    refuses (WAIC with a single channel, ``lnZ`` without a valid error), is
+    skipped with a ``criterion_unavailable`` check, so it cannot stop the
+    comparison by another criterion.
+
     Raises:
         ValueError: If ``criterion`` is unknown or unavailable for a posterior.
     """
@@ -309,7 +314,7 @@ def compare_posteriors(posts, criterion='WAIC'):
             f'criterion should be one of {tuple(SELECT_THRESHOLDS)}, got {criterion!r}'
         )
     bundles = {name: build_ic_bundle(post) for name, post in posts.items()}
-    checks, rows, selections = [], [], {}
+    checks, rows, selections, reasons = [], [], {}, {}
 
     def find_missing(key):
 
@@ -331,15 +336,24 @@ def compare_posteriors(posts, criterion='WAIC'):
             message = f'{key} is not available for {", ".join(missing)}, so it is skipped'
             checks.append(make_check('info', 'criterion_unavailable', message))
             continue
-        with warnings.catch_warnings():
-            warnings.simplefilter('ignore')
-            selection = select_model(bundles, criterion=key, threshold=SELECT_THRESHOLDS[key])
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('ignore')
+                selection = select_model(bundles, criterion=key, threshold=SELECT_THRESHOLDS[key])
+        except ValueError as exc:
+            reasons[key] = str(exc)
+            message = f'{key} is skipped: {exc}'
+            checks.append(make_check('info', 'criterion_unavailable', message))
+            continue
         selections[key] = selection
         rows.append(_build_comparison_row(key, selection, bundles))
         checks += _collect_comparison_checks(key, rows[-1])
 
     if criterion not in selections:
-        raise ValueError(f'{criterion} is not available for every posterior; choose another')
+        reason = f' ({reasons[criterion]})' if criterion in reasons else ''
+        raise ValueError(
+            f'{criterion} is not available for every posterior{reason}; choose another'
+        )
     npoint = next(iter(bundles.values()))['n_data_points']
     if npoint < _FEW_CHANNELS:
         message = (

@@ -34,7 +34,7 @@ THRESHOLDS = MappingProxyType(
         ),
         'min_ess': (400, 'Vehtari et al. (2021); UltraNest default min_ess: nested-sampler ESS'),
         'emcee_tau_factor': (50, 'emcee docs (autocorr tutorial): nstep >= 50 tau'),
-        'emcee_burnin_factor': (2, 'heuristic (emcee docs): discard >= 2 tau'),
+        'emcee_burnin_factor': (2, 'heuristic (emcee docs, monitor tutorial): discard >= 2 tau'),
         'max_lnz_err': (0.5, 'heuristic: lnZ error in ln units (> 1 uncertainty on 2 delta lnZ)'),
         'max_stat_per_dof': (2.0, 'heuristic: poor fit'),
         'min_stat_per_dof': (0.5, 'heuristic (Kaastra 2017): gstat/chi2 only'),
@@ -89,13 +89,20 @@ def has_block(checks):
 def prior_bounds(prior_spec):
     """Return ``(low, high)`` support bounds of a prior spec, ``None`` where open.
 
+    ``logunif(min, max, loc=0, scale=1)`` follows ``scipy.stats.loguniform``:
+    its support is ``[loc + scale * min, loc + scale * max]``.
+
     Args:
         prior_spec: ``{'name': ..., 'args': [...]}`` as used by ``build_prior``.
     """
 
     name, args = prior_spec.get('name'), list(prior_spec.get('args') or [])
-    if name in ('unif', 'logunif') and len(args) == 2:
+    if name == 'unif' and len(args) == 2:
         return float(args[0]), float(args[1])
+    if name == 'logunif' and 2 <= len(args) <= 4:
+        # missing loc and scale take their defaults 0 and 1
+        low, high, loc, scale = [*map(float, args), *(0.0, 1.0)[len(args) - 2 :]]
+        return loc + scale * low, loc + scale * high
     if name == 'truncnorm' and len(args) == 4:
         z_low, z_high, loc, scale = (float(arg) for arg in args)
         return loc + z_low * scale, loc + z_high * scale
@@ -277,8 +284,9 @@ def known_bkg_sig(src_counts, bkg_counts):
     r"""Return Poisson significance of ``src_counts`` over known ``bkg_counts``.
 
     Signed square root of the likelihood ratio,
-    :math:`2 [n \ln(n / b) - (n - b)]`, for a background without error
-    (``STAT_ERR`` of zero).
+    :math:`2 [n \ln(n / b) - (n - b)]`, with :math:`n` = ``src_counts`` and
+    :math:`b` = ``bkg_counts``, for a background without error (``STAT_ERR``
+    of zero).
     """
 
     if bkg_counts <= 0:
@@ -293,9 +301,12 @@ def known_bkg_sig(src_counts, bkg_counts):
 def check_signal(unit, entry):
     """Warn on a weak signal or a background-dominated spectrum.
 
-    Uses the noticed channels: ``pgsig`` with the scaled background and its
-    error for Gaussian backgrounds, ``ppsig`` (Li & Ma) for ``cstat`` and
-    ``ppstat``. Units without a background are skipped.
+    Uses the noticed channels: ``ppsig`` (Li & Ma) for ``cstat`` and
+    ``ppstat``; ``pgsig`` with the scaled background and its error for
+    ``pgstat`` (Poisson source, Gaussian background); and for the Gaussian
+    statistics ``chi2`` and ``gstat``, whose source counts may be negative,
+    the net counts over their combined Gaussian error. Units without a
+    background are skipped.
 
     Args:
         unit: The built ``DataUnit``.
@@ -314,6 +325,11 @@ def check_signal(unit, entry):
     background = float(np.sum(unit.bkg_counts))
     if stat in ('cstat', 'ppstat'):
         sigma = float(ppsig(source, background, alpha))
+    elif stat in ('chi2', 'gstat'):
+        variance = np.sum(np.asarray(unit.src_errors) ** 2)
+        variance += alpha**2 * np.sum(np.asarray(unit.bkg_errors) ** 2)
+        net = source - alpha * background
+        sigma = float(net / np.sqrt(variance)) if variance > 0 else float(np.copysign(np.inf, net))
     else:
         error = float(np.sqrt(np.sum(np.asarray(unit.bkg_errors) ** 2)))
         if error > 0:
@@ -428,7 +444,10 @@ def check_sampler_output(sampler, savepath, lnz_err):
 
     R-hat is never computed: bayspec runs one ensemble or one nested run,
     not the independent chains rank-normalized split-R-hat requires
-    (Vehtari et al. 2021; Foreman-Mackey et al. 2013).
+    (Vehtari et al. 2021); the walkers of one emcee ensemble are not
+    independent chains (emcee docs, autocorr tutorial). An autocorrelation
+    time or effective sample size that is not finite counts as failing its
+    check.
 
     Args:
         sampler: Sampler name.
@@ -447,7 +466,8 @@ def check_sampler_output(sampler, savepath, lnz_err):
         nstep = _read_output(savepath, 'nstep.json')
         discard = _read_output(savepath, 'discard.json')
         factor = THRESHOLDS['emcee_tau_factor'][0]
-        if tau is None or nstep is None:
+        tau = None if tau is None else np.asarray(tau, dtype=float)
+        if tau is None or nstep is None or tau.size == 0 or not np.all(np.isfinite(tau)):
             checks.append(
                 make_check(
                     'warn',
@@ -507,7 +527,7 @@ def check_sampler_output(sampler, savepath, lnz_err):
         )
     min_ess = THRESHOLDS['min_ess'][0]
     ess = stats.get('ess')
-    if ess is not None and ess < min_ess:
+    if ess is not None and not ess >= min_ess:
         checks.append(
             make_check(
                 'warn',

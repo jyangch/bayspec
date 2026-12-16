@@ -4,9 +4,10 @@ The stdio transport carries JSON-RPC messages on stdout, one per line.
 MultiNest, XSPEC and other C or Fortran libraries write to file
 descriptor 1 directly, which ``contextlib.redirect_stdout`` cannot catch,
 and a single stray byte corrupts a message. :func:`isolate_stdout` moves
-the real stdout to a private descriptor before anything else runs and
-points fd 1 at stderr; :func:`run_stdio` serves MCP on the private
-descriptor.
+the real stdout to a private descriptor and points fd 1 at stderr before
+the server is built or any sampler or XSPEC code runs (bayspec, matplotlib
+and ``mcp`` are already imported by then); :func:`run_stdio` serves MCP on
+the private descriptor.
 """
 
 import io

@@ -175,6 +175,32 @@ def _validate_expr_tree(tree, existing):
             )
 
 
+def parse_model_expr(expr, existing):
+    """Parse a model expression and check it against the arithmetic whitelist.
+
+    Args:
+        expr: Expression such as ``'tbabs*(cpl+bb)'``.
+        existing: Session model names (a mapping or set) the expression may use.
+
+    Returns:
+        The ``ast.Expression`` tree.
+
+    Raises:
+        ValueError: If the expression is empty or malformed, uses anything but
+            names, numbers and ``+ - * /``, or names an unknown model.
+    """
+
+    if not isinstance(expr, str) or not expr.strip():
+        raise ValueError('model expression should be a non-empty string')
+    try:
+        tree = ast.parse(expr.strip(), mode='eval')
+    except SyntaxError as exc:
+        raise ValueError(f'cannot parse model expression {expr!r}: {exc.msg}') from exc
+    _validate_expr_tree(tree, existing)
+
+    return tree
+
+
 def _eval_expr_node(node, existing):
     """Build the model for one validated AST node."""
 
@@ -215,13 +241,7 @@ def build_model_from_expr(expr, existing):
             rename a component of an existing model.
     """
 
-    if not isinstance(expr, str) or not expr.strip():
-        raise ValueError('model expression should be a non-empty string')
-    try:
-        tree = ast.parse(expr.strip(), mode='eval')
-    except SyntaxError as exc:
-        raise ValueError(f'cannot parse model expression {expr!r}: {exc.msg}') from exc
-    _validate_expr_tree(tree, existing)
+    tree = parse_model_expr(expr, existing)
 
     original = {
         id(comp): (comp, comp.expr) for model in existing.values() for comp in model.mdicts.values()
@@ -483,7 +503,8 @@ def apply_links(models, units, groups):
 
     for pars in resolved:
         for other in pars[1:]:
-            pars[0].link(other)
+            if other is not pars[0]:
+                pars[0].link(other)
 
 
 def read_param_state(par):
@@ -569,28 +590,6 @@ def merge_link_groups(groups):
     return [g for g in merged if len(g) > 1]
 
 
-def canonical_address(models, units, address, cfg=False):
-    """Return ``address`` with its label replaced by bayspec's exact label.
-
-    Args:
-        models: Mapping of session model names to Model objects.
-        units: Mapping of session data-unit names to DataUnit objects.
-        address: Address as typed by the user (labels may be loose).
-        cfg: Resolve a config label instead of a parameter label.
-
-    Raises:
-        ValueError: If the address does not resolve.
-    """
-
-    kind, name, component, label = parse_address(address)
-    if cfg:
-        exact = match_label(label, _resolve_component(models, name, component).config)
-    else:
-        exact = _extract_label(models, units, address)
-
-    return f'{name}/{exact}' if kind == 'data' else f'{name}/{component}/{exact}'
-
-
 def list_param_addresses(models, units, model_names=None, unit_names=None):
     """Map every reachable ``Par`` to its first canonical address.
 
@@ -619,6 +618,23 @@ def list_param_addresses(models, units, model_names=None, unit_names=None):
                 rows.append((f'{name}/{label}', par))
 
     return rows
+
+
+def find_par_address(models, units, address):
+    """Return the first address, in model then unit order, of the parameter ``address`` names.
+
+    A component shared by several models reaches one ``Par`` under several
+    addresses (``m1/cpl/alpha`` and ``m2/cpl/alpha`` for ``m2 = tbabs*m1``).
+    Link groups store this one address per parameter, so two aliases can
+    neither link a parameter to itself nor hide that two groups meet.
+
+    Raises:
+        ValueError: If the address does not resolve.
+    """
+
+    par = resolve_param(models, units, address)
+
+    return next(a for a, candidate in list_param_addresses(models, units) if candidate is par)
 
 
 def list_cfg_owners(models):

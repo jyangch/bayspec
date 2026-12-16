@@ -188,6 +188,26 @@ def claim_job(job_dir, pid):
     return True
 
 
+def _end_running(job_dir, pid, **fields):
+    """Merge ``fields`` into the status only while the job still runs under ``pid``.
+
+    The state is read again under ``status.lock``, so a worker that claimed
+    the job, finished or failed since the caller looked keeps its status.
+
+    Returns:
+        The status after the call, unchanged when the job moved on.
+    """
+
+    with _lock_status(job_dir):
+        status = read_raw_status(job_dir) or {}
+        if status.get('state') != 'running' or status.get('pid') != pid:
+            return status
+        status.update(fields, updated=now_iso())
+        write_json(os.path.join(job_dir, 'status.json'), status)
+
+    return status
+
+
 def _elapsed_seconds_since(stamp):
     """Return the seconds since an ISO-8601 time stamp, or infinity without one."""
 
@@ -295,7 +315,8 @@ def read_status(job_dir):
     """Read a job's status, marking a vanished worker as failed.
 
     A job still starting (no pid yet) counts as alive for ``_START_GRACE_S``
-    seconds after it was started.
+    seconds after it was started. The job is marked failed only if it still
+    runs under the pid that was checked (see :func:`_end_running`).
 
     Raises:
         ValueError: If the directory holds no job.
@@ -311,17 +332,12 @@ def read_status(job_dir):
         return status
     if pid is not None and is_worker(pid, job_dir):
         return status
+    error = (
+        'the worker stopped without reporting (killed, out of memory, or the computer '
+        'restarted); see stdout.log'
+    )
 
-    # the worker may have finished between the two reads
-    status = read_raw_status(job_dir)
-    if status['state'] == 'running':
-        error = (
-            'the worker stopped without reporting (killed, out of memory, or the computer '
-            'restarted); see stdout.log'
-        )
-        status = update_status(job_dir, state='failed', error=error)
-
-    return status
+    return _end_running(job_dir, pid, state='failed', error=error)
 
 
 def _signal_group(pid, signum):
@@ -337,6 +353,11 @@ def cancel(job_dir):
     Sampler checkpoint files stay in the result directory, so planning the
     same run again resumes from them.
 
+    The pid is read under ``status.lock``: a job not yet claimed is
+    cancelled there, so its worker's :func:`claim_job` fails, and a job a
+    worker claimed meanwhile has that worker stopped. A job that finished
+    while the signals were sent keeps its final state.
+
     Returns:
         The new status.
     """
@@ -345,9 +366,15 @@ def cancel(job_dir):
     if status['state'] != 'running':
         return status
 
-    pid = status.get('pid')
-    if pid is None:
-        return update_status(job_dir, state='cancelled')
+    with _lock_status(job_dir):
+        status = read_raw_status(job_dir)
+        if status['state'] != 'running':
+            return status
+        pid = status.get('pid')
+        if pid is None:
+            status.update(state='cancelled', updated=now_iso())
+            write_json(os.path.join(job_dir, 'status.json'), status)
+            return status
     for signum in (signal.SIGTERM, signal.SIGKILL):
         _signal_group(pid, signum)
         deadline = time.monotonic() + _CANCEL_GRACE_S
@@ -356,7 +383,7 @@ def cancel(job_dir):
         if not is_alive(pid):
             break
 
-    return update_status(job_dir, state='cancelled')
+    return _end_running(job_dir, pid, state='cancelled')
 
 
 def read_log_tail(job_dir, nline=20):
