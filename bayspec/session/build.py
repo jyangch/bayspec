@@ -80,7 +80,11 @@ def resolve_workdir(workdir, root_dir=None):
 
 
 def verify_files(name, entry):
-    """Check that every file of a data-unit entry exists and is unchanged."""
+    """Check that every file of a data-unit entry exists and is unchanged.
+
+    Raises:
+        ValueError: If a referenced data file is missing or its hash changed.
+    """
 
     for key in FILE_KEYS:
         if not entry.get(key):

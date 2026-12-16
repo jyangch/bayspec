@@ -46,7 +46,7 @@ SAMPLER_DISTRIBUTIONS = MappingProxyType(
 # arguments the session sets itself, never taken from the user's settings
 _RESERVED_SETTINGS = ('self', 'savepath', 'resume', 'random_seed', 'verbose')
 
-# spec 10: below these, nested samplers beat nautilus's network-training overhead
+# below these thresholds, nested samplers beat nautilus's network-training overhead
 _FAST_NFREE = 5
 _FAST_LOGLIKE_MS = 5.0
 
@@ -58,7 +58,7 @@ def _read_sampler_defaults():
     for sampler in SAMPLERS:
         params = inspect.signature(getattr(BayesInfer, sampler)).parameters
         defaults[sampler] = MappingProxyType(
-            {k: p.default for k, p in params.items() if k not in _RESERVED_SETTINGS}
+            {k: param.default for k, param in params.items() if k not in _RESERVED_SETTINGS}
         )
 
     return MappingProxyType(defaults)
@@ -141,7 +141,7 @@ def time_loglike(infer, ncall=3):
 
 
 def recommend_sampler(nfree, loglike_ms, installed):
-    """Recommend a sampler from the dimension and likelihood cost (spec 10).
+    """Recommend a sampler from the dimension and likelihood cost.
 
     Args:
         nfree: Number of free parameters.
@@ -190,7 +190,7 @@ def sampler_version(sampler):
         return None
 
 
-def _free_rows(infer, addresses):
+def _format_free_rows(infer, addresses):
     """Return ``[{'address', 'value'}]`` for the free parameters, in fit order."""
 
     return [{'address': addresses[id(par)], 'value': par.val} for par in infer.free_par.values()]
@@ -214,11 +214,11 @@ def preview_fit(infer, addresses):
         'stat': stat,
         'dof': dof,
         'stat_per_dof': stat / dof if dof > 0 else None,
-        'free_params': _free_rows(infer, addresses),
+        'free_params': _format_free_rows(infer, addresses),
     }
 
 
-def _finite_or_none(value):
+def _to_finite_float(value):
     """Return ``value`` as a float, or ``None`` when it is missing or not finite."""
 
     if value is None or not math.isfinite(value):
@@ -243,11 +243,11 @@ def read_maxlike_errors(savepath, names):
 
     with open(os.path.join(savepath, '1-maxlike_res.json')) as f:
         saved = json.load(f)
-    errors = {name: _finite_or_none(e) for name, e in zip(names, saved['errors'], strict=True)}
+    errors = {name: _to_finite_float(err) for name, err in zip(names, saved['errors'], strict=True)}
     minos = saved.get('minos_errors')
     if minos is not None:
         minos = {
-            name: [_finite_or_none(low), _finite_or_none(high)]
+            name: [_to_finite_float(low), _to_finite_float(high)]
             for name, (low, high) in zip(names, minos, strict=True)
         }
 
@@ -279,11 +279,13 @@ def run_maxlike(maxlike, method, savepath, addresses):
     saved = [(par, par.val) for par in maxlike.par.values()]
     try:
         bootstrap = getattr(maxlike, method)(savepath)
-        best = {row['address']: float(row['value']) for row in _free_rows(maxlike, addresses)}
-        errors, minos_errors = read_maxlike_errors(savepath, list(best))
+        best_values = {
+            row['address']: float(row['value']) for row in _format_free_rows(maxlike, addresses)
+        }
+        errors, minos_errors = read_maxlike_errors(savepath, list(best_values))
         summary = {
             'method': method,
-            'best': best,
+            'best': best_values,
             'errors': errors,
             'minos_errors': minos_errors,
             'stat': float(maxlike.stat),

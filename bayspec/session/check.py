@@ -22,21 +22,20 @@ from ..util.significance import pgsig, ppsig
 _LEVELS = ('info', 'warn', 'block')
 
 # every numeric threshold with its source; 'heuristic' marks engineering experience
-# (see docs/design/2026-12-14-statistical-thresholds-provenance.md)
 THRESHOLDS = MappingProxyType(
     {
         'low_counts': (5, 'XSPEC User Guide App. B: chi-square wants >= 5 counts per channel'),
         'sparse_bkg_fraction': (0.5, 'heuristic: most background channels below low_counts'),
         'low_snr_sigma': (3.0, 'heuristic: net significance of the noticed channels'),
         'high_bkg_fraction': (0.9, 'heuristic: scaled background over source counts'),
-        'boundary_fraction': (0.02, 'heuristic (provenance 4): 1-sigma quantile near a bound'),
-        'min_ess': (400, 'provenance 2.3: nested-sampler ESS (Vehtari et al. 2021)'),
-        'emcee_tau_factor': (50, 'provenance 2.2: emcee docs, nstep >= 50 tau'),
-        'emcee_burnin_factor': (2, 'heuristic (provenance 2.2): discard >= 2 tau'),
-        'max_lnz_err': (0.5, 'heuristic (provenance 2.3): lnZ error, ln units'),
-        'max_stat_per_dof': (2.0, 'heuristic (provenance 3.3): poor fit'),
-        'min_stat_per_dof': (0.5, 'heuristic (provenance 3.3, Kaastra 2017): gstat/chi2 only'),
-        'residual_run': (7, 'heuristic (provenance 4): same-sign residual run, channels'),
+        'boundary_fraction': (0.02, 'heuristic: 1-sigma quantile within 2% of a finite bound'),
+        'min_ess': (400, 'Vehtari et al. (2021) / Buchner (2023): nested-sampler ESS'),
+        'emcee_tau_factor': (50, 'Foreman-Mackey et al. (2013) / emcee docs: nstep >= 50 tau'),
+        'emcee_burnin_factor': (2, 'heuristic (emcee docs): discard >= 2 tau'),
+        'max_lnz_err': (0.5, 'heuristic: lnZ error in ln units (> 1 uncertainty on 2 delta lnZ)'),
+        'max_stat_per_dof': (2.0, 'heuristic: poor fit'),
+        'min_stat_per_dof': (0.5, 'heuristic (Kaastra 2017): gstat/chi2 only'),
+        'residual_run': (7, 'heuristic: same-sign residual run, channels'),
     }
 )
 
@@ -46,17 +45,18 @@ NONNEGATIVE_LABELS = ('nh', 'nh,0', 'e(b-v)', 'tau')
 # data-side scale factors must stay strictly positive
 POSITIVE_LABELS = ('sf', 'bf', 'rf')
 
-# heuristic outer bounds in linear space, ported from the 2025 MCP prototype;
-# a leading 'log' on a label means its prior bounds are log10 values
-HEURISTIC_RANGES = {
-    'alpha': (-5.0, 5.0),
-    'beta': (-10.0, 5.0),
-    'ec': (1e-2, 1e8),
-    'ep': (1e-2, 1e8),
-    'eb': (1e-2, 1e8),
-    'kt': (1e-3, 1e4),
-    'nh': (1e-4, 1e6),
-}
+# heuristic outer bounds in linear space; a leading 'log' means log10 bounds
+HEURISTIC_RANGES = MappingProxyType(
+    {
+        'alpha': (-5.0, 5.0),
+        'beta': (-10.0, 5.0),
+        'ec': (1e-2, 1e8),
+        'ep': (1e-2, 1e8),
+        'eb': (1e-2, 1e8),
+        'kt': (1e-3, 1e4),
+        'nh': (1e-4, 1e6),
+    }
+)
 
 
 def make_check(level, code, message):
@@ -94,8 +94,8 @@ def prior_bounds(prior_spec):
     if name in ('unif', 'logunif') and len(args) == 2:
         return float(args[0]), float(args[1])
     if name == 'truncnorm' and len(args) == 4:
-        a, b, loc, scale = (float(x) for x in args)
-        return loc + a * scale, loc + b * scale
+        z_low, z_high, loc, scale = (float(arg) for arg in args)
+        return loc + z_low * scale, loc + z_high * scale
 
     return None, None
 
@@ -159,7 +159,7 @@ def check_prior(label, prior_spec):
     return checks
 
 
-def _notc_intervals(notc):
+def _parse_notc_intervals(notc):
     """Return ``notc`` as a list of ``[low, high]`` pairs."""
 
     if notc is None:
@@ -270,21 +270,21 @@ def check_background_type(unit, entry):
     return checks
 
 
-def known_bkg_sig(n, b):
-    r"""Return the Poisson significance of ``n`` counts over a known background ``b``.
+def known_bkg_sig(src_counts, bkg_counts):
+    r"""Return Poisson significance of ``src_counts`` over known ``bkg_counts``.
 
     Signed square root of the likelihood ratio,
     :math:`2 [n \ln(n / b) - (n - b)]`, for a background without error
     (``STAT_ERR`` of zero).
     """
 
-    if b <= 0:
-        return float('inf') if n > 0 else 0.0
-    if n <= 0:
-        return -float(np.sqrt(2 * b))
-    ratio = 2 * (n * np.log(n / b) - (n - b))
+    if bkg_counts <= 0:
+        return float('inf') if src_counts > 0 else 0.0
+    if src_counts <= 0:
+        return -float(np.sqrt(2 * bkg_counts))
+    ratio = 2 * (src_counts * np.log(src_counts / bkg_counts) - (src_counts - bkg_counts))
 
-    return float(np.sign(n - b) * np.sqrt(max(ratio, 0.0)))
+    return float(np.sign(src_counts - bkg_counts) * np.sqrt(max(ratio, 0.0)))
 
 
 def check_signal(unit, entry):
@@ -364,7 +364,7 @@ def check_data_unit(unit, entry):
         checks += check_background_type(unit, entry) + check_signal(unit, entry)
     chbin = np.asarray(unit.rsp_ins.chbin)
     low, high = float(np.min(chbin)), float(np.max(chbin))
-    intervals = _notc_intervals(entry.get('notc'))
+    intervals = _parse_notc_intervals(entry.get('notc'))
     if not intervals:
         return checks
 
@@ -421,10 +421,11 @@ def _read_output(savepath, name):
 
 
 def check_sampler_output(sampler, savepath, lnz_err):
-    """Check a sampler's convergence from the files it wrote (provenance 2.2, 2.3).
+    """Check a sampler's convergence from the files it wrote.
 
     R-hat is never computed: bayspec runs one ensemble or one nested run,
-    not the independent chains it needs (provenance 2.1).
+    not the independent chains rank-normalized split-R-hat requires
+    (Vehtari et al. 2021; Foreman-Mackey et al. 2013).
 
     Args:
         sampler: Sampler name.
@@ -526,45 +527,6 @@ def check_sampler_output(sampler, savepath, lnz_err):
     return checks
 
 
-def check_posterior(post, summary, sampler, savepath):
-    """Check a posterior sample and its best fit.
-
-    Args:
-        post: A bayspec ``Posterior``.
-        summary: Its summary from ``result.summarize_posterior``.
-        sampler: Sampler name.
-        savepath: Folder holding the sampler's output files.
-
-    Returns:
-        List of warning records (see ``THRESHOLDS`` for each threshold).
-    """
-
-    checks = _check_boundaries(post, summary)
-    checks += check_sampler_output(sampler, savepath, summary['lnZ_err'])
-    if post.waic().warning:
-        checks.append(
-            make_check(
-                'warn',
-                'waic_unreliable',
-                'WAIC is unreliable here (posterior variance of the log-likelihood > 0.4 '
-                'for some channels); prefer LOO',
-            )
-        )
-    if post.loo(scale='log', pointwise=False).warning:
-        checks.append(
-            make_check(
-                'warn',
-                'loo_unreliable',
-                'PSIS-LOO is unreliable here (Pareto k too large for some channels); '
-                'treat LOO comparisons with care',
-            )
-        )
-    checks += _check_fit_quality(post, summary)
-    checks += check_power_likelihood([post])
-
-    return checks
-
-
 def check_power_likelihood(posts):
     """Warn when a posterior weights a data unit (``weight != 1``).
 
@@ -659,5 +621,44 @@ def _check_fit_quality(post, summary):
                     'feature there',
                 )
             )
+
+    return checks
+
+
+def check_posterior(post, summary, sampler, savepath):
+    """Check a posterior sample and its best fit.
+
+    Args:
+        post: A bayspec ``Posterior``.
+        summary: Its summary from ``result.summarize_posterior``.
+        sampler: Sampler name.
+        savepath: Folder holding the sampler's output files.
+
+    Returns:
+        List of warning records (see ``THRESHOLDS`` for each threshold).
+    """
+
+    checks = _check_boundaries(post, summary)
+    checks += check_sampler_output(sampler, savepath, summary['lnZ_err'])
+    if post.waic().warning:
+        checks.append(
+            make_check(
+                'warn',
+                'waic_unreliable',
+                'WAIC is unreliable here (posterior variance of the log-likelihood > 0.4 '
+                'for some channels); prefer LOO',
+            )
+        )
+    if post.loo(scale='log', pointwise=False).warning:
+        checks.append(
+            make_check(
+                'warn',
+                'loo_unreliable',
+                'PSIS-LOO is unreliable here (Pareto k too large for some channels); '
+                'treat LOO comparisons with care',
+            )
+        )
+    checks += _check_fit_quality(post, summary)
+    checks += check_power_likelihood([post])
 
     return checks

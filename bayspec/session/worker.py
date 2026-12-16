@@ -26,6 +26,9 @@ def run_job(job_dir):
 
     Returns:
         ``{'summary', 'checks'}`` as written to ``summary.json``.
+
+    Raises:
+        ValueError: If ``emcee`` start values fall outside the prior support.
     """
 
     from ..infer import BayesInfer

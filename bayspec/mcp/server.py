@@ -10,22 +10,33 @@ schema from them; the rest of bayspec stays untyped.
 """
 
 import os
+from types import MappingProxyType
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
-from ..model.local import local_models
-from ..session import Session, list_skill_topics, read_skill
-from ..session.build import resolve_path, resolve_workdir
-from ..session.data import inspect_files
-from ..session.model import describe_model, list_local_models, list_prior_names
+from ..session import (
+    Session,
+    describe_local_model,
+    inspect_files,
+    list_local_models,
+    list_prior_names,
+    list_skill_topics,
+    make_check,
+    read_skill,
+    resolve_path,
+    resolve_workdir,
+)
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITING = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
 DESTRUCTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
 TOOL_PREFIX = 'bayspec_'
+
+# session operations whose tool name is not the prefixed operation name
+_TOOL_NAMES = MappingProxyType({'status': 'get_session'})
 
 
 class _SessionHolder:
@@ -65,7 +76,11 @@ class _SessionHolder:
         return new_session
 
     def require(self):
-        """Return the open session, or refuse with a pointer to ``open_session``."""
+        """Return the open session, or refuse with a pointer to ``open_session``.
+
+        Raises:
+            ToolError: If no session is currently open.
+        """
 
         if self.session is None:
             reason = 'no open session'
@@ -78,14 +93,10 @@ class _SessionHolder:
         return self.session
 
 
-def _envelope(result):
+def _build_envelope(result):
     """Wrap a plain result in the standard envelope."""
 
     return {'result': result, 'checks': [], 'next': [], 'files': []}
-
-
-# session operations whose tool name is not the prefixed operation name
-_TOOL_NAMES = {'status': 'get_session'}
 
 
 def _prefix_next(envelope):
@@ -96,7 +107,7 @@ def _prefix_next(envelope):
     return {**envelope, 'next': names}
 
 
-def _with_image(envelope):
+def _attach_image(envelope):
     """Return ``[envelope, Image]`` when the envelope lists a PNG, else the envelope."""
 
     pngs = [f for f in envelope['files'] if f.endswith('.png')]
@@ -107,24 +118,24 @@ def _with_image(envelope):
 
 
 def _add_plot(envelope, draw):
-    """Add a figure's files to ``envelope``; a plot failure becomes a ``plot_failed`` warning.
+    """Add a figure's files to ``envelope``, warning on failure.
 
     The operation behind ``envelope`` has already been committed, so a
-    failing plot must not turn it into an error.
+    failing plot emits a ``plot_failed`` warning instead of an error.
     """
 
     try:
         figure = draw()
     except Exception as exc:
         message = f'the step succeeded but its plot failed: {exc}'
-        envelope['checks'].append({'level': 'warn', 'code': 'plot_failed', 'message': message})
+        envelope['checks'].append(make_check('warn', 'plot_failed', message))
         return envelope
     envelope['files'] += figure['files']
 
     return envelope
 
 
-def explain_error(exc: Exception) -> dict[str, str | None]:
+def explain_error(exc):
     """Turn an exception into a short actionable message without a traceback.
 
     Args:
@@ -238,14 +249,14 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
     def bayspec_get_capabilities() -> Any:
         """Report installed samplers, plotting backends, CPU count and bayspec version."""
 
-        return _call(lambda: _envelope(Session.capabilities()))
+        return _call(lambda: _build_envelope(Session.capabilities()))
 
     @tool(READ_ONLY)
     def bayspec_get_guide(topic: str = 'protocol') -> Any:
         """Return one section of the bayspec working guide (e.g. 'protocol')."""
 
         return _call(
-            lambda: _envelope(
+            lambda: _build_envelope(
                 {'topic': topic, 'topics': list_skill_topics(), 'text': read_skill(topic)}
             )
         )
@@ -276,7 +287,7 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
 
             base = holder.root_dir if holder.root_dir is not None else os.getcwd()
             resolved = resolve_path(path, base, holder.root_dir, allow_row=True)
-            return _envelope(inspect_files(resolved))
+            return _build_envelope(inspect_files(resolved))
 
         return _call(inspect)
 
@@ -332,7 +343,7 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
     def bayspec_describe_data(name: str) -> Any:
         """Summarise a data container or unit (noticed channels, counts, exposure) with a plot."""
 
-        return _with_image(_call(holder.require().describe_data, name))
+        return _attach_image(_call(holder.require().describe_data, name))
 
     # ---- models ----
 
@@ -340,13 +351,13 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
     def bayspec_list_models(kind: str | None = None, keyword: str | None = None) -> Any:
         """List bayspec's local models; kind is 'add', 'mul' or 'math', keyword filters names."""
 
-        return _call(lambda: _envelope(list_local_models(kind, keyword)))
+        return _call(lambda: _build_envelope(list_local_models(kind, keyword)))
 
     @tool(READ_ONLY)
     def bayspec_list_priors() -> Any:
         """List prior distributions usable in update_params, e.g. unif, norm, truncnorm."""
 
-        return _call(lambda: _envelope(list_prior_names()))
+        return _call(lambda: _build_envelope(list_prior_names()))
 
     @tool(READ_ONLY)
     def bayspec_describe_model(name: str) -> Any:
@@ -358,13 +369,14 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
         if holder.session is not None:
             return _call(holder.session.describe_model, name)
 
-        def describe_local_model():
+        def describe_standalone():
 
-            if name not in local_models:
-                raise ValueError(f'unknown model {name!r}; call {TOOL_PREFIX}list_models')
-            return _envelope(describe_model(local_models[name]()))
+            try:
+                return _build_envelope(describe_local_model(name))
+            except ValueError:
+                raise ValueError(f'unknown model {name!r}; call {TOOL_PREFIX}list_models') from None
 
-        return _call(describe_local_model)
+        return _call(describe_standalone)
 
     @tool(WRITING)
     def bayspec_build_model(name: str, expr: str) -> Any:
@@ -427,7 +439,7 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
             result_name = fitted['result']['name']
             return _add_plot(fitted, lambda: session.plot(result_name, kind='spectrum', style='CE'))
 
-        return _with_image(_call(fit_and_plot))
+        return _attach_image(_call(fit_and_plot))
 
     # ---- sampling ----
 
@@ -478,8 +490,8 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
 
         A finished job is registered as a posterior result and its corner
         plot is shown inline (none when its name was taken meanwhile); relay
-        every warn. While it runs, tell the user
-        the elapsed time and check again later rather than in a tight loop.
+        every warn. While it runs, tell the user the elapsed time and check
+        again later rather than in a tight loop.
         """
 
         session = holder.require()
@@ -491,7 +503,7 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
                 return report
             return _add_plot(report, lambda: session.plot(job_id, kind='corner', style='default'))
 
-        return _with_image(_call(check_and_plot))
+        return _attach_image(_call(check_and_plot))
 
     @tool(WRITING)
     def bayspec_list_jobs() -> Any:
@@ -515,7 +527,7 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
         AICc, BIC and stat/dof. Relay every warn verbatim.
         """
 
-        return _with_image(_call(holder.require().summarize_posterior, name))
+        return _attach_image(_call(holder.require().summarize_posterior, name))
 
     @tool(READ_ONLY)
     def bayspec_compare_models(names: list[str], criterion: str = 'WAIC') -> Any:
@@ -588,7 +600,7 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
         'corner' (style default) a posterior result.
         """
 
-        return _with_image(_call(holder.require().plot, target, kind=kind, style=style))
+        return _attach_image(_call(holder.require().plot, target, kind=kind, style=style))
 
     # ---- export ----
 

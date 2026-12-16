@@ -24,29 +24,31 @@ _BASE_IMPORTS = ('BayesInfer', 'Data', 'DataUnit', 'MaxLikeFit')
 _SCRIPT_NAMES = ('savepath', 'start_values', 'par', 'value', 'print')
 
 
-def _session_names(spec):
+def _collect_session_names(spec):
     """Return every object name of a snapshot, in snapshot order."""
 
     return [*spec['data_units'], *spec['data'], *spec['models'], *spec['results']]
 
 
-def _model_kinds(spec):
-    """Return the sorted local model kinds that model expressions instantiate."""
+def _collect_model_names(spec):
+    """Return the sorted local model names that model expressions instantiate."""
 
-    kinds = set()
+    model_names = set()
     for entry in spec['models'].values():
         names = {
-            n.id for n in ast.walk(ast.parse(entry['expr'], mode='eval')) if isinstance(n, ast.Name)
+            node.id
+            for node in ast.walk(ast.parse(entry['expr'], mode='eval'))
+            if isinstance(node, ast.Name)
         }
-        kinds |= names - set(spec['models'])
+        model_names |= names - set(spec['models'])
 
-    return sorted(kinds)
+    return sorted(model_names)
 
 
-def _prior_names(spec):
+def _collect_prior_names(spec):
     """Return the sorted prior names used by parameter settings."""
 
-    return sorted({s['prior']['name'] for s in spec['params'].values() if 'prior' in s})
+    return sorted({state['prior']['name'] for state in spec['params'].values() if 'prior' in state})
 
 
 def _make_variables(spec, reserved):
@@ -58,7 +60,7 @@ def _make_variables(spec, reserved):
 
     taken = set(reserved)
     variables = {}
-    for name in _session_names(spec):
+    for name in _collect_session_names(spec):
         var = name
         while var in taken or keyword.iskeyword(var):
             var += '_'
@@ -69,7 +71,7 @@ def _make_variables(spec, reserved):
 
 
 class _ExprWriter(ast.NodeTransformer):
-    """Rewrite a model expression: session models become variables, kinds become calls."""
+    """Rewrite a model expression into session variables and local model calls."""
 
     def __init__(self, variables, models):
 
@@ -84,7 +86,7 @@ class _ExprWriter(ast.NodeTransformer):
         return ast.Call(func=ast.Name(id=node.id, ctx=ast.Load()), args=[], keywords=[])
 
 
-def _par_ref(address, variables):
+def _format_param_ref(address, variables):
     """Return the Python expression that reaches the parameter at ``address``."""
 
     kind, name, component, label = parse_address(address)
@@ -94,7 +96,7 @@ def _par_ref(address, variables):
     return f'{variables[name]}.pdicts[{component!r}][{label!r}]'
 
 
-def _unit_lines(var, entry):
+def _build_unit_lines(var, entry):
 
     lines = [f'{var} = DataUnit(']
     lines += [f'    {key}={entry[key]!r},' for key in _UNIT_KEYS if entry.get(key) is not None]
@@ -105,7 +107,7 @@ def _unit_lines(var, entry):
     return lines
 
 
-def _start_lines(spec, variables):
+def _build_start_lines(spec, variables):
     """Return lines that record every parameter value once the settings are applied."""
 
     owners = [f'*{variables[name]}.pdicts.values()' for name in spec['models']]
@@ -120,7 +122,7 @@ def _start_lines(spec, variables):
     ]
 
 
-def _fit_lines(name, entry, spec, variables, restore, addresses=None):
+def _build_fit_lines(name, entry, spec, variables, restore, addresses=None):
     """Return the lines of one saved result: a maxlike fit or a sampling run.
 
     A sampling run's start values for parameters not in ``addresses`` (a
@@ -129,7 +131,9 @@ def _fit_lines(name, entry, spec, variables, restore, addresses=None):
 
     lines = ['for par, value in start_values:', '    par.val = value'] if restore else []
     pairs = spec['infers'][entry['infer']]['pairs']
-    pair_text = ', '.join(f'({variables[d]}, {variables[m]})' for d, m in pairs)
+    pair_text = ', '.join(
+        f'({variables[data_name]}, {variables[model_name]})' for data_name, model_name in pairs
+    )
     var, target = variables[name], f'savepath + {"/" + name!r}'
     if entry['kind'] == 'maxlike':
         lines.append(f'{var} = MaxLikeFit([{pair_text}]).{entry["method"]}(savepath={target})')
@@ -140,7 +144,7 @@ def _fit_lines(name, entry, spec, variables, restore, addresses=None):
         if addresses is not None and address not in addresses:
             lines.append(f'# start value of {address} skipped: the parameter no longer exists')
             continue
-        lines.append(f'{_par_ref(address, variables)}.val = {value!r}')
+        lines.append(f'{_format_param_ref(address, variables)}.val = {value!r}')
     lines.append(f'{var} = BayesInfer([{pair_text}]).{entry["sampler"]}(')
     lines += [f'    {key}={value!r},' for key, value in entry['settings'].items()]
     lines += [f'    savepath={target},', f'    random_seed={entry["seed"]!r},', ')']
@@ -159,7 +163,7 @@ def _needs_main_guard(spec):
     )
 
 
-def _setting_lines(spec, variables):
+def _build_setting_lines(spec, variables):
     """Return config, link and parameter lines in the session's rebuild order."""
 
     lines = []
@@ -167,12 +171,12 @@ def _setting_lines(spec, variables):
         _, name, component, label = parse_address(address)
         lines.append(f'{variables[name]}.mdicts[{component!r}].config[{label!r}].val = {value!r}')
     for group in spec['links']:
-        first = _par_ref(group[0], variables)
-        lines += [f'{first}.link({_par_ref(other, variables)})' for other in group[1:]]
+        first = _format_param_ref(group[0], variables)
+        lines += [f'{first}.link({_format_param_ref(other, variables)})' for other in group[1:]]
     for address, state in spec['params'].items():
-        ref = _par_ref(address, variables)
+        ref = _format_param_ref(address, variables)
         if 'prior' in state:
-            args = ', '.join(repr(a) for a in state['prior'].get('args') or [])
+            args = ', '.join(repr(arg) for arg in state['prior'].get('args') or [])
             lines.append(f'{ref}.prior = {state["prior"]["name"]}({args})')
         if 'value' in state:
             lines.append(f'{ref}.val = {state["value"]!r}')
@@ -201,33 +205,36 @@ def spec_to_script(spec, savepath=SAVEPATH_TOKEN, addresses=None):
     """
 
     validate_spec(spec)
-    kinds, priors = _model_kinds(spec), _prior_names(spec)
-    kinds_of_results = {entry['kind'] for entry in spec['results'].values()}
+    model_names, priors = _collect_model_names(spec), _collect_prior_names(spec)
+    result_kinds = {entry['kind'] for entry in spec['results'].values()}
     needed = (
-        'posterior' in kinds_of_results,
+        'posterior' in result_kinds,
         spec['data'],
         spec['data_units'],
-        'maxlike' in kinds_of_results,
+        'maxlike' in result_kinds,
     )
     used = [name for name, need in zip(_BASE_IMPORTS, needed, strict=True) if need]
-    reserved = {*used, *kinds, *priors, *_SCRIPT_NAMES}
+    reserved = {*used, *model_names, *priors, *_SCRIPT_NAMES}
     variables = _make_variables(spec, reserved)
 
     blocks = []
     imports = [f'from bayspec import {", ".join(used)}'] if used else []
-    if kinds:
-        imports.append(f'from bayspec.model.local import {", ".join(kinds)}')
+    if model_names:
+        imports.append(f'from bayspec.model.local import {", ".join(model_names)}')
     if priors:
         imports.append(f'from bayspec.util.prior import {", ".join(priors)}')
     blocks.append(imports)
     if spec['results']:
         blocks.append([f'savepath = {savepath!r}'])
 
-    blocks += [_unit_lines(variables[name], entry) for name, entry in spec['data_units'].items()]
+    blocks += [
+        _build_unit_lines(variables[name], entry) for name, entry in spec['data_units'].items()
+    ]
     if spec['data']:
         blocks.append(
             [
-                f'{variables[name]} = Data([{", ".join(f"({u!r}, {variables[u]})" for u in units)}])'
+                f'{variables[name]} = Data('
+                f'[{", ".join(f"({unit!r}, {variables[unit]})" for unit in units)}])'
                 for name, units in spec['data'].items()
             ]
         )
@@ -238,16 +245,16 @@ def spec_to_script(spec, savepath=SAVEPATH_TOKEN, addresses=None):
             tree = writer.visit(ast.parse(entry['expr'], mode='eval'))
             lines.append(f'{variables[name]} = {ast.unparse(tree)}')
         blocks.append(lines)
-    settings = _setting_lines(spec, variables)
+    settings = _build_setting_lines(spec, variables)
     if settings:
         blocks.append(settings)
 
     several = len(spec['results']) > 1
     if several:
-        blocks.append(_start_lines(spec, variables))
+        blocks.append(_build_start_lines(spec, variables))
     for i, (name, entry) in enumerate(spec['results'].items()):
         restore = several and i > 0
-        blocks.append(_fit_lines(name, entry, spec, variables, restore, addresses))
+        blocks.append(_build_fit_lines(name, entry, spec, variables, restore, addresses))
 
     text = [block for block in blocks if block]
     if not _needs_main_guard(spec):

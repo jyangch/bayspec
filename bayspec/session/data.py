@@ -25,25 +25,6 @@ _RESPONSE_KEYS = ('rsp', 'rmf', 'arf')
 _ENTRY_KEYS = ('src', 'bkg', 'rmf', 'arf', 'rsp', 'stat', 'notc', 'grpg', 'rebn', 'time', 'weight')
 
 
-def read_poisserr(path):
-    """Read the ``POISSERR`` keyword of a spectrum file.
-
-    Args:
-        path: Spectrum file, optionally with a ``":ii"`` row suffix.
-
-    Returns:
-        ``True`` or ``False`` as the SPECTRUM header states, ``None`` when
-        the file has no SPECTRUM extension or no ``POISSERR`` keyword.
-    """
-
-    with fits.open(split_row_suffix(path)[0]) as hdul:
-        if 'SPECTRUM' not in [hdu.name for hdu in hdul]:
-            return None
-        value = hdul['SPECTRUM'].header.get('POISSERR')
-
-    return None if value is None else bool(value)
-
-
 def split_row_suffix(path):
     """Split bayspec's ``"path:ii"`` row suffix off a file path.
 
@@ -65,6 +46,25 @@ def split_row_suffix(path):
     return os.path.join(head, match.group(1)), int(match.group(2))
 
 
+def read_poisserr(path):
+    """Read the ``POISSERR`` keyword of a spectrum file.
+
+    Args:
+        path: Spectrum file, optionally with a ``":ii"`` row suffix.
+
+    Returns:
+        ``True`` or ``False`` as the SPECTRUM header states, ``None`` when
+        the file has no SPECTRUM extension or no ``POISSERR`` keyword.
+    """
+
+    with fits.open(split_row_suffix(path)[0]) as hdul:
+        if 'SPECTRUM' not in [hdu.name for hdu in hdul]:
+            return None
+        value = hdul['SPECTRUM'].header.get('POISSERR')
+
+    return None if value is None else bool(value)
+
+
 def split_fits_ext(path):
     """Return ``(root, ext)`` of a FITS path, looking through a compression suffix.
 
@@ -79,7 +79,10 @@ def split_fits_ext(path):
 
 
 def list_extvers(path, key):
-    """Return the ``EXTVER`` of each matrix (``rsp``, ``rmf``) or ``SPECRESP`` (``arf``) HDU."""
+    """Return each matrix or ``SPECRESP`` HDU's ``EXTVER`` value.
+
+    Inspects matrix extensions for ``rsp``/``rmf`` and ``SPECRESP`` for ``arf``.
+    """
 
     names = ('SPECRESP',) if key == 'arf' else _MATRIX_EXTS
     with fits.open(path) as hdul:
@@ -87,7 +90,7 @@ def list_extvers(path, key):
 
 
 def check_extvers(entry):
-    """Refuse a type II response row (``"path:ii"``) that names no extension of the file.
+    """Refuse a type II response suffix whose ``EXTVER`` does not exist.
 
     The ``:ii`` of a response is the 1-based ``EXTVER`` of its matrix,
     unlike the 0-based row of a type II spectrum.
@@ -111,7 +114,7 @@ def check_extvers(entry):
             )
 
 
-def _header_value(hdul, key):
+def _read_header_value(hdul, key):
     """Return the first non-empty header value of ``key`` across all HDUs."""
 
     for hdu in hdul:
@@ -161,8 +164,8 @@ def _describe_file(path):
         row = {
             'path': path,
             'role': 'unknown',
-            'telescope': _header_value(hdul, 'TELESCOP'),
-            'instrument': _header_value(hdul, 'INSTRUME'),
+            'telescope': _read_header_value(hdul, 'TELESCOP'),
+            'instrument': _read_header_value(hdul, 'INSTRUME'),
             'exposure': None,
             'channels': None,
             'rows': None,
@@ -202,12 +205,12 @@ def _is_type2(row):
     return split_fits_ext(row['path'])[1].endswith('2')
 
 
-def _stem(path):
+def _extract_stem(path):
 
     return os.path.basename(split_fits_ext(path)[0])
 
 
-def _linked_path(folder, name):
+def _resolve_linked_path(folder, name):
     """Return the normalized path an OGIP keyword names, keeping a ``:ii`` row suffix."""
 
     path, row = split_row_suffix(os.path.join(folder, name))
@@ -216,8 +219,8 @@ def _linked_path(folder, name):
     return path if row is None else f'{path}:{row}'
 
 
-def _role_of(path, roles):
-    """Return the inspected role of ``path``, reading the file when it was not inspected."""
+def _identify_role(path, roles):
+    """Return the role of ``path``, inspecting the file when not cached."""
 
     path = split_row_suffix(path)[0]
     if path in roles:
@@ -241,11 +244,11 @@ def _pair_group(src, rows):
     folder = os.path.dirname(src['path'])
 
     roles = {row['path']: row['role'] for row in rows}
-    response = _linked_path(folder, src['respfile']) if src['respfile'] else None
-    is_rmf = src['ancrfile'] or (response is not None and _role_of(response, roles) == 'rmf')
+    response = _resolve_linked_path(folder, src['respfile']) if src['respfile'] else None
+    is_rmf = src['ancrfile'] or (response is not None and _identify_role(response, roles) == 'rmf')
     linked = {'bkg': src['backfile'], 'arf': src['ancrfile']}
     linked['rmf' if is_rmf else 'rsp'] = src['respfile']
-    linked = {k: _linked_path(folder, v) for k, v in linked.items() if v}
+    linked = {k: _resolve_linked_path(folder, v) for k, v in linked.items() if v}
     if linked and all(os.path.exists(split_row_suffix(v)[0]) for v in linked.values()):
         group.update(linked)
         group['basis'] = 'ogip'
@@ -253,7 +256,7 @@ def _pair_group(src, rows):
 
     for row in rows:
         same_dir = os.path.dirname(row['path']) == folder
-        if not same_dir or _stem(row['path']) != _stem(src['path']):
+        if not same_dir or _extract_stem(row['path']) != _extract_stem(src['path']):
             continue
         if _is_type2(row) != _is_type2(src) or row['role'] not in ('bkg', 'rsp', 'rmf', 'arf'):
             continue
@@ -305,7 +308,7 @@ def inspect_files(path):
 
     rows = [row for row in (_describe_file(c) for c in candidates) if row is not None]
     backfiles = {
-        split_row_suffix(_linked_path(os.path.dirname(row['path']), row['backfile']))[0]
+        split_row_suffix(_resolve_linked_path(os.path.dirname(row['path']), row['backfile']))[0]
         for row in rows
         if row['role'] == 'src' and row['backfile']
     }

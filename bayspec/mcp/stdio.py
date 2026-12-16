@@ -20,8 +20,8 @@ from mcp.server.stdio import stdio_server
 def isolate_stdout():
     """Reserve the process stdout for MCP and send everything else to stderr.
 
-    Call this first thing in the server process, before importing bayspec
-    or any library that may print.
+    Call this before importing the MCP server or any library that may print
+    to fd 1.
 
     Returns:
         A new descriptor for the original stdout. It is not inherited by

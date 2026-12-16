@@ -64,10 +64,10 @@ def job_dir_of(workdir, job_id):
 def write_json(path, obj):
     """Write ``obj`` as JSON to ``path`` atomically."""
 
-    tmp = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
-    with open(tmp, 'w') as f:
+    tmp_path = f'{path}.{os.getpid()}.{threading.get_ident()}.tmp'
+    with open(tmp_path, 'w') as f:
         json.dump(obj, f, indent=4)
-    os.replace(tmp, path)
+    os.replace(tmp_path, path)
 
 
 def read_json(path):
@@ -145,7 +145,7 @@ def now_iso():
 
 
 @contextlib.contextmanager
-def _locked_status(job_dir):
+def _lock_status(job_dir):
     """Hold the status lock of ``job_dir`` for this thread and for other processes."""
 
     with _STATUS_LOCK, open(os.path.join(job_dir, 'status.lock'), 'a') as handle:
@@ -163,7 +163,7 @@ def update_status(job_dir, **fields):
     holds ``status.lock``; neither can lose the other's update.
     """
 
-    with _locked_status(job_dir):
+    with _lock_status(job_dir):
         status = read_raw_status(job_dir) or {}
         status.update(fields, updated=now_iso())
         write_json(os.path.join(job_dir, 'status.json'), status)
@@ -178,7 +178,7 @@ def claim_job(job_dir, pid):
         Whether the job still runs and now belongs to ``pid``.
     """
 
-    with _locked_status(job_dir):
+    with _lock_status(job_dir):
         status = read_raw_status(job_dir) or {}
         if status.get('state') != 'running':
             return False
@@ -188,7 +188,7 @@ def claim_job(job_dir, pid):
     return True
 
 
-def _seconds_since(stamp):
+def _elapsed_seconds_since(stamp):
     """Return the seconds since an ISO-8601 time stamp, or infinity without one."""
 
     if stamp is None:
@@ -266,7 +266,9 @@ def spawn_worker(job_dir):
     import bayspec
 
     package_parent = os.path.dirname(os.path.dirname(os.path.abspath(bayspec.__file__)))
-    paths = [package_parent] + [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p]
+    paths = [package_parent] + [
+        entry for entry in os.environ.get('PYTHONPATH', '').split(os.pathsep) if entry
+    ]
     env = {**os.environ, 'PYTHONPATH': os.pathsep.join(paths), 'MPLBACKEND': 'Agg'}
     update_status(
         job_dir, state='running', phase='starting', started=now_iso(), pid=None, error=None
@@ -280,7 +282,7 @@ def spawn_worker(job_dir):
             start_new_session=True,
             env=env,
         )
-    with _locked_status(job_dir):
+    with _lock_status(job_dir):
         status = read_raw_status(job_dir)
         if status['state'] == 'running' and status.get('pid') is None:
             status.update(pid=process.pid, updated=now_iso())
@@ -305,7 +307,7 @@ def read_status(job_dir):
     if status['state'] != 'running':
         return status
     pid = status.get('pid')
-    if pid is None and _seconds_since(status.get('started')) < _START_GRACE_S:
+    if pid is None and _elapsed_seconds_since(status.get('started')) < _START_GRACE_S:
         return status
     if pid is not None and is_worker(pid, job_dir):
         return status
@@ -320,6 +322,13 @@ def read_status(job_dir):
         status = update_status(job_dir, state='failed', error=error)
 
     return status
+
+
+def _signal_group(pid, signum):
+    """Send ``signum`` to the process group led by ``pid``, ignoring a gone group."""
+
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pid, signum)
 
 
 def cancel(job_dir):
@@ -348,13 +357,6 @@ def cancel(job_dir):
             break
 
     return update_status(job_dir, state='cancelled')
-
-
-def _signal_group(pid, signum):
-    """Send ``signum`` to the process group led by ``pid``, ignoring a gone group."""
-
-    with contextlib.suppress(ProcessLookupError, PermissionError):
-        os.killpg(pid, signum)
 
 
 def read_log_tail(job_dir, nline=20):

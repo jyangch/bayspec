@@ -16,7 +16,6 @@ Working directory layout::
 """
 
 import copy
-from datetime import datetime, timezone
 import fcntl
 import importlib.util
 import json
@@ -32,7 +31,6 @@ import numpy as np
 from ..__info__ import __version__
 from ..data import DataUnit
 from ..infer import BayesInfer, Infer, MaxLikeFit
-from ..model.local import local_models
 from ..util.plot import _CTS_STYLES, _FIT_STYLES, _MODEL_STYLES, Plot
 from . import infer as infer_ops, job, result as result_ops
 from .build import FILE_KEYS, build_objects, resolve_path, resolve_workdir, verify_files
@@ -48,6 +46,7 @@ from .model import (
     apply_links,
     canonical_address,
     check_replaced_links,
+    describe_local_model,
     describe_model,
     expr_names,
     list_cfg_owners,
@@ -76,19 +75,6 @@ from .snapshot import (
     validate_spec,
 )
 
-_KIND_KEYS = ('data_units', 'data', 'models', 'infers')
-_NAME_KINDS = (*_KIND_KEYS, 'results')
-_PLOT_STYLES = MappingProxyType(
-    {
-        'data': _CTS_STYLES,
-        'spectrum': _FIT_STYLES,
-        'model': _MODEL_STYLES,
-        'corner': ('default',),
-    }
-)
-_BARE_MODEL_RANGE = (1.0, 1e4)  # keV, grid for a model drawn without data
-_MIN_ENERGY = 1e-10  # keV, grid start when a response has no positive channel edge
-
 
 class Session:
     """A fitting session bound to one working directory.
@@ -99,6 +85,19 @@ class Session:
     records to relay (see :mod:`bayspec.session.check`), suggested next
     operations, and files written.
     """
+
+    _KIND_KEYS = ('data_units', 'data', 'models', 'infers')
+    _NAME_KINDS = (*_KIND_KEYS, 'results')
+    _PLOT_STYLES = MappingProxyType(
+        {
+            'data': _CTS_STYLES,
+            'spectrum': _FIT_STYLES,
+            'model': _MODEL_STYLES,
+            'corner': ('default',),
+        }
+    )
+    _BARE_MODEL_RANGE = (1.0, 1e4)  # keV, grid for a model drawn without data
+    _MIN_ENERGY = 1e-10  # keV, grid start when a response has no positive channel edge
 
     _NEXT = MappingProxyType(
         {
@@ -143,6 +142,437 @@ class Session:
         self._objects = build_objects(self._spec)
         self._results = {}
         self._problems = {}
+
+    # ---- core internal helpers ----
+
+    def _find_file_problems(self, spec):
+        """Return ``{unit: message}`` for data units that cannot be rebuilt as saved.
+
+        A unit has a problem when a file is missing or changed, or when its
+        statistic is blocked for its inputs (``cstat`` without a background).
+        """
+
+        problems = {}
+        for name, entry in spec['data_units'].items():
+            try:
+                verify_files(name, entry)
+            except ValueError as exc:
+                problems[name] = str(exc)
+                continue
+            blocks = [c['message'] for c in check_statistic(entry) if c['level'] == 'block']
+            if blocks:
+                problems[name] = f'data unit {name!r}: ' + '; '.join(blocks)
+
+        return problems
+
+    def _check_spec_paths(self, spec):
+        """Make every data path of ``spec`` absolute, inside the root directory.
+
+        A relative path is taken from the workdir and stored resolved, so
+        the files read are the ones checked against the root, whatever the
+        current directory.
+
+        Raises:
+            ValueError: If a data path leaves the root directory.
+        """
+
+        for entry in spec['data_units'].values():
+            for key in FILE_KEYS:
+                if entry.get(key):
+                    entry[key] = resolve_path(
+                        entry[key], self._workdir, self._root_dir, must_exist=False, allow_row=True
+                    )
+
+    def _check_result_paths(self, spec):
+        """Require the sampler files of an imported posterior result inside this session.
+
+        Only ``import_spec`` checks this; a session folder moved as a whole
+        still opens, and its posterior results report missing files when read.
+        """
+
+        workdir = os.path.realpath(self._workdir)
+        for name, entry in spec['results'].items():
+            if entry['kind'] != 'posterior':
+                continue
+            if not os.path.isabs(entry['savepath']):
+                raise ValueError(
+                    f'result {name!r}: sampler files {entry["savepath"]} should be an absolute path'
+                )
+            savepath = os.path.realpath(entry['savepath'])
+            if os.path.commonpath([savepath, workdir]) != workdir:
+                raise ValueError(
+                    f'result {name!r}: sampler files {entry["savepath"]} should be inside '
+                    f'the session folder {self._workdir}'
+                )
+
+    def _require_healthy(self):
+        """Refuse a step while data files of the session are missing or changed.
+
+        Raises:
+            ValueError: Naming each broken data unit and how to repair it.
+        """
+
+        if self._problems:
+            raise ValueError(
+                'session needs repair before this step: '
+                + '; '.join(self._problems.values())
+                + '. Re-add each listed data unit with add_data_unit at its new path, '
+                'or delete it'
+            )
+
+    @staticmethod
+    def _strip_units(spec, broken):
+        """Return a copy of ``spec`` without ``broken`` data units and dependents."""
+
+        trial = copy.deepcopy(spec)
+        for unit in broken:
+            del trial['data_units'][unit]
+        trial['data'] = {d: u for d, u in trial['data'].items() if not set(u) & set(broken)}
+        trial['infers'] = {
+            i: e
+            for i, e in trial['infers'].items()
+            if all(d in trial['data'] for d, _ in e['pairs'])
+        }
+        trial['params'] = {
+            a: s for a, s in trial['params'].items() if parse_address(a)[1] not in broken
+        }
+        trial['links'] = [
+            g for g in trial['links'] if all(parse_address(a)[1] not in broken for a in g)
+        ]
+
+        return trial
+
+    def _save(self, spec):
+        """Write ``spec`` to ``session.json`` atomically.
+
+        Raises:
+            ValueError: If ``spec`` holds a value that is not plain JSON;
+                ``session.json`` is then left as it was.
+        """
+
+        try:
+            text = json.dumps(spec, indent=4, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f'session state should hold plain JSON values only: {exc}') from None
+        path = os.path.join(self._workdir, 'session.json')
+        tmp_path = path + '.tmp'
+        with open(tmp_path, 'w') as f:
+            f.write(text)
+        os.replace(tmp_path, path)
+
+    def _log(self, op, args):
+        """Append one entry to ``history.jsonl``."""
+
+        entry = {'time': job.now_iso(), 'op': op, 'args': args}
+        with open(os.path.join(self._workdir, 'history.jsonl'), 'a') as f:
+            f.write(json.dumps(entry, default=str) + '\n')
+
+    def _commit(self, op, args, candidate):
+        """Rebuild from ``candidate``, persist it, then swap it in.
+
+        Nothing live changes until ``session.json`` holds the candidate, so
+        a candidate that cannot be built or written leaves memory and disk
+        as they were.
+
+        While the session is under repair (data files missing or changed at
+        open), a candidate that still has broken units is saved after a
+        trial build of everything those units do not touch; the first
+        candidate without them is rebuilt in full and ends the repair.
+
+        Returns:
+            The live objects after the commit.
+
+        Raises:
+            ValueError: If the candidate cannot be built or is not plain JSON.
+        """
+
+        problems = self._find_file_problems(candidate) if self._problems else {}
+        if problems:
+            build_objects(self._strip_units(candidate, problems))
+            objects = self._objects
+        else:
+            objects = build_objects(candidate)
+        self._save(candidate)
+        self._spec, self._objects, self._problems = candidate, objects, problems
+        self._log(op, args)
+
+        return objects
+
+    def _build_envelope(self, op, result, checks=(), files=()):
+
+        return {
+            'result': result,
+            'checks': list(checks),
+            'next': list(self._NEXT.get(op, [])),
+            'files': list(files),
+        }
+
+    def _find_kind(self, name):
+        """Return the snapshot section holding ``name``, or ``None``."""
+
+        for kind in self._NAME_KINDS:
+            if name in self._spec[kind]:
+                return kind
+
+        return None
+
+    def _check_new_name(self, name, kind):
+        """Validate a new object name; replacing an object of the same kind is allowed.
+
+        A running or finished sampling job also holds its name, for objects
+        and maximum-likelihood results alike: it becomes a posterior result of
+        that name once registered.
+        """
+
+        check_name(name)
+        existing = self._find_kind(name)
+        if existing is not None and existing != kind:
+            raise ValueError(f'name {name!r} is already used by an object in {existing}')
+        status = job.read_raw_status(job.job_dir_of(self._workdir, name))
+        if status is not None and status['state'] in ('running', 'done'):
+            raise ValueError(f'job {name!r} is {status["state"]}; choose another name')
+
+    def _require(self, kind, name):
+        """Raise a readable error when ``name`` is not an object of ``kind``."""
+
+        if name not in self._spec[kind]:
+            known = ', '.join(self._spec[kind]) or 'none'
+            raise ValueError(f'unknown {SECTION_LABELS[kind]} {name!r}; known: {known}')
+
+    def _resolve_path(self, path, must_exist=True, allow_row=False):
+        """Resolve a user path against the workdir (see :func:`resolve_path`)."""
+
+        return resolve_path(path, self._workdir, self._root_dir, must_exist, allow_row)
+
+    def _is_posterior(self, name):
+        """Return whether ``name`` is a posterior result of the snapshot."""
+
+        entry = self._spec['results'].get(name)
+
+        return entry is not None and entry['kind'] == 'posterior'
+
+    def _build_infer(self, name):
+        """Return a fresh ``Infer`` for the named inference."""
+
+        self._require('infers', name)
+
+        return Infer(self._objects['infers'][name])
+
+    def _map_param_addresses(self, objects):
+        """Map ``id(Par)`` to its canonical address for a set of built objects."""
+
+        rows = list_param_addresses(objects['models'], objects['data_units'])
+
+        return {id(par): address for address, par in rows}
+
+    def _list_free_params(self, infer_name):
+        """Return free parameter summaries for an inference.
+
+        The list is the inference's own ``free_par``, so a linked group
+        counts once, as in sampling plans and fits.
+        """
+
+        addresses = self._map_param_addresses(self._objects)
+
+        return [
+            {'address': addresses[id(par)], 'value': par.val, 'prior': par.prior_info}
+            for par in self._build_infer(infer_name).free_par.values()
+        ]
+
+    def _require_priors(self, infer):
+        """Refuse a fit whose free parameters include one without a prior.
+
+        Raises:
+            ValueError: Naming each such parameter.
+        """
+
+        missing = [row['address'] for row in self._list_free_params(infer) if row['prior'] is None]
+        if missing:
+            verb = 'has' if len(missing) == 1 else 'have'
+            raise ValueError(
+                f'{", ".join(missing)} {verb} no prior, so it cannot be free; freeze it or give '
+                'it a prior with update_params'
+            )
+
+    def _read_jobs(self):
+        """Return ``{job_id: status}`` for every job directory, oldest first."""
+
+        root = os.path.join(self._workdir, 'jobs')
+        if not os.path.isdir(root):
+            return {}
+        found = {}
+        for job_id in sorted(os.listdir(root)):
+            job_dir = os.path.join(root, job_id)
+            if os.path.exists(os.path.join(job_dir, 'plan.json')):
+                found[job_id] = job.read_status(job_dir)
+
+        return found
+
+    def _check_stale_results(self, names):
+        """Warn when an edit reaches an inference that already has a result.
+
+        Args:
+            names: Names of the models and data units the edit reached,
+                through shared components and links included.
+        """
+
+        checks = []
+        for result_name, entry in self._spec['results'].items():
+            used = set()
+            for data_name, model_name in self._spec['infers'][entry['infer']]['pairs']:
+                used.add(model_name)
+                used.update(self._spec['data'][data_name])
+            if set(names) & used:
+                message = (
+                    f'result {result_name!r} was computed before this change; '
+                    're-run it to reflect the new settings'
+                )
+                checks.append(make_check('warn', 'result_stale', message))
+
+        return checks
+
+    def _get_posterior(self, name):
+        """Return cached ``{'analyzer', 'objects', 'addresses'}`` for a posterior."""
+
+        held = self._results.get(name)
+        if held is None:
+            entry = self._spec['results'][name]
+            job_dir = job.job_dir_of(self._workdir, entry['job'])
+            post, objects = result_ops.load_posterior(job_dir, entry)
+            addresses = job.read_plan(job_dir)['free_params']
+            held = {'analyzer': post, 'objects': objects, 'addresses': addresses}
+            self._results[name] = held
+
+        return held
+
+    def _resolve_fit_target(self, target):
+        """Return ``(infer_like, objects, infer_name)`` for an inference or fit result.
+
+        A fit result returns its analyzer, set to the best fit, with the
+        private objects it was fitted on.
+        """
+
+        if self._is_posterior(target):
+            held = self._get_posterior(target)
+            post = held['analyzer']
+            post.at_par(post.par_median)
+            return post, held['objects'], self._spec['results'][target]['infer']
+        if target in self._spec['results']:
+            if target not in self._results:
+                raise ValueError(
+                    f'result {target!r} must be re-run after restart; its summary is kept '
+                    'but its sample is not'
+                )
+            held = self._results[target]
+            analyzer = held['analyzer']
+            analyzer.at_par(analyzer.par_truth)
+            return analyzer, held['objects'], self._spec['results'][target]['infer']
+        self._require('infers', target)
+
+        return self._build_infer(target), self._objects, target
+
+    @classmethod
+    def _build_energy_grid(cls, units):
+        """Return a log grid (keV) over the response channels of ``DataUnit`` objects.
+
+        A first channel starting at 0 keV is skipped: the grid starts at the
+        lowest positive edge (``_MIN_ENERGY`` when there is none).
+        """
+
+        if not units:
+            low, high = cls._BARE_MODEL_RANGE
+        else:
+            edges = np.concatenate([np.asarray(u.rsp_chbin).ravel() for u in units])
+            positive = edges[edges > 0]
+            low = float(np.min(positive)) if positive.size else cls._MIN_ENERGY
+            high = max(float(np.max(edges)), low * 10)
+
+        return np.logspace(np.log10(low), np.log10(high), 300)
+
+    def _build_model_figure(self, target, style):
+        """Return a ``build_figure(ploter)`` callable drawing the models of ``target``."""
+
+        band = self._is_posterior(target)
+        if target in self._spec['models']:
+            entries = [(self._objects['models'][target], self._build_energy_grid([]))]
+        elif band or target in self._spec['results']:
+            # a fit result draws its own fitted copies (a maxlike analyzer is set to
+            # the best fit by _resolve_fit_target); the session objects keep the start values
+            analyzer = (
+                self._get_posterior(target)['analyzer']
+                if band
+                else self._resolve_fit_target(target)[0]
+            )
+            entries = [
+                (pair.model, self._build_energy_grid(list(pair.data.data.values())))
+                for pair in analyzer.Pair
+            ]
+        else:
+            _, objects, infer = self._resolve_fit_target(target)
+            entries = []
+            for data_name, model_name in self._spec['infers'][infer]['pairs']:
+                units = [objects['data_units'][u] for u in self._spec['data'][data_name]]
+                entries.append((objects['models'][model_name], self._build_energy_grid(units)))
+
+        def build_figure(ploter):
+
+            builder = Plot.model(ploter=ploter, style=style, post=band)
+            for model, grid in entries:
+                builder.add_model(model, E=grid)
+
+            return builder.get_fig()
+
+        return build_figure
+
+    def _render_plot(self, target, kind, style):
+        """Draw a figure and return ``(png_path, files)``."""
+
+        self._require_healthy()
+        if kind not in self._PLOT_STYLES:
+            raise ValueError(f'kind should be one of {tuple(self._PLOT_STYLES)}, got {kind!r}')
+        if style not in self._PLOT_STYLES[kind]:
+            raise ValueError(f'style for kind {kind!r} should be one of {self._PLOT_STYLES[kind]}')
+
+        if kind == 'data':
+            if target in self._spec['data_units']:
+                obj = self._objects['data_units'][target]
+            else:
+                self._require('data', target)
+                obj = self._objects['data'][target]
+            draw = Plot.dataunit if isinstance(obj, DataUnit) else Plot.data
+
+            def build_figure(ploter):
+
+                return draw(obj, ploter=ploter, style=style)
+
+        elif kind == 'spectrum':
+            analyzer = self._resolve_fit_target(target)[0]
+            at_par = 'median' if self._is_posterior(target) else None
+
+            def build_figure(ploter):
+
+                return Plot.infer(analyzer, ploter=ploter, style=style, at_par=at_par)
+
+        elif kind == 'corner':
+            if not self._is_posterior(target):
+                raise ValueError(f'a corner plot needs a posterior result, got {target!r}')
+            post = self._get_posterior(target)['analyzer']
+
+            def build_figure(ploter):
+
+                # Plot.post_corner has no 'matplotlib' backend; corner.py draws with matplotlib
+                backend = 'cornerpy' if ploter == 'matplotlib' else 'plotly'
+                return Plot.post_corner(post, ploter=backend)
+
+        else:
+            build_figure = self._build_model_figure(target, style)
+
+        stem = os.path.join(self._workdir, 'figures', f'{target}_{kind}_{style}')
+        files = render(build_figure, stem)
+
+        return stem + '.png', files
+
+    # ---- lifecycle ----
 
     @classmethod
     def open(cls, workdir, root_dir=None):
@@ -194,7 +624,7 @@ class Session:
                         'or open another folder'
                     ) from None
                 session._check_spec_paths(spec)
-                session._problems = session._file_problems(spec)
+                session._problems = session._find_file_problems(spec)
                 if not session._problems:
                     session._objects = build_objects(spec)
                 session._spec = spec
@@ -226,231 +656,12 @@ class Session:
         return bool(self._problems)
 
     def check_files(self):
-        """Return ``{unit: message}`` for data units whose files are now missing or changed.
+        """Return ``{unit: message}`` for data units with missing or changed files.
 
         The snapshot is not touched; reopen the session to enter repair mode.
         """
 
-        return self._file_problems(self._spec)
-
-    # ---- rebuild ----
-
-    def _file_problems(self, spec):
-        """Return ``{unit: message}`` for data units that cannot be rebuilt as saved.
-
-        A unit has a problem when a file is missing or changed, or when its
-        statistic is blocked for its inputs (``cstat`` without a background).
-        """
-
-        problems = {}
-        for name, entry in spec['data_units'].items():
-            try:
-                verify_files(name, entry)
-            except ValueError as exc:
-                problems[name] = str(exc)
-                continue
-            blocks = [c['message'] for c in check_statistic(entry) if c['level'] == 'block']
-            if blocks:
-                problems[name] = f'data unit {name!r}: ' + '; '.join(blocks)
-
-        return problems
-
-    def _require_healthy(self):
-        """Refuse a step while data files of the session are missing or changed.
-
-        Raises:
-            ValueError: Naming each broken data unit and how to repair it.
-        """
-
-        if self._problems:
-            raise ValueError(
-                'session needs repair before this step: '
-                + '; '.join(self._problems.values())
-                + '. Re-add each listed data unit with add_data_unit at its new path, '
-                'or delete it'
-            )
-
-    def _check_spec_paths(self, spec):
-        """Make every data path of ``spec`` absolute, inside the root directory.
-
-        A relative path is taken from the workdir and stored resolved, so
-        the files read are the ones checked against the root, whatever the
-        current directory.
-
-        Raises:
-            ValueError: If a data path leaves the root directory.
-        """
-
-        for entry in spec['data_units'].values():
-            for key in FILE_KEYS:
-                if entry.get(key):
-                    entry[key] = resolve_path(
-                        entry[key], self._workdir, self._root_dir, must_exist=False, allow_row=True
-                    )
-
-    def _check_result_paths(self, spec):
-        """Require the sampler files of an imported posterior result inside this session.
-
-        Only ``import_spec`` checks this; a session folder moved as a whole
-        still opens, and its posterior results report missing files when read.
-        """
-
-        workdir = os.path.realpath(self._workdir)
-        for name, entry in spec['results'].items():
-            if entry['kind'] != 'posterior':
-                continue
-            if not os.path.isabs(entry['savepath']):
-                raise ValueError(
-                    f'result {name!r}: sampler files {entry["savepath"]} should be an absolute path'
-                )
-            savepath = os.path.realpath(entry['savepath'])
-            if os.path.commonpath([savepath, workdir]) != workdir:
-                raise ValueError(
-                    f'result {name!r}: sampler files {entry["savepath"]} should be inside '
-                    f'the session folder {self._workdir}'
-                )
-
-    def _commit(self, op, args, candidate):
-        """Rebuild from ``candidate``, persist it, then swap it in.
-
-        Nothing live changes until ``session.json`` holds the candidate, so
-        a candidate that cannot be built or written leaves memory and disk
-        as they were.
-
-        While the session is under repair (data files missing or changed at
-        open), a candidate that still has broken units is saved after a
-        trial build of everything those units do not touch; the first
-        candidate without them is rebuilt in full and ends the repair.
-
-        Returns:
-            The live objects after the commit.
-
-        Raises:
-            ValueError: If the candidate cannot be built or is not plain JSON.
-        """
-
-        problems = self._file_problems(candidate) if self._problems else {}
-        if problems:
-            build_objects(self._without_units(candidate, problems))
-            objects = self._objects
-        else:
-            objects = build_objects(candidate)
-        self._save(candidate)
-        self._spec, self._objects, self._problems = candidate, objects, problems
-        self._log(op, args)
-
-        return objects
-
-    @staticmethod
-    def _without_units(spec, broken):
-        """Return a copy of ``spec`` without ``broken`` data units and everything using them."""
-
-        trial = copy.deepcopy(spec)
-        for unit in broken:
-            del trial['data_units'][unit]
-        trial['data'] = {d: u for d, u in trial['data'].items() if not set(u) & set(broken)}
-        trial['infers'] = {
-            i: e
-            for i, e in trial['infers'].items()
-            if all(d in trial['data'] for d, _ in e['pairs'])
-        }
-        trial['params'] = {
-            a: s for a, s in trial['params'].items() if parse_address(a)[1] not in broken
-        }
-        trial['links'] = [
-            g for g in trial['links'] if all(parse_address(a)[1] not in broken for a in g)
-        ]
-
-        return trial
-
-    def _save(self, spec):
-        """Write ``spec`` to ``session.json`` atomically.
-
-        Raises:
-            ValueError: If ``spec`` holds a value that is not plain JSON;
-                ``session.json`` is then left as it was.
-        """
-
-        try:
-            text = json.dumps(spec, indent=4, allow_nan=False)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f'session state should hold plain JSON values only: {exc}') from None
-        path = os.path.join(self._workdir, 'session.json')
-        tmp = path + '.tmp'
-        with open(tmp, 'w') as f:
-            f.write(text)
-        os.replace(tmp, path)
-
-    def _log(self, op, args):
-        """Append one entry to ``history.jsonl``."""
-
-        now = datetime.now(timezone.utc).isoformat()  # noqa: UP017 (datetime.UTC needs 3.11)
-        entry = {'time': now, 'op': op, 'args': args}
-        with open(os.path.join(self._workdir, 'history.jsonl'), 'a') as f:
-            f.write(json.dumps(entry, default=str) + '\n')
-
-    def _envelope(self, op, result, checks=(), files=()):
-
-        return {
-            'result': result,
-            'checks': list(checks),
-            'next': list(self._NEXT.get(op, [])),
-            'files': list(files),
-        }
-
-    # ---- names and paths ----
-
-    def _kind_of(self, name):
-        """Return the snapshot section holding ``name``, or ``None``."""
-
-        for kind in _NAME_KINDS:
-            if name in self._spec[kind]:
-                return kind
-
-        return None
-
-    def _check_new_name(self, name, kind):
-        """Validate a new object name; replacing an object of the same kind is allowed.
-
-        A running or finished sampling job also holds its name, for objects
-        and maximum-likelihood results alike: it becomes a posterior result of
-        that name once registered.
-        """
-
-        check_name(name)
-        existing = self._kind_of(name)
-        if existing is not None and existing != kind:
-            raise ValueError(f'name {name!r} is already used by an object in {existing}')
-        status = job.read_raw_status(job.job_dir_of(self._workdir, name))
-        if status is not None and status['state'] in ('running', 'done'):
-            raise ValueError(f'job {name!r} is {status["state"]}; choose another name')
-
-    def _require(self, kind, name):
-        """Raise a readable error when ``name`` is not an object of ``kind``."""
-
-        if name not in self._spec[kind]:
-            known = ', '.join(self._spec[kind]) or 'none'
-            raise ValueError(f'unknown {SECTION_LABELS[kind]} {name!r}; known: {known}')
-
-    def _require_priors(self, infer):
-        """Refuse a fit whose free parameters include one without a prior.
-
-        Raises:
-            ValueError: Naming each such parameter.
-        """
-
-        missing = [row['address'] for row in self._free_params(infer) if row['prior'] is None]
-        if missing:
-            verb = 'has' if len(missing) == 1 else 'have'
-            raise ValueError(
-                f'{", ".join(missing)} {verb} no prior, so it cannot be free; freeze it or give '
-                'it a prior with update_params'
-            )
-
-    def _resolve_path(self, path, must_exist=True, allow_row=False):
-        """Resolve a user path against the workdir (see :func:`resolve_path`)."""
-
-        return resolve_path(path, self._workdir, self._root_dir, must_exist, allow_row)
+        return self._find_file_problems(self._spec)
 
     # ---- read-only operations ----
 
@@ -493,14 +704,14 @@ class Session:
         result = {
             'workdir': self._workdir,
             'bayspec_version': __version__,
-            'objects': {kind: list(self._spec[kind]) for kind in _KIND_KEYS},
+            'objects': {kind: list(self._spec[kind]) for kind in self._KIND_KEYS},
             'results': list(self._spec['results']),
             'jobs': [{'job_id': j, 'state': s['state']} for j, s in self._read_jobs().items()],
             'history': history,
         }
 
         if not self._problems:
-            return self._envelope(op, result)
+            return self._build_envelope(op, result)
         checks = [
             make_check(
                 'block',
@@ -509,17 +720,17 @@ class Session:
             )
             for name, message in self._problems.items()
         ]
-        envelope = self._envelope(op, result, checks)
+        envelope = self._build_envelope(op, result, checks)
         envelope['next'] = ['add_data_unit', 'delete_object', 'import_spec']
 
         return envelope
 
     def inspect_files(self, path):
-        """Describe spectral files at ``path`` and propose pairings (see ``data.inspect_files``)."""
+        """Describe spectral files at ``path`` and propose detector pairings."""
 
         resolved = self._resolve_path(path, allow_row=True)
 
-        return self._envelope('inspect_files', inspect_files(resolved))
+        return self._build_envelope('inspect_files', inspect_files(resolved))
 
     def describe_data(self, name):
         """Summarise a data container or a single data unit."""
@@ -532,32 +743,39 @@ class Session:
             units = self._spec['data'][name]
         objects = self._objects['data_units']
         result = {u: describe_data_unit(objects[u]) for u in units}
-        files = self.plot(name, kind='data', style='CE')['files']
+        _, files = self._render_plot(name, 'data', 'CE')
 
-        return self._envelope('describe_data', result, files=files)
+        return self._build_envelope('describe_data', result, files=files)
 
     def list_models(self, kind=None, keyword=None):
         """List the local models (see ``model.list_local_models``)."""
 
-        return self._envelope('list_models', list_local_models(kind, keyword))
+        return self._build_envelope('list_models', list_local_models(kind, keyword))
 
     def list_priors(self):
         """List prior distribution names."""
 
-        return self._envelope('list_priors', list_prior_names())
+        return self._build_envelope('list_priors', list_prior_names())
 
     def describe_model(self, name):
-        """Describe a session model, or a fresh instance of a local model."""
+        """Describe a session model, or a fresh instance of a local model.
+
+        Raises:
+            ValueError: If ``name`` is neither a session model nor a local model.
+        """
 
         if name in self._spec['models']:
             self._require_healthy()
             description = describe_model(self._objects['models'][name], name)
-        elif name in local_models:
-            description = describe_model(local_models[name]())
         else:
-            raise ValueError(f'unknown model {name!r}; not a session model nor a local model')
+            try:
+                description = describe_local_model(name)
+            except ValueError:
+                raise ValueError(
+                    f'unknown model {name!r}; not a session model nor a local model'
+                ) from None
 
-        return self._envelope('describe_model', description)
+        return self._build_envelope('describe_model', description)
 
     # ---- mutating operations ----
 
@@ -622,13 +840,13 @@ class Session:
                 raise ValueError('; '.join(c['message'] for c in checks if c['level'] == 'block'))
 
             if name in self._spec['data_units']:
-                checks = checks + self._stale_result_checks({name})
+                checks = checks + self._check_stale_results({name})
             candidate = copy.deepcopy(self._spec)
             candidate['data_units'][name] = entry
             self._commit('add_data_unit', {'name': name, **files, **settings}, candidate)
             result = {'name': name, **describe_data_unit(unit)}
 
-        return self._envelope('add_data_unit', result, checks)
+        return self._build_envelope('add_data_unit', result, checks)
 
     def build_data(self, name, units):
         """Combine data units into a named data container.
@@ -636,6 +854,9 @@ class Session:
         Args:
             name: Container name.
             units: Non-empty list of data-unit names.
+
+        Raises:
+            ValueError: If ``name`` is invalid or ``units`` is empty or unknown.
         """
 
         self._require_healthy()
@@ -649,13 +870,16 @@ class Session:
             candidate['data'][name] = list(units)
             self._commit('build_data', {'name': name, 'units': list(units)}, candidate)
 
-        return self._envelope('build_data', {'name': name, 'units': list(units)})
+        return self._build_envelope('build_data', {'name': name, 'units': list(units)})
 
     def build_model(self, name, expr):
         """Build a named model from an expression such as ``'tbabs*(cpl+bb)'``.
 
         Names in ``expr`` refer to session models (shared instances) or to
         local models (new instances).
+
+        Raises:
+            ValueError: If ``name`` already exists or ``expr`` is invalid.
         """
 
         self._require_healthy()
@@ -670,7 +894,146 @@ class Session:
             objects = self._commit('build_model', {'name': name, 'expr': expr}, candidate)
             result = {'name': name, **describe_model(objects['models'][name], name)}
 
-        return self._envelope('build_model', result)
+        return self._build_envelope('build_model', result)
+
+    @staticmethod
+    def _drop_cfg_aliases(candidate, models, cfg):
+        """Remove every stored value of ``cfg`` across all model addresses."""
+
+        for address in list(candidate['cfgs']):
+            try:
+                same = resolve_cfg(models, address) is cfg
+            except ValueError:
+                continue
+            if same:
+                del candidate['cfgs'][address]
+
+    @staticmethod
+    def _filter_new_links(candidate, models, units, links):
+        """Return canonical link groups from ``links`` that are not linked already."""
+
+        new_links = []
+        for group in links:
+            canonical = list(dict.fromkeys(canonical_address(models, units, a) for a in group))
+            known = merge_link_groups(candidate['links'] + new_links)
+            if len(canonical) > 1 and not any(set(canonical) <= set(g) for g in known):
+                new_links.append(canonical)
+
+        return new_links
+
+    @staticmethod
+    def _store_linked_states(candidate, models, units, owners_before, new_links):
+        """Merge ``new_links`` into stored groups and record each group's setting.
+
+        ``Par.link`` gives the whole group the first member's value, prior
+        and frozen flag (frozen if any member was), so the members' earlier
+        settings are replaced by one setting, under the group's owner
+        address, that reproduces the live state.
+        """
+
+        groups = merge_link_groups(candidate['links'] + new_links)
+        linked = {a for g in new_links for a in g}
+        owners = list_param_owners(models, units)
+        for group in groups:
+            if not linked & set(group):
+                continue
+            pars = [resolve_param(models, units, a) for a in group]
+            for par in pars:
+                candidate['params'].pop(owners_before[id(par)], None)
+            candidate['params'][owners[id(pars[0])]] = read_param_state(pars[0])
+        candidate['links'] = groups
+
+    def _store_states(self, candidate, states):
+        """Store ``{address: state}`` under each parameter's owner address.
+
+        Owners are read from a trial build of ``candidate`` (of its healthy
+        part while the session is under repair); a parameter of a broken
+        data unit keeps its state under its own address.
+        """
+
+        spec = self._strip_units(candidate, self._problems) if self._problems else candidate
+        trial = build_objects(spec)
+        models, units = trial['models'], trial['data_units']
+        owners = list_param_owners(models, units)
+        for address, state in states.items():
+            try:
+                par = resolve_param(models, units, address)
+            except ValueError:
+                candidate['params'][address] = copy.deepcopy(state)
+                continue
+            candidate['params'][owners[id(par)]] = copy.deepcopy(state)
+
+    def _unlink(self, candidate, models, units, addresses):
+        """Take ``addresses`` out of their link groups in ``candidate``.
+
+        Each unlinked parameter, and each remaining member of its group, gets
+        a copy of the group's live setting under its new owner address, so
+        values, priors and frozen flags do not change. The rest of a group
+        stays linked.
+
+        Returns:
+            The ``Par`` of every member of an affected group.
+
+        Raises:
+            ValueError: If an address is not in any link group.
+        """
+
+        leaving = []
+        for address in addresses:
+            canonical = canonical_address(models, units, address)
+            if not any(canonical in g for g in candidate['links']):
+                raise ValueError(f'{canonical} is not linked to any parameter')
+            leaving.append(canonical)
+
+        owners = list_param_owners(models, units)
+        states, members = {}, []
+        for group in candidate['links']:
+            if not set(group) & set(leaving):
+                continue
+            pars = [resolve_param(models, units, a) for a in group]
+            state = read_param_state(pars[0])
+            candidate['params'].pop(owners[id(pars[0])], None)
+            states.update({address: state for address in group})
+            members += pars
+        candidate['links'] = merge_link_groups(
+            [[a for a in g if a not in leaving] for g in candidate['links']]
+        )
+        self._store_states(candidate, states)
+
+        return members
+
+    @staticmethod
+    def _drop_stale_settings(candidate, models, units):
+        """Drop settings whose parameter a config change removed, with a warning.
+
+        A config such as ``vfv_peak`` swaps a component's parameter table
+        (``log$E_p$`` becomes ``log$E_c$``); settings and links that name a
+        parameter of the old table no longer apply.
+        """
+
+        def is_valid_address(address):
+
+            try:
+                resolve_param(models, units, address)
+            except ValueError:
+                return False
+            return True
+
+        stale = [a for a in candidate['params'] if not is_valid_address(a)]
+        for address in stale:
+            del candidate['params'][address]
+        kept = [g for g in candidate['links'] if all(is_valid_address(a) for a in g)]
+        stale += [a for g in candidate['links'] if g not in kept for a in g]
+        candidate['links'] = kept
+        if not stale:
+            return []
+
+        message = (
+            'the config change removed parameters, so their settings were dropped: '
+            + ', '.join(dict.fromkeys(stale))
+        )
+
+        return [make_check('warn', 'settings_dropped', message)]
 
     def update_params(self, changes, links=None, unlinks=None):
         """Change parameter values, priors, frozen flags, configs and links.
@@ -724,7 +1087,7 @@ class Session:
             if any('cfg' in change for change in changes):
                 checks.extend(self._drop_stale_settings(candidate, models, units))
 
-            new_links = self._new_link_groups(candidate, models, units, links)
+            new_links = self._filter_new_links(candidate, models, units, links)
             before = read_link_settings(models, units, new_links)
             apply_links(models, units, new_links)
             checks.extend(check_replaced_links(before, models, units, new_links))
@@ -734,175 +1097,13 @@ class Session:
             if unlinks:
                 targets += self._unlink(candidate, models, units, unlinks)
 
-            checks.extend(self._stale_result_checks(list_object_users(models, units, targets)))
+            checks.extend(self._check_stale_results(list_object_users(models, units, targets)))
             args = {'changes': changes, 'links': links, 'unlinks': unlinks}
             self._commit('update_params', args, candidate)
 
         result = {'changed': touched, 'links': new_links, 'unlinked': unlinks}
 
-        return self._envelope('update_params', result, checks)
-
-    @staticmethod
-    def _drop_cfg_aliases(candidate, models, cfg):
-        """Remove every stored value of ``cfg``, whichever model address it was stored under."""
-
-        for address in list(candidate['cfgs']):
-            try:
-                same = resolve_cfg(models, address) is cfg
-            except ValueError:
-                continue
-            if same:
-                del candidate['cfgs'][address]
-
-    @staticmethod
-    def _new_link_groups(candidate, models, units, links):
-        """Return the requested link groups, canonical, that are not linked already."""
-
-        new_links = []
-        for group in links:
-            canonical = list(dict.fromkeys(canonical_address(models, units, a) for a in group))
-            known = merge_link_groups(candidate['links'] + new_links)
-            if len(canonical) > 1 and not any(set(canonical) <= set(g) for g in known):
-                new_links.append(canonical)
-
-        return new_links
-
-    @staticmethod
-    def _store_linked_states(candidate, models, units, owners_before, new_links):
-        """Merge ``new_links`` into the stored groups and store each changed group's setting once.
-
-        ``Par.link`` gives the whole group the first member's value, prior
-        and frozen flag (frozen if any member was), so the members' earlier
-        settings are replaced by one setting, under the group's owner
-        address, that reproduces the live state.
-        """
-
-        groups = merge_link_groups(candidate['links'] + new_links)
-        linked = {a for g in new_links for a in g}
-        owners = list_param_owners(models, units)
-        for group in groups:
-            if not linked & set(group):
-                continue
-            pars = [resolve_param(models, units, a) for a in group]
-            for par in pars:
-                candidate['params'].pop(owners_before[id(par)], None)
-            candidate['params'][owners[id(pars[0])]] = read_param_state(pars[0])
-        candidate['links'] = groups
-
-    def _unlink(self, candidate, models, units, addresses):
-        """Take ``addresses`` out of their link groups in ``candidate``.
-
-        Each unlinked parameter, and each remaining member of its group, gets
-        a copy of the group's live setting under its new owner address, so
-        values, priors and frozen flags do not change. The rest of a group
-        stays linked.
-
-        Returns:
-            The ``Par`` of every member of an affected group.
-
-        Raises:
-            ValueError: If an address is not in any link group.
-        """
-
-        leaving = []
-        for address in addresses:
-            canonical = canonical_address(models, units, address)
-            if not any(canonical in g for g in candidate['links']):
-                raise ValueError(f'{canonical} is not linked to any parameter')
-            leaving.append(canonical)
-
-        owners = list_param_owners(models, units)
-        states, members = {}, []
-        for group in candidate['links']:
-            if not set(group) & set(leaving):
-                continue
-            pars = [resolve_param(models, units, a) for a in group]
-            state = read_param_state(pars[0])
-            candidate['params'].pop(owners[id(pars[0])], None)
-            states.update({address: state for address in group})
-            members += pars
-        candidate['links'] = merge_link_groups(
-            [[a for a in g if a not in leaving] for g in candidate['links']]
-        )
-        self._store_states(candidate, states)
-
-        return members
-
-    def _store_states(self, candidate, states):
-        """Store ``{address: state}`` in ``candidate`` under each parameter's owner address.
-
-        Owners are read from a trial build of ``candidate`` (of its healthy
-        part while the session is under repair); a parameter of a broken
-        data unit keeps its state under its own address.
-        """
-
-        spec = self._without_units(candidate, self._problems) if self._problems else candidate
-        trial = build_objects(spec)
-        models, units = trial['models'], trial['data_units']
-        owners = list_param_owners(models, units)
-        for address, state in states.items():
-            try:
-                par = resolve_param(models, units, address)
-            except ValueError:
-                candidate['params'][address] = copy.deepcopy(state)
-                continue
-            candidate['params'][owners[id(par)]] = copy.deepcopy(state)
-
-    @staticmethod
-    def _drop_stale_settings(candidate, models, units):
-        """Drop settings whose parameter a config change removed, with a warning.
-
-        A config such as ``vfv_peak`` swaps a component's parameter table
-        (``log$E_p$`` becomes ``log$E_c$``); settings and links that name a
-        parameter of the old table no longer apply.
-        """
-
-        def resolves(address):
-
-            try:
-                resolve_param(models, units, address)
-            except ValueError:
-                return False
-            return True
-
-        stale = [a for a in candidate['params'] if not resolves(a)]
-        for address in stale:
-            del candidate['params'][address]
-        kept = [g for g in candidate['links'] if all(resolves(a) for a in g)]
-        stale += [a for g in candidate['links'] if g not in kept for a in g]
-        candidate['links'] = kept
-        if not stale:
-            return []
-
-        message = (
-            'the config change removed parameters, so their settings were dropped: '
-            + ', '.join(dict.fromkeys(stale))
-        )
-
-        return [make_check('warn', 'settings_dropped', message)]
-
-    def _stale_result_checks(self, names):
-        """Warn when an edited model or data unit feeds an inference that already has a result.
-
-        Args:
-            names: Names of the models and data units the edit reached,
-                through shared components and links included.
-        """
-
-        checks = []
-        for result_name, entry in self._spec['results'].items():
-            used = set()
-            for data_name, model_name in self._spec['infers'][entry['infer']]['pairs']:
-                used.add(model_name)
-                used.update(self._spec['data'][data_name])
-            if set(names) & used:
-                message = (
-                    f'result {result_name!r} was computed before this change; '
-                    're-run it to reflect the new settings'
-                )
-                checks.append(make_check('warn', 'result_stale', message))
-
-        return checks
+        return self._build_envelope('update_params', result, checks)
 
     def setup_infer(self, name, pairs):
         """Pair data containers with models into a named inference.
@@ -913,6 +1114,10 @@ class Session:
 
         Returns:
             Envelope whose result lists the free parameters with addresses.
+
+        Raises:
+            ValueError: If ``name`` is invalid or ``pairs`` is empty, malformed
+                or references an unknown object.
         """
 
         self._require_healthy()
@@ -926,25 +1131,74 @@ class Session:
                 self._require('data', pair[0])
                 self._require('models', pair[1])
             candidate = copy.deepcopy(self._spec)
-            candidate['infers'][name] = {'pairs': [list(p) for p in pairs]}
+            candidate['infers'][name] = {'pairs': [list(pair) for pair in pairs]}
             self._commit('setup_infer', {'name': name, 'pairs': pairs}, candidate)
-            result = {'name': name, 'free_params': self._free_params(name)}
+            result = {'name': name, 'free_params': self._list_free_params(name)}
 
-        return self._envelope('setup_infer', result)
+        return self._build_envelope('setup_infer', result)
 
-    def _free_params(self, infer_name):
-        """Return ``[{'address', 'value', 'prior'}]`` for the free parameters of an inference.
+    def _refuse_running_job(self, name, kind):
+        """Refuse deleting an inference or result while one of its jobs runs."""
 
-        The list is the inference's own ``free_par``, so a linked group
-        counts once, as in sampling plans and fits.
+        if kind not in ('infers', 'results'):
+            return
+        for job_id, status in self._read_jobs().items():
+            if status['state'] != 'running':
+                continue
+            infer = job.read_plan(job.job_dir_of(self._workdir, job_id))['infer']
+            if name in (job_id, infer):
+                raise ValueError(
+                    f'sampling job {job_id!r} of {name!r} is running; cancel it with cancel_job first'
+                )
+
+    def _collect_link_survivors(self, name):
+        """Return the settings that link-group survivors keep when ``name`` is deleted.
+
+        Deleting an object takes its parameters out of their link groups;
+        the other members stay linked and keep the group's value, prior and
+        frozen flag. The setting is read from the live objects, or, under
+        repair, from a build of the snapshot's healthy part; a group that
+        reaches a broken data unit falls back to its stored setting.
+
+        Returns:
+            ``{address: state}`` for every surviving member of an affected group.
         """
 
-        addresses = self._addresses(self._objects)
+        objects = self._objects
+        if self._problems:
+            objects = build_objects(self._strip_units(self._spec, self._problems))
+        survivors = {}
+        for group in self._spec['links']:
+            if all(parse_address(a)[1] != name for a in group):
+                continue
+            try:
+                par = resolve_param(objects['models'], objects['data_units'], group[0])
+                state = read_param_state(par)
+            except ValueError:
+                stored = [self._spec['params'][a] for a in group if a in self._spec['params']]
+                state = stored[0] if stored else None
+            for address in group:
+                if state is not None and parse_address(address)[1] != name:
+                    survivors[address] = copy.deepcopy(state)
 
-        return [
-            {'address': addresses[id(par)], 'value': par.val, 'prior': par.prior_info}
-            for par in self._infer(infer_name).free_par.values()
-        ]
+        return survivors
+
+    def _find_users(self, name, kind):
+        """List the objects that reference ``name``."""
+
+        spec = self._spec
+        if kind == 'data_units':
+            return [d for d, units in spec['data'].items() if name in units]
+        if kind == 'data':
+            return [i for i, e in spec['infers'].items() if any(d == name for d, _ in e['pairs'])]
+        if kind == 'models':
+            users = [i for i, e in spec['infers'].items() if any(m == name for _, m in e['pairs'])]
+            users += [
+                m for m, e in spec['models'].items() if m != name and name in expr_names(e['expr'])
+            ]
+            return users
+
+        return []
 
     def delete_object(self, name):
         """Delete a data unit, data container, model, inference or result.
@@ -960,17 +1214,17 @@ class Session:
         """
 
         with self._mutex:
-            kind = self._kind_of(name)
+            kind = self._find_kind(name)
             if kind is None:
                 raise ValueError(f'unknown object {name!r}')
-            users = self._users_of(name, kind)
+            users = self._find_users(name, kind)
             if users:
                 raise ValueError(f'{name!r} is used by {", ".join(users)}; delete those first')
             self._refuse_running_job(name, kind)
 
             candidate = copy.deepcopy(self._spec)
             del candidate[kind][name]
-            survivors = self._unlinked_survivors(name)
+            survivors = self._collect_link_survivors(name)
             for section in ('params', 'cfgs'):
                 for address in [a for a in candidate[section] if parse_address(a)[1] == name]:
                     del candidate[section][address]
@@ -995,73 +1249,12 @@ class Session:
             for job_id in job_ids:
                 shutil.rmtree(job.job_dir_of(self._workdir, job_id), ignore_errors=True)
 
-        return self._envelope('delete_object', {'deleted': name, 'kind': kind})
+        return self._build_envelope('delete_object', {'deleted': name, 'kind': kind})
 
-    def _refuse_running_job(self, name, kind):
-        """Refuse deleting an inference or result while one of its jobs runs."""
+    # ---- export and import ----
 
-        if kind not in ('infers', 'results'):
-            return
-        for job_id, status in self._read_jobs().items():
-            if status['state'] != 'running':
-                continue
-            infer = job.read_plan(job.job_dir_of(self._workdir, job_id))['infer']
-            if name in (job_id, infer):
-                raise ValueError(
-                    f'sampling job {job_id!r} of {name!r} is running; cancel it with cancel_job first'
-                )
-
-    def _unlinked_survivors(self, name):
-        """Return the settings that link-group survivors keep when ``name`` is deleted.
-
-        Deleting an object takes its parameters out of their link groups;
-        the other members stay linked and keep the group's value, prior and
-        frozen flag. The setting is read from the live objects, or, under
-        repair, from a build of the snapshot's healthy part; a group that
-        reaches a broken data unit falls back to its stored setting.
-
-        Returns:
-            ``{address: state}`` for every surviving member of an affected group.
-        """
-
-        objects = self._objects
-        if self._problems:
-            objects = build_objects(self._without_units(self._spec, self._problems))
-        survivors = {}
-        for group in self._spec['links']:
-            if all(parse_address(a)[1] != name for a in group):
-                continue
-            try:
-                par = resolve_param(objects['models'], objects['data_units'], group[0])
-                state = read_param_state(par)
-            except ValueError:
-                stored = [self._spec['params'][a] for a in group if a in self._spec['params']]
-                state = stored[0] if stored else None
-            for address in group:
-                if state is not None and parse_address(address)[1] != name:
-                    survivors[address] = copy.deepcopy(state)
-
-        return survivors
-
-    def _users_of(self, name, kind):
-        """List the objects that reference ``name``."""
-
-        spec = self._spec
-        if kind == 'data_units':
-            return [d for d, units in spec['data'].items() if name in units]
-        if kind == 'data':
-            return [i for i, e in spec['infers'].items() if any(d == name for d, _ in e['pairs'])]
-        if kind == 'models':
-            users = [i for i, e in spec['infers'].items() if any(m == name for _, m in e['pairs'])]
-            users += [
-                m for m, e in spec['models'].items() if m != name and name in expr_names(e['expr'])
-            ]
-            return users
-
-        return []
-
-    def _export_target(self, path, extension, overwrite):
-        """Resolve an export path and refuse to clobber session files or files outside it.
+    def _resolve_export_target(self, path, extension, overwrite):
+        """Resolve an export path and guard session or external files.
 
         Inside the workdir, the session's own files (``session.json``,
         ``history.jsonl``, ``.lock``) and the ``jobs/`` and ``results/``
@@ -1100,13 +1293,13 @@ class Session:
             overwrite: Replace an existing file outside the workdir.
         """
 
-        target = self._export_target(path, '.json', overwrite)
+        target = self._resolve_export_target(path, '.json', overwrite)
         with open(target, 'w') as f:
             json.dump(self._spec, f, indent=4)
 
-        return self._envelope('export_spec', {'path': target}, files=[target])
+        return self._build_envelope('export_spec', {'path': target}, files=[target])
 
-    def _all_addresses(self):
+    def _list_all_addresses(self):
         """Return every parameter address of the live objects, linked members included."""
 
         addresses = {
@@ -1135,9 +1328,9 @@ class Session:
         """
 
         self._require_healthy()
-        target = self._export_target(path or 'exports/fit_script.py', '.py', overwrite)
+        target = self._resolve_export_target(path or 'exports/fit_script.py', '.py', overwrite)
         with open(target, 'w') as f:
-            f.write(spec_to_script(self._spec, addresses=self._all_addresses()))
+            f.write(spec_to_script(self._spec, addresses=self._list_all_addresses()))
 
         checks = []
         current = fit_hash(self._spec)
@@ -1154,7 +1347,7 @@ class Session:
             )
             checks.append(make_check('warn', 'script_differs_from_posterior', message))
 
-        return self._envelope('export_script', {'path': target}, checks, files=[target])
+        return self._build_envelope('export_script', {'path': target}, checks, files=[target])
 
     def import_spec(self, path):
         """Replace the session state with a snapshot file.
@@ -1176,16 +1369,9 @@ class Session:
             self._commit('import_spec', {'path': source}, spec)
             self._results = {}
 
-        return self._envelope('import_spec', self.status()['result']['objects'])
+        return self._build_envelope('import_spec', self.status()['result']['objects'])
 
-    # ---- fitting and plots ----
-
-    def _addresses(self, objects):
-        """Map ``id(Par)`` to its canonical address for a set of built objects."""
-
-        rows = list_param_addresses(objects['models'], objects['data_units'])
-
-        return {id(par): address for address, par in rows}
+    # ---- fitting and sampling ----
 
     def preview_fit(self, infer):
         """Evaluate the fit statistic of an inference at the current values."""
@@ -1193,9 +1379,11 @@ class Session:
         self._require_healthy()
         self._require('infers', infer)
         self._require_priors(infer)
-        result = infer_ops.preview_fit(self._infer(infer), self._addresses(self._objects))
+        result = infer_ops.preview_fit(
+            self._build_infer(infer), self._map_param_addresses(self._objects)
+        )
 
-        return self._envelope('preview_fit', result)
+        return self._build_envelope('preview_fit', result)
 
     def run_maxlike(self, infer, method='iminuit', name=None):
         """Run a maximum-likelihood fit as a diagnostic.
@@ -1213,6 +1401,10 @@ class Session:
         Returns:
             Envelope whose result is ``{'name', 'method', 'best', 'errors',
             'minos_errors', 'stat', 'dof'}`` (see ``infer.run_maxlike``).
+
+        Raises:
+            ValueError: If ``infer`` is unknown or has a free parameter without
+                a prior, ``method`` is unsupported, or ``name`` is unavailable.
         """
 
         self._require_healthy()
@@ -1229,7 +1421,10 @@ class Session:
             objects = build_objects(self._spec)
             savepath = os.path.join(self._workdir, 'results', name)
             bootstrap, summary = infer_ops.run_maxlike(
-                MaxLikeFit(objects['infers'][infer]), method, savepath, self._addresses(objects)
+                MaxLikeFit(objects['infers'][infer]),
+                method,
+                savepath,
+                self._map_param_addresses(objects),
             )
 
             candidate = copy.deepcopy(self._spec)
@@ -1245,12 +1440,64 @@ class Session:
 
         files = sorted(os.path.join(savepath, f) for f in os.listdir(savepath))
 
-        return self._envelope('run_maxlike', {'name': name, **summary}, files=files)
+        return self._build_envelope('run_maxlike', {'name': name, **summary}, files=files)
+
+    def _check_job_name(self, name):
+        """Refuse a job name held by an object, non-posterior result or live job.
+
+        Raises:
+            ValueError: Naming what holds ``name``.
+        """
+
+        self._check_new_name(name, 'results')
+        entry = self._spec['results'].get(name)
+        if entry is not None and entry['kind'] != 'posterior':
+            raise ValueError(
+                f'name {name!r} is already used by a {entry["kind"]} result; choose another name'
+            )
+
+    def _check_plan_name(self, name):
+        """Return the job directory for a new plan named ``name``.
+
+        Raises:
+            ValueError: If the name is taken by an object, a maximum-likelihood
+                result, or a job that is running or done.
+        """
+
+        self._check_job_name(name)
+
+        return job.job_dir_of(self._workdir, name)
+
+    def _find_maxlike_start(self, infer, free_params, bayes):
+        """Return ``(init_values, checks)`` from the newest matching maxlike fit.
+
+        The fit must belong to ``infer``, cover exactly ``free_params`` and lie
+        inside the current priors of ``bayes`` (a fit made before a prior was
+        narrowed may not); otherwise there is no start point and a
+        ``heuristic:no_maxlike_prefit`` warning suggests running one.
+        """
+
+        for entry in reversed(list(self._spec['results'].values())):
+            if entry['kind'] != 'maxlike' or entry['infer'] != infer:
+                continue
+            best_values = entry['summary']['best']
+            if list(best_values) != free_params:
+                continue
+            if np.isfinite(bayes.calc_logprior([best_values[a] for a in free_params])):
+                return dict(best_values), []
+
+        message = (
+            f'no maximum-likelihood fit of {infer!r} with the current free parameters inside '
+            'their priors; run run_maxlike first to catch a bad data-model match in seconds '
+            '(emcee would also start from its best fit)'
+        )
+
+        return None, [make_check('warn', 'heuristic:no_maxlike_prefit', message)]
 
     def plan_sampling(self, infer, sampler=None, settings=None, name=None, seed=42):
         """Write a sampling plan for the user to confirm; nothing runs yet.
 
-        Times the likelihood, recommends a sampler (spec 10) and writes
+        Times the likelihood, recommends an installed sampler and writes
         ``jobs/<name>/plan.json`` with a frozen copy of the fit sections of
         the snapshot. ``start_sampling`` later refuses the plan if the
         session changed in between. A plan that has not run (or that failed
@@ -1286,7 +1533,7 @@ class Session:
             nfree = bayes.free_nparams
             if nfree == 0:
                 raise ValueError(f'every parameter of {infer!r} is frozen; free at least one')
-            addresses = self._addresses(objects)
+            addresses = self._map_param_addresses(objects)
             free_params = [addresses[id(par)] for par in bayes.free_par.values()]
             loglike_ms = infer_ops.time_loglike(bayes)
 
@@ -1304,7 +1551,7 @@ class Session:
 
             name = f'{infer}_{sampler}' if name is None else name
             job_dir = self._check_plan_name(name)
-            init_values, checks = self._maxlike_start(infer, free_params, bayes)
+            init_values, checks = self._find_maxlike_start(infer, free_params, bayes)
             if nfree >= 6:
                 checks.append(
                     make_check(
@@ -1336,7 +1583,7 @@ class Session:
                     'bayspec': __version__,
                     sampler: infer_ops.sampler_version(sampler),
                 },
-                'created': datetime.now(timezone.utc).isoformat(timespec='seconds'),  # noqa: UP017
+                'created': job.now_iso(),
             }
             job.check_result_dir(plan)
             job.write_plan(job_dir, plan)
@@ -1347,59 +1594,121 @@ class Session:
             {'init_values': init_values, 'loglike_ms': loglike_ms, 'savepath': plan['savepath']}
         )
 
-        return self._envelope('plan_sampling', result, checks)
+        return self._build_envelope('plan_sampling', result, checks)
 
-    def _check_plan_name(self, name):
-        """Return the job directory for a new plan named ``name``.
+    @classmethod
+    def _build_fingerprint(cls, entry):
+        """Return the data-unit fields that determine what a posterior fitted.
 
-        Raises:
-            ValueError: If the name is taken by an object, a maximum-likelihood
-                result, or a job that is running or done.
+        ``time`` (the tag time-dependent models read) and ``rows`` (the
+        PHA II row or EXTVER of each typed file) join only when set, so
+        results saved before they were tracked keep matching plain ones.
+        File hashes alone cannot tell two rows of one PHA II file apart.
         """
 
-        self._check_job_name(name)
+        fingerprint = {k: entry.get(k) for k in cls._FINGERPRINT_KEYS}
+        if entry.get('time') is not None:
+            fingerprint['time'] = entry['time']
+        rows = {}
+        for key in FILE_KEYS:
+            if entry.get(key):
+                row = split_row_suffix(entry[key])[1]
+                if row is not None:
+                    rows[key] = row
+        if rows:
+            fingerprint['rows'] = rows
 
-        return job.job_dir_of(self._workdir, name)
+        return fingerprint
 
-    def _check_job_name(self, name):
-        """Refuse a sampling-job name held by an object, a non-posterior result or a live job.
+    def _register_job(self, job_id):
+        """Add a finished job to the snapshot's results, once.
 
-        Raises:
-            ValueError: Naming what holds ``name``.
+        The entry records what the sample was drawn from: the sampler run
+        and a fingerprint of each data unit as frozen in the plan.
+
+        Returns:
+            Checks: a warning when the job's inference no longer exists, or
+            when an object took the job's name (the job files stay on disk).
         """
 
-        self._check_new_name(name, 'results')
-        entry = self._spec['results'].get(name)
-        if entry is not None and entry['kind'] != 'posterior':
-            raise ValueError(
-                f'name {name!r} is already used by a {entry["kind"]} result; choose another name'
-            )
+        with self._mutex:
+            if self._is_posterior(job_id):
+                return []
+            taken = self._find_kind(job_id)
+            if taken is not None:
+                holder = taken
+                if taken == 'results':
+                    holder = f'a {self._spec["results"][job_id]["kind"]} result'
+                message = (
+                    f'sampling job {job_id!r} finished, but {holder} already holds the name '
+                    f'{job_id!r}, so it is not kept as a result; its files stay in jobs/{job_id}'
+                )
+                return [make_check('warn', 'job_name_taken', message)]
+            job_dir = job.job_dir_of(self._workdir, job_id)
+            plan = job.read_plan(job_dir)
+            infer = plan['infer']
+            if infer not in self._spec['infers']:
+                message = (
+                    f'sampling job {job_id!r} finished, but inference {infer!r} was deleted, '
+                    'so it is not kept as a result'
+                )
+                return [make_check('warn', 'job_orphaned', message)]
 
-    def _maxlike_start(self, infer, free_params, bayes):
-        """Return ``(init_values, checks)`` from the newest matching maxlike fit.
+            frozen = plan['spec']
+            units = [u for d, _ in frozen['infers'][infer]['pairs'] for u in frozen['data'][d]]
+            fingerprint = {u: self._build_fingerprint(frozen['data_units'][u]) for u in units}
+            report = job.read_json(os.path.join(job_dir, 'summary.json'))
+            candidate = copy.deepcopy(self._spec)
+            candidate['results'][job_id] = {
+                'kind': 'posterior',
+                'infer': infer,
+                'sampler': plan['sampler'],
+                'settings': plan['settings'],
+                'seed': plan['seed'],
+                'init_values': plan['init_values'],
+                'savepath': plan['savepath'],
+                'job': job_id,
+                'summary': report['summary'],
+                'checks': report['checks'],
+                'versions': plan['versions'],
+                'data_fingerprint': fingerprint,
+            }
+            self._commit('register_job', {'job_id': job_id}, candidate)
 
-        The fit must belong to ``infer``, cover exactly ``free_params`` and lie
-        inside the current priors of ``bayes`` (a fit made before a prior was
-        narrowed may not); otherwise there is no start point and a
-        ``heuristic:no_maxlike_prefit`` warning suggests running one.
+        return []
+
+    def _build_job_envelope(self, op, job_id):
+        """Return the status envelope of one job, registering it when done.
+
+        A done job registered as a posterior result carries that result's
+        summary and its stored convergence and fit checks, on every call.
         """
 
-        for entry in reversed(list(self._spec['results'].values())):
-            if entry['kind'] != 'maxlike' or entry['infer'] != infer:
-                continue
-            best = entry['summary']['best']
-            if list(best) != free_params:
-                continue
-            if np.isfinite(bayes.calc_logprior([best[a] for a in free_params])):
-                return dict(best), []
+        job_dir = job.job_dir_of(self._workdir, job_id)
+        status = job.read_status(job_dir)
+        checks = []
+        if status['state'] == 'done':
+            checks = self._register_job(job_id)
+        elif status['state'] == 'failed':
+            message = f'sampling job {job_id!r} failed: {status.get("error")}'
+            checks = [make_check('warn', 'job_failed', message)]
+        result = {
+            'job_id': job_id,
+            **{k: status.get(k) for k in ('state', 'phase', 'elapsed', 'log_tail', 'error')},
+            'summary': None,
+        }
+        registered = status['state'] == 'done' and self._is_posterior(job_id)
+        if registered:
+            entry = self._spec['results'][job_id]
+            result['summary'] = entry['summary']
+            checks = checks + list(entry.get('checks', []))
+        envelope = self._build_envelope(op, result, checks)
+        if status['state'] == 'running':
+            envelope['next'] = ['check_job']
+        elif registered:
+            envelope['next'] = ['summarize_posterior', 'plot', 'export_script']
 
-        message = (
-            f'no maximum-likelihood fit of {infer!r} with the current free parameters inside '
-            'their priors; run run_maxlike first to catch a bad data-model match in seconds '
-            '(emcee would also start from its best fit)'
-        )
-
-        return None, [make_check('warn', 'heuristic:no_maxlike_prefit', message)]
+        return envelope
 
     def start_sampling(self, plan_id, wait=False):
         """Start a planned sampling job in a detached worker.
@@ -1451,7 +1760,7 @@ class Session:
                     break
                 time.sleep(0.5)
 
-        return self._job_envelope('start_sampling', plan_id)
+        return self._build_job_envelope('start_sampling', plan_id)
 
     def check_job(self, job_id):
         """Report a sampling job's progress; register it as a result when done.
@@ -1460,13 +1769,16 @@ class Session:
             Envelope whose result is ``{'job_id', 'state', 'phase',
             'elapsed', 'log_tail', 'error', 'summary'}``; ``summary`` is set
             once the job is done.
+
+        Raises:
+            ValueError: If ``job_id`` is invalid or has no sampling plan.
         """
 
         check_name(job_id)
         if not os.path.exists(os.path.join(job.job_dir_of(self._workdir, job_id), 'plan.json')):
             raise ValueError(f'unknown sampling job {job_id!r}')
 
-        return self._job_envelope('check_job', job_id)
+        return self._build_job_envelope('check_job', job_id)
 
     def list_jobs(self):
         """List sampling jobs with their state, registering finished ones."""
@@ -1486,7 +1798,7 @@ class Session:
                 }
             )
 
-        return self._envelope('list_jobs', rows, checks)
+        return self._build_envelope('list_jobs', rows, checks)
 
     def cancel_job(self, job_id):
         """Stop a running sampling job; its checkpoint files stay for a restart."""
@@ -1496,135 +1808,9 @@ class Session:
         status = job.cancel(job_dir)
         self._log('cancel_job', {'job_id': job_id})
 
-        return self._envelope('cancel_job', {'job_id': job_id, 'state': status['state']})
+        return self._build_envelope('cancel_job', {'job_id': job_id, 'state': status['state']})
 
-    def _read_jobs(self):
-        """Return ``{job_id: status}`` for every job directory, oldest first."""
-
-        root = os.path.join(self._workdir, 'jobs')
-        if not os.path.isdir(root):
-            return {}
-        found = {}
-        for job_id in sorted(os.listdir(root)):
-            job_dir = os.path.join(root, job_id)
-            if os.path.exists(os.path.join(job_dir, 'plan.json')):
-                found[job_id] = job.read_status(job_dir)
-
-        return found
-
-    def _job_envelope(self, op, job_id):
-        """Return the status envelope of one job, registering it when done.
-
-        A done job registered as a posterior result carries that result's
-        summary and its stored convergence and fit checks, on every call.
-        """
-
-        job_dir = job.job_dir_of(self._workdir, job_id)
-        status = job.read_status(job_dir)
-        checks = []
-        if status['state'] == 'done':
-            checks = self._register_job(job_id)
-        elif status['state'] == 'failed':
-            message = f'sampling job {job_id!r} failed: {status.get("error")}'
-            checks = [make_check('warn', 'job_failed', message)]
-        result = {
-            'job_id': job_id,
-            **{k: status.get(k) for k in ('state', 'phase', 'elapsed', 'log_tail', 'error')},
-            'summary': None,
-        }
-        registered = status['state'] == 'done' and self._is_posterior(job_id)
-        if registered:
-            entry = self._spec['results'][job_id]
-            result['summary'] = entry['summary']
-            checks = checks + list(entry.get('checks', []))
-        envelope = self._envelope(op, result, checks)
-        if status['state'] == 'running':
-            envelope['next'] = ['check_job']
-        elif registered:
-            envelope['next'] = ['summarize_posterior', 'plot', 'export_script']
-
-        return envelope
-
-    def _register_job(self, job_id):
-        """Add a finished job to the snapshot's results, once.
-
-        The entry records what the sample was drawn from: the sampler run
-        and a fingerprint of each data unit as frozen in the plan.
-
-        Returns:
-            Checks: a warning when the job's inference no longer exists, or
-            when an object took the job's name (the job files stay on disk).
-        """
-
-        with self._mutex:
-            if self._is_posterior(job_id):
-                return []
-            taken = self._kind_of(job_id)
-            if taken is not None:
-                holder = taken
-                if taken == 'results':
-                    holder = f'a {self._spec["results"][job_id]["kind"]} result'
-                message = (
-                    f'sampling job {job_id!r} finished, but {holder} already holds the name '
-                    f'{job_id!r}, so it is not kept as a result; its files stay in jobs/{job_id}'
-                )
-                return [make_check('warn', 'job_name_taken', message)]
-            job_dir = job.job_dir_of(self._workdir, job_id)
-            plan = job.read_plan(job_dir)
-            infer = plan['infer']
-            if infer not in self._spec['infers']:
-                message = (
-                    f'sampling job {job_id!r} finished, but inference {infer!r} was deleted, '
-                    'so it is not kept as a result'
-                )
-                return [make_check('warn', 'job_orphaned', message)]
-
-            frozen = plan['spec']
-            units = [u for d, _ in frozen['infers'][infer]['pairs'] for u in frozen['data'][d]]
-            fingerprint = {u: self._fingerprint_of(frozen['data_units'][u]) for u in units}
-            report = job.read_json(os.path.join(job_dir, 'summary.json'))
-            candidate = copy.deepcopy(self._spec)
-            candidate['results'][job_id] = {
-                'kind': 'posterior',
-                'infer': infer,
-                'sampler': plan['sampler'],
-                'settings': plan['settings'],
-                'seed': plan['seed'],
-                'init_values': plan['init_values'],
-                'savepath': plan['savepath'],
-                'job': job_id,
-                'summary': report['summary'],
-                'checks': report['checks'],
-                'versions': plan['versions'],
-                'data_fingerprint': fingerprint,
-            }
-            self._commit('register_job', {'job_id': job_id}, candidate)
-
-        return []
-
-    @classmethod
-    def _fingerprint_of(cls, entry):
-        """Return the fields of a data-unit entry that decide what a posterior was fitted to.
-
-        ``time`` (the tag time-dependent models read) and ``rows`` (the
-        PHA II row or EXTVER of each typed file) join only when set, so
-        results saved before they were tracked keep matching plain ones.
-        File hashes alone cannot tell two rows of one PHA II file apart.
-        """
-
-        fingerprint = {k: entry.get(k) for k in cls._FINGERPRINT_KEYS}
-        if entry.get('time') is not None:
-            fingerprint['time'] = entry['time']
-        rows = {}
-        for key in FILE_KEYS:
-            if entry.get(key):
-                row = split_row_suffix(entry[key])[1]
-                if row is not None:
-                    rows[key] = row
-        if rows:
-            fingerprint['rows'] = rows
-
-        return fingerprint
+    # ---- posterior analysis and plots ----
 
     def summarize_posterior(self, name):
         """Summarise a posterior result, check it and draw its corner plot.
@@ -1636,26 +1822,30 @@ class Session:
             Envelope whose result is ``{'name', 'summary', 'png'}`` (see
             ``result.summarize_posterior``), with the posterior checks and
             the corner plot files.
+
+        Raises:
+            ValueError: If ``name`` is not a posterior result.
         """
 
         if not self._is_posterior(name):
             raise ValueError(f'{name!r} is not a posterior result; finished sampling jobs are')
         entry = self._spec['results'][name]
-        held = self._posterior(name)
+        held = self._get_posterior(name)
         summary, checks = result_ops.summarize_posterior(
             held['analyzer'], held['addresses'], entry['sampler'], entry['savepath']
         )
-        corner = self.plot(name, kind='corner', style='default')
-        result = {'name': name, 'summary': summary, 'png': corner['result']['png']}
+        png, files = self._render_plot(name, 'corner', 'default')
+        result = {'name': name, 'summary': summary, 'png': png}
 
-        return self._envelope('summarize_posterior', result, checks, files=corner['files'])
+        return self._build_envelope('summarize_posterior', result, checks, files=files)
 
     def compare_models(self, names, criterion='WAIC'):
         """Compare posterior results of the same data by every available criterion.
 
         Each posterior is rebuilt from its own frozen snapshot, and their
-        frozen data fingerprints must match (same units, file hashes,
-        ``notc``, ``grpg``, ``stat`` and ``weight``; provenance 1.1).
+        frozen data fingerprints must match: same units in the same order,
+        file hashes, PHA II row selectors, ``notc``, ``grpg``, ``stat``,
+        ``weight`` and ``time`` when set (Burnham & Anderson 2002, Sec. 2.11).
 
         Args:
             names: Two or more posterior result names.
@@ -1688,10 +1878,10 @@ class Session:
                     'same order, files, notc, grpg, stat, weight and time must match); their '
                     'criteria cannot be compared'
                 )
-        posts = {name: self._posterior(name)['analyzer'] for name in names}
+        posts = {name: self._get_posterior(name)['analyzer'] for name in names}
         result, checks = result_ops.compare_posteriors(posts, criterion)
 
-        return self._envelope('compare_models', result, checks)
+        return self._build_envelope('compare_models', result, checks)
 
     def calc_flux(self, name, emin, emax, kind='erg', model=None, negrid=300, time=None):
         """Compute a posterior's flux between ``emin`` and ``emax`` keV.
@@ -1712,6 +1902,10 @@ class Session:
         Returns:
             Envelope whose result has ``median``, ``low`` and ``high`` (68.27%)
             and the ``unit``.
+
+        Raises:
+            ValueError: If ``name``, ``kind``, energy bounds, ``negrid`` or
+                ``model`` is invalid.
         """
 
         if kind not in self._FLUX_UNITS:
@@ -1738,7 +1932,7 @@ class Session:
         if model not in models:
             raise ValueError(f'model {model!r} is not in {name!r}; choose one of {models}')
         index = next(i for i, (_, m) in enumerate(pairs) if m == model)
-        fitted = self._posterior(name)['analyzer'].Pair[index].model
+        fitted = self._get_posterior(name)['analyzer'].Pair[index].model
         sample = getattr(fitted, f'{kind}flux_sample')(emin, emax, negrid, time=time)
         low, high = (float(v) for v in sample['Isigma'])
         result = {
@@ -1754,10 +1948,10 @@ class Session:
             'interval': result_ops.INTERVAL,
         }
 
-        return self._envelope('calc_flux', result)
+        return self._build_envelope('calc_flux', result)
 
     def calc_upperlimit(self, unit, cl=0.9):
-        """Return a data unit's net-count and net-rate upper limits at confidence ``cl``.
+        """Return a data unit's net-count and rate upper limits at confidence ``cl``.
 
         Returns:
             Envelope whose result has ``net_counts`` (counts) and
@@ -1774,7 +1968,7 @@ class Session:
             'net_ctsrate': float(data_unit.net_ctsrate_upperlimit(cl)),
         }
 
-        return self._envelope('calc_upperlimit', result)
+        return self._build_envelope('calc_upperlimit', result)
 
     def export_results(self, name, format='csv', path=None, overwrite=False):
         """Write a posterior's parameter table as CSV, JSON or a LaTeX row.
@@ -1784,6 +1978,10 @@ class Session:
             format: ``'csv'``, ``'json'`` or ``'latex'``.
             path: Target file, default ``exports/<name>.<ext>`` in the workdir.
             overwrite: Replace an existing file outside the workdir.
+
+        Raises:
+            ValueError: If ``format`` is unsupported, ``name`` is not a
+                posterior, or the target path is invalid.
         """
 
         if format not in self._EXPORT_FORMATS:
@@ -1793,106 +1991,12 @@ class Session:
         if not self._is_posterior(name):
             raise ValueError(f'{name!r} is not a posterior result')
         extension = self._EXPORT_FORMATS[format]
-        target = self._export_target(path or f'exports/{name}{extension}', extension, overwrite)
+        target = self._resolve_export_target(
+            path or f'exports/{name}{extension}', extension, overwrite
+        )
         result_ops.write_result_table(name, self._spec['results'][name]['summary'], format, target)
 
-        return self._envelope('export_results', {'path': target}, files=[target])
-
-    def _is_posterior(self, name):
-        """Return whether ``name`` is a posterior result of the snapshot."""
-
-        entry = self._spec['results'].get(name)
-
-        return entry is not None and entry['kind'] == 'posterior'
-
-    def _posterior(self, name):
-        """Return the cached ``{'analyzer', 'objects', 'addresses'}`` of a posterior result."""
-
-        held = self._results.get(name)
-        if held is None:
-            entry = self._spec['results'][name]
-            job_dir = job.job_dir_of(self._workdir, entry['job'])
-            post, objects = result_ops.load_posterior(job_dir, entry)
-            addresses = job.read_plan(job_dir)['free_params']
-            held = {'analyzer': post, 'objects': objects, 'addresses': addresses}
-            self._results[name] = held
-
-        return held
-
-    def _fit_target(self, target):
-        """Return ``(infer_like, objects, infer_name)`` for an inference or a fit result.
-
-        A fit result returns its analyzer, set to the best fit, with the
-        private objects it was fitted on.
-        """
-
-        if self._is_posterior(target):
-            held = self._posterior(target)
-            post = held['analyzer']
-            post.at_par(post.par_median)
-            return post, held['objects'], self._spec['results'][target]['infer']
-        if target in self._spec['results']:
-            if target not in self._results:
-                raise ValueError(
-                    f'result {target!r} must be re-run after restart; its summary is kept '
-                    'but its sample is not'
-                )
-            held = self._results[target]
-            analyzer = held['analyzer']
-            analyzer.at_par(analyzer.par_truth)
-            return analyzer, held['objects'], self._spec['results'][target]['infer']
-        self._require('infers', target)
-
-        return self._infer(target), self._objects, target
-
-    @staticmethod
-    def _energy_grid(units):
-        """Return a log grid (keV) over the response channels of ``DataUnit`` objects.
-
-        A first channel starting at 0 keV is skipped: the grid starts at the
-        lowest positive edge (``_MIN_ENERGY`` when there is none).
-        """
-
-        if not units:
-            low, high = _BARE_MODEL_RANGE
-        else:
-            edges = np.concatenate([np.asarray(u.rsp_chbin).ravel() for u in units])
-            positive = edges[edges > 0]
-            low = float(np.min(positive)) if positive.size else _MIN_ENERGY
-            high = max(float(np.max(edges)), low * 10)
-
-        return np.logspace(np.log10(low), np.log10(high), 300)
-
-    def _model_figure(self, target, style):
-        """Return a ``build_figure(ploter)`` callable drawing the models of ``target``."""
-
-        band = self._is_posterior(target)
-        if target in self._spec['models']:
-            entries = [(self._objects['models'][target], self._energy_grid([]))]
-        elif band or target in self._spec['results']:
-            # a fit result draws its own fitted copies (a maxlike analyzer is set to
-            # the best fit by _fit_target); the session objects keep the start values
-            analyzer = self._posterior(target)['analyzer'] if band else self._fit_target(target)[0]
-            entries = [
-                (pair.model, self._energy_grid(list(pair.data.data.values())))
-                for pair in analyzer.Pair
-            ]
-        else:
-            _, objects, infer = self._fit_target(target)
-            entries = []
-            for data_name, model_name in self._spec['infers'][infer]['pairs']:
-                units = [objects['data_units'][u] for u in self._spec['data'][data_name]]
-                entries.append((objects['models'][model_name], self._energy_grid(units)))
-
-        def build_figure(ploter):
-
-            builder = Plot.model(ploter=ploter, style=style, post=band)
-            for model, grid in entries:
-                builder.add_model(model, E=grid)
-
-            return builder.get_fig()
-
-        return build_figure
+        return self._build_envelope('export_results', {'path': target}, files=[target])
 
     def plot(self, target, kind='spectrum', style='CE'):
         """Draw a figure and save it as PDF, PNG, HTML and JSON under ``figures/``.
@@ -1910,58 +2014,11 @@ class Session:
 
         Returns:
             Envelope whose result names the ``png``; ``files`` lists all four.
+
+        Raises:
+            ValueError: If ``kind``, ``style`` or ``target`` is invalid.
         """
 
-        self._require_healthy()
-        if kind not in _PLOT_STYLES:
-            raise ValueError(f'kind should be one of {tuple(_PLOT_STYLES)}, got {kind!r}')
-        if style not in _PLOT_STYLES[kind]:
-            raise ValueError(f'style for kind {kind!r} should be one of {_PLOT_STYLES[kind]}')
+        png, files = self._render_plot(target, kind, style)
 
-        if kind == 'data':
-            if target in self._spec['data_units']:
-                obj = self._objects['data_units'][target]
-            else:
-                self._require('data', target)
-                obj = self._objects['data'][target]
-            draw = Plot.dataunit if isinstance(obj, DataUnit) else Plot.data
-
-            def build_figure(ploter):
-
-                return draw(obj, ploter=ploter, style=style)
-
-        elif kind == 'spectrum':
-            analyzer = self._fit_target(target)[0]
-            at_par = 'median' if self._is_posterior(target) else None
-
-            def build_figure(ploter):
-
-                return Plot.infer(analyzer, ploter=ploter, style=style, at_par=at_par)
-
-        elif kind == 'corner':
-            if not self._is_posterior(target):
-                raise ValueError(f'a corner plot needs a posterior result, got {target!r}')
-            post = self._posterior(target)['analyzer']
-
-            def build_figure(ploter):
-
-                # Plot.post_corner has no 'matplotlib' backend; corner.py draws with matplotlib
-                backend = 'cornerpy' if ploter == 'matplotlib' else 'plotly'
-                return Plot.post_corner(post, ploter=backend)
-
-        else:
-            build_figure = self._model_figure(target, style)
-
-        stem = os.path.join(self._workdir, 'figures', f'{target}_{kind}_{style}')
-        files = render(build_figure, stem)
-
-        return self._envelope('plot', {'png': stem + '.png'}, files=files)
-
-    # ---- test and internal accessors ----
-
-    def _infer(self, name):
-        """Return a fresh ``Infer`` for the named inference."""
-
-        self._require('infers', name)
-
-        return Infer(self._objects['infers'][name])
+        return self._build_envelope('plot', {'png': png}, files=files)

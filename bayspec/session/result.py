@@ -26,7 +26,7 @@ INTERVAL = 0.6827
 COMPARE_CRITERIA = ('lnZ', 'BIC', 'AICc', 'WAIC', 'LOOIC')
 
 # select_model thresholds in each criterion's native units, matching the verbal
-# grades below (provenance 1.2-1.4); bayspec's Jeffreys defaults would contradict them
+# grades below (Kass & Raftery 1995; Burnham & Anderson 2002; Sivula et al. 2020)
 SELECT_THRESHOLDS = MappingProxyType(
     {'lnZ': 1.0, 'BIC': 2.0, 'AIC': 2.0, 'AICc': 2.0, 'WAIC': 8.0, 'LOOIC': 8.0}
 )
@@ -43,10 +43,10 @@ _DELTA_SCALES = MappingProxyType(
     }
 )
 
-# Kass & Raftery (1995) on the 2 ln B scale, provenance 1.2
+# Kass & Raftery (1995, Sec. 3.2) on the 2 ln B scale
 _BAYES_GRADES = ((2, 'not worth more than a bare mention'), (6, 'positive'), (10, 'strong'))
 
-# Burnham & Anderson (2002, sec. 2.6), with their gaps labelled transitional, provenance 1.3
+# Burnham & Anderson (2002, Sec. 2.6), with the 2-4 and 7-10 gaps labelled transitional
 _AIC_GRADES = (
     (2, 'substantial support'),
     (4, 'transitional'),
@@ -54,10 +54,10 @@ _AIC_GRADES = (
     (10, 'transitional'),
 )
 
-# Sivula et al. (2020): |delta elpd| below this is no clear difference, provenance 1.4
+# Sivula et al. (2020, Sec. 6-7): |delta elpd| below this is no clear difference
 _SMALL_ELPD = 4.0
 
-# Sivula et al. (2020): fewer channels than this make the elpd SE poorly calibrated
+# Sivula et al. (2020, Sec. 6-7): fewer channels make the elpd SE poorly calibrated
 _FEW_CHANNELS = 100
 
 
@@ -87,7 +87,7 @@ def load_posterior(job_dir, entry):
     return post, objects
 
 
-def _number(value):
+def _to_finite_float(value):
     """Return ``value`` as a finite float, or ``None``."""
 
     if value is None:
@@ -116,6 +116,9 @@ def summarize_posterior(post, addresses, sampler, savepath):
         (elpd, log scale, larger is better; ``LOO_scale`` names it),
         ``AIC``, ``AICc``, ``BIC``, ``stat`` and ``dof`` at the best draw,
         and ``nsample``.
+
+    Raises:
+        ValueError: If ``len(addresses)`` does not match ``post.free_nparams``.
     """
 
     if len(addresses) != post.free_nparams:
@@ -126,10 +129,10 @@ def summarize_posterior(post, addresses, sampler, savepath):
     params = {}
     for i, address in enumerate(addresses):
         params[address] = {
-            'median': _number(post.par_median[i]),
-            'low': _number(intervals[i][0]),
-            'high': _number(intervals[i][1]),
-            'best': _number(post.par_best[i]),
+            'median': _to_finite_float(post.par_median[i]),
+            'low': _to_finite_float(intervals[i][0]),
+            'high': _to_finite_float(intervals[i][1]),
+            'best': _to_finite_float(post.par_best[i]),
         }
 
     criteria = post.ic_criteria['criteria']
@@ -138,17 +141,17 @@ def summarize_posterior(post, addresses, sampler, savepath):
     summary = {
         'params': params,
         'interval': INTERVAL,
-        'lnZ': _number(post.lnZ),
-        'lnZ_err': _number(post.lnZ_err),
-        'WAIC': _number(criteria['WAIC']['value']),
-        'WAIC_err': _number(criteria['WAIC']['error']),
-        'LOO': _number(loo.elpd_loo),
-        'LOO_err': _number(loo.se),
+        'lnZ': _to_finite_float(post.lnZ),
+        'lnZ_err': _to_finite_float(post.lnZ_err),
+        'WAIC': _to_finite_float(criteria['WAIC']['value']),
+        'WAIC_err': _to_finite_float(criteria['WAIC']['error']),
+        'LOO': _to_finite_float(loo.elpd_loo),
+        'LOO_err': _to_finite_float(loo.se),
         'LOO_scale': 'log',
-        'AIC': _number(criteria['AIC']['value']),
-        'AICc': _number(criteria['AICc']['value']),
-        'BIC': _number(criteria['BIC']['value']),
-        'stat': _number(post.stat),
+        'AIC': _to_finite_float(criteria['AIC']['value']),
+        'AICc': _to_finite_float(criteria['AICc']['value']),
+        'BIC': _to_finite_float(criteria['BIC']['value']),
+        'stat': _to_finite_float(post.stat),
         'dof': int(post.dof),
         'nsample': len(post.posterior_sample),
     }
@@ -169,11 +172,11 @@ def build_ic_bundle(post):
     bundle = post.ic_criteria
     loo = post.loo(scale='deviance')
     bundle['criteria']['LOOIC'] = {
-        'value': _number(loo.elpd_loo),
-        'error': _number(loo.se),
+        'value': _to_finite_float(loo.elpd_loo),
+        'error': _to_finite_float(loo.se),
         'scale': 'deviance',
         'higher_is_better': False,
-        'penalty': _number(loo.p_loo),
+        'penalty': _to_finite_float(loo.p_loo),
         'warning': bool(loo.warning),
         'pointwise': [float(value) for value in loo.loo_i],
         'pareto_k': np.asarray(loo.pareto_k, dtype=float),
@@ -186,7 +189,10 @@ def build_ic_bundle(post):
 
 
 def grade_difference(criterion, delta, delta_error):
-    """Describe a criterion difference in words (provenance 1.2-1.4).
+    """Describe a criterion difference on standard literature scales.
+
+    Uses Kass & Raftery (1995) for ``lnZ``/``BIC``, Burnham & Anderson (2002)
+    for ``AIC``/``AICc``, and Sivula et al. (2020) for ``WAIC``/``LOOIC``.
 
     Args:
         criterion: Criterion name.
@@ -218,6 +224,63 @@ def _is_available(value):
     return isinstance(value, (int, float)) and math.isfinite(value)
 
 
+def _build_comparison_row(key, selection, bundles):
+    """Build one table row from a ``select_model`` result."""
+
+    factor = 2.0 if key == 'lnZ' else 1.0
+    group = selection['comparisons']['highest_score']
+    models = {}
+    for name, record in group['models'].items():
+        delta = factor * record['delta']
+        error = record['delta_error']
+        error = None if error is None else factor * error
+        is_best = name == group['reference_model']
+        models[name] = {
+            'value': bundles[name]['criteria'][key]['value'],
+            'delta': delta,
+            'delta_error': error,
+            'grade': 'best' if is_best else grade_difference(key, delta, error),
+        }
+
+    return {
+        'criterion': key,
+        'scale': _DELTA_SCALES[key],
+        'best': group['reference_model'],
+        'selected': selection['best_model'],
+        'models': models,
+    }
+
+
+def _collect_comparison_checks(key, row):
+    """Return uncertainty notes for one comparison row."""
+
+    checks = []
+    for name, record in row['models'].items():
+        if name == row['best'] or record['delta_error'] is None:
+            continue
+        if key == 'lnZ' and abs(record['delta']) < 2 * record['delta_error']:
+            checks.append(
+                make_check(
+                    'warn',
+                    'lnz_difference_within_error',
+                    f'{name}: 2 delta lnZ = {record["delta"]:.1f} is within twice its error '
+                    f'({record["delta_error"]:.1f}); rerun with more live points before '
+                    'reading the evidence',
+                )
+            )
+        if key in ('WAIC', 'LOOIC') and abs(record['delta']) / 2 < _SMALL_ELPD:
+            checks.append(
+                make_check(
+                    'info',
+                    'predictive_difference_small',
+                    f'{name}: |delta elpd| by {key} is below {_SMALL_ELPD:g}, so the '
+                    'predictive accuracy of the models does not clearly differ',
+                )
+            )
+
+    return checks
+
+
 def compare_posteriors(posts, criterion='WAIC'):
     """Compare posteriors of the same data by every available criterion.
 
@@ -232,9 +295,10 @@ def compare_posteriors(posts, criterion='WAIC'):
     Returns:
         ``(result, checks)``; ``result`` has ``criterion``, ``best_model``,
         ``selection_status``, ``n_data_points`` and ``table``, one row per
-        criterion (the AICc row is AIC when ``criterion`` is ``'AIC'``) with ``scale``, ``best`` (highest score), ``selected``
-        (``select_model``'s choice, preferring fewer parameters) and per
-        model ``value``, ``delta``, ``delta_error`` and ``grade``.
+        criterion (the AICc row is AIC when ``criterion`` is ``'AIC'``) with
+        ``scale``, ``best`` (highest score), ``selected`` (``select_model``'s
+        choice, preferring fewer parameters) and per-model ``value``,
+        ``delta``, ``delta_error`` and ``grade``.
 
     Raises:
         ValueError: If ``criterion`` is unknown or unavailable for a posterior.
@@ -247,18 +311,22 @@ def compare_posteriors(posts, criterion='WAIC'):
     bundles = {name: build_ic_bundle(post) for name, post in posts.items()}
     checks, rows, selections = [], [], {}
 
-    def missing_for(key):
+    def find_missing(key):
 
-        return [n for n, b in bundles.items() if not _is_available(b['criteria'][key]['value'])]
+        return [
+            name
+            for name, bundle in bundles.items()
+            if not _is_available(bundle['criteria'][key]['value'])
+        ]
 
     for key in COMPARE_CRITERIA:
         if key == 'AICc' and criterion == 'AIC':
             key = 'AIC'
-        elif key == 'AICc' and missing_for('AICc') and not missing_for('AIC'):
-            message = f'AICc is undefined for {", ".join(missing_for("AICc"))}; AIC is used'
+        elif key == 'AICc' and find_missing('AICc') and not find_missing('AIC'):
+            message = f'AICc is undefined for {", ".join(find_missing("AICc"))}; AIC is used'
             checks.append(make_check('info', 'criterion_unavailable', message))
             key = 'AIC'
-        missing = missing_for(key)
+        missing = find_missing(key)
         if missing:
             message = f'{key} is not available for {", ".join(missing)}, so it is skipped'
             checks.append(make_check('info', 'criterion_unavailable', message))
@@ -267,8 +335,8 @@ def compare_posteriors(posts, criterion='WAIC'):
             warnings.simplefilter('ignore')
             selection = select_model(bundles, criterion=key, threshold=SELECT_THRESHOLDS[key])
         selections[key] = selection
-        rows.append(_comparison_row(key, selection, bundles))
-        checks += _comparison_checks(key, rows[-1])
+        rows.append(_build_comparison_row(key, selection, bundles))
+        checks += _collect_comparison_checks(key, rows[-1])
 
     if criterion not in selections:
         raise ValueError(f'{criterion} is not available for every posterior; choose another')
@@ -298,64 +366,7 @@ def compare_posteriors(posts, criterion='WAIC'):
     return result, checks
 
 
-def _comparison_row(key, selection, bundles):
-    """Build one table row from a ``select_model`` result."""
-
-    factor = 2.0 if key == 'lnZ' else 1.0
-    group = selection['comparisons']['highest_score']
-    models = {}
-    for name, record in group['models'].items():
-        delta = factor * record['delta']
-        error = record['delta_error']
-        error = None if error is None else factor * error
-        is_best = name == group['reference_model']
-        models[name] = {
-            'value': bundles[name]['criteria'][key]['value'],
-            'delta': delta,
-            'delta_error': error,
-            'grade': 'best' if is_best else grade_difference(key, delta, error),
-        }
-
-    return {
-        'criterion': key,
-        'scale': _DELTA_SCALES[key],
-        'best': group['reference_model'],
-        'selected': selection['best_model'],
-        'models': models,
-    }
-
-
-def _comparison_checks(key, row):
-    """Return the uncertainty notes of one comparison row (provenance 1.2, 1.4)."""
-
-    checks = []
-    for name, record in row['models'].items():
-        if name == row['best'] or record['delta_error'] is None:
-            continue
-        if key == 'lnZ' and abs(record['delta']) < 2 * record['delta_error']:
-            checks.append(
-                make_check(
-                    'warn',
-                    'lnz_difference_within_error',
-                    f'{name}: 2 delta lnZ = {record["delta"]:.1f} is within twice its error '
-                    f'({record["delta_error"]:.1f}); rerun with more live points before '
-                    'reading the evidence',
-                )
-            )
-        if key in ('WAIC', 'LOOIC') and abs(record['delta']) / 2 < _SMALL_ELPD:
-            checks.append(
-                make_check(
-                    'info',
-                    'predictive_difference_small',
-                    f'{name}: |delta elpd| by {key} is below {_SMALL_ELPD:g}, so the '
-                    'predictive accuracy of the models does not clearly differ',
-                )
-            )
-
-    return checks
-
-
-def _interval_errors(row):
+def _compute_interval_errors(row):
     """Return ``(err_lo, err_hi)`` of a summary row, or ``(None, None)`` if undefined."""
 
     if None in (row['median'], row['low'], row['high']):
@@ -388,13 +399,13 @@ def write_result_table(name, summary, fmt, target):
             writer = csv.writer(f)
             writer.writerow(['address', 'median', 'low', 'high', 'err_lo', 'err_hi'])
             for address, row in params.items():
-                errors = _interval_errors(row)
+                errors = _compute_interval_errors(row)
                 writer.writerow([address, row['median'], row['low'], row['high'], *errors])
         return
 
     cells = []
     for row in params.values():
-        lower, upper = _interval_errors(row)
+        lower, upper = _compute_interval_errors(row)
         if lower is None:
             cells.append('--')
             continue

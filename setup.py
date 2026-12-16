@@ -66,7 +66,7 @@ setup(
         'mcp': ['mcp>=1.27,<2', *PURE_PIP_SAMPLERS],
     },
     entry_points={'console_scripts': ['bayspec-mcp = bayspec.mcp.cli:main']},
-    packages=find_packages(exclude=['examples*', 'docs*']),
+    packages=find_packages(include=['bayspec*']),
     package_data={
         'bayspec': [
             'docs/xsect/*.npz',

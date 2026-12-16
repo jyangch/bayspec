@@ -2,7 +2,7 @@
 
 matplotlib's pyplot state is process-global and not thread-safe, so every
 render runs under :data:`PLOT_LOCK`. The matplotlib backend is the entry
-point's choice: the MCP server selects ``Agg`` before importing bayspec.
+point's choice: the MCP CLI switches to ``Agg`` on startup.
 Plotly figures are written as HTML and JSON only; ``Figure.save`` is not
 used because its plotly path needs kaleido.
 """

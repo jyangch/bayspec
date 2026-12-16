@@ -36,3 +36,4 @@ force-sort-within-sections = true
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+markers = ["slow: tests that build wheels or install packages"]

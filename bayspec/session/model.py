@@ -129,6 +129,19 @@ def describe_model(model, name=None):
     return {'expr': model.expr, 'components': components}
 
 
+def describe_local_model(name):
+    """Return a JSON-ready view of a fresh local model instance.
+
+    Raises:
+        ValueError: If ``name`` is not a local model.
+    """
+
+    if name not in local_models:
+        raise ValueError(f'unknown model {name!r}; list local models with list_models')
+
+    return describe_model(local_models[name]())
+
+
 def _validate_expr_tree(tree, existing):
     """Reject any node outside the arithmetic whitelist and any unknown name."""
 
@@ -223,7 +236,7 @@ def build_model_from_expr(expr, existing):
     return model
 
 
-def _component(models, name, component):
+def _resolve_component(models, name, component):
     """Return the component model named ``component`` inside ``models[name]``."""
 
     if name not in models:
@@ -257,7 +270,7 @@ def resolve_param(models, units, address):
             )
         params = units[name].params
     else:
-        params = _component(models, name, component).params
+        params = _resolve_component(models, name, component).params
 
     return params[match_label(label, params)]
 
@@ -272,7 +285,7 @@ def resolve_cfg(models, address):
     kind, name, component, label = parse_address(address)
     if kind != 'model':
         raise ValueError(f'config address should be "<model>/<component>/<label>", got {address!r}')
-    config = _component(models, name, component).config
+    config = _resolve_component(models, name, component).config
 
     return config[match_label(label, config)]
 
@@ -317,13 +330,31 @@ def _snapshot_par(par):
 def _restore(par_snaps, cfg_snaps):
     """Undo parameter edits, then config edits, each in reverse order."""
 
-    for par, val, prior, frozen in reversed(par_snaps):
+    for par, value, prior, frozen in reversed(par_snaps):
         par.frozen = False
         par.prior = prior
-        par.val = val
+        par.val = value
         par.frozen = frozen
-    for cfg, val in reversed(cfg_snaps):
-        cfg.val = val
+    for cfg, value in reversed(cfg_snaps):
+        cfg.val = value
+
+
+def _is_outside_prior(par):
+    """Return ``True`` when the parameter's value has zero prior density."""
+
+    if par.prior is None:
+        return False
+
+    return not math.isfinite(float(par.prior.logpdf(par.val)))
+
+
+def _extract_label(models, units, address):
+    """Return the exact bayspec label of the parameter at ``address``."""
+
+    kind, name, component, label = parse_address(address)
+    params = units[name].params if kind == 'data' else models[name].mdicts[component].params
+
+    return match_label(label, params)
 
 
 def apply_changes(models, units, changes, require_priors=True):
@@ -385,7 +416,9 @@ def apply_changes(models, units, changes, require_priors=True):
             label = change['address'].rsplit('/', 1)[-1]
             par_snaps.append(_snapshot_par(par))
             if 'prior' in change:
-                found = check_prior(_label_of(models, units, change['address']), change['prior'])
+                found = check_prior(
+                    _extract_label(models, units, change['address']), change['prior']
+                )
                 if has_block(found):
                     raise ValueError(
                         '; '.join(c['message'] for c in found if c['level'] == 'block')
@@ -396,7 +429,7 @@ def apply_changes(models, units, changes, require_priors=True):
                 par.val = change['value']
             if 'frozen' in change:
                 par.frozen = change['frozen']
-            if ('value' in change or 'prior' in change) and _outside_prior(par):
+            if ('value' in change or 'prior' in change) and _is_outside_prior(par):
                 checks.append(
                     make_check(
                         'warn',
@@ -421,24 +454,6 @@ def apply_changes(models, units, changes, require_priors=True):
         raise ValueError(f'cannot apply change: {exc}') from exc
 
     return checks
-
-
-def _outside_prior(par):
-    """Return ``True`` when the parameter's value has zero prior density."""
-
-    if par.prior is None:
-        return False
-
-    return not math.isfinite(float(par.prior.logpdf(par.val)))
-
-
-def _label_of(models, units, address):
-    """Return the exact bayspec label of the parameter at ``address``."""
-
-    kind, name, component, label = parse_address(address)
-    params = units[name].params if kind == 'data' else models[name].mdicts[component].params
-
-    return match_label(label, params)
 
 
 def apply_links(models, units, groups):
@@ -466,7 +481,7 @@ def apply_links(models, units, groups):
 
 
 def read_param_state(par):
-    """Return the stored form ``{'value', 'frozen', 'prior'}`` of a parameter's live state.
+    """Return ``{'value', 'frozen', 'prior'}`` for a parameter's live state.
 
     The prior is written out even when it is the component's default, so
     a parameter that took another component's default through a link
@@ -563,9 +578,9 @@ def canonical_address(models, units, address, cfg=False):
 
     kind, name, component, label = parse_address(address)
     if cfg:
-        exact = match_label(label, _component(models, name, component).config)
+        exact = match_label(label, _resolve_component(models, name, component).config)
     else:
-        exact = _label_of(models, units, address)
+        exact = _extract_label(models, units, address)
 
     return f'{name}/{exact}' if kind == 'data' else f'{name}/{component}/{exact}'
 
@@ -601,7 +616,7 @@ def list_param_addresses(models, units, model_names=None, unit_names=None):
 
 
 def list_cfg_owners(models):
-    """Map ``id(Cfg)`` to its owner address: the first address, in model order, that reaches it.
+    """Map ``id(Cfg)`` to its first canonical address in model order.
 
     A component shared by several models holds one ``Cfg`` per config, so
     the session stores its value once, under this address.

@@ -22,7 +22,7 @@ import sys
 INSTALL_HINT = "bayspec-mcp needs the MCP SDK: pip install 'bayspec[mcp]'"
 
 
-def read_version() -> str:
+def read_version():
     """Return the installed bayspec version."""
 
     from bayspec.__info__ import __version__
@@ -30,7 +30,7 @@ def read_version() -> str:
     return __version__
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser():
     """Return the parser for serving (default) and ``export-skill``."""
 
     parser = argparse.ArgumentParser(
@@ -58,8 +58,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_export_skill(dest_dir: str, force: bool) -> None:
-    """Copy the skill and print its path; exit 1 when the target exists or cannot be written."""
+def run_export_skill(dest_dir, force):
+    """Copy the skill to ``dest_dir`` and print its path.
+
+    Exits with status 1 if the target already exists without ``force`` or
+    cannot be written.
+    """
 
     from bayspec.session.skill import export_skill
 
@@ -72,8 +76,12 @@ def run_export_skill(dest_dir: str, force: bool) -> None:
     print(path)
 
 
-def serve(args: argparse.Namespace) -> None:
-    """Serve MCP over stdio until the client disconnects."""
+def serve(args):
+    """Serve MCP over stdio until the client disconnects.
+
+    Raises:
+        SystemExit: If the optional ``mcp`` package is not installed.
+    """
 
     # bayspec already imported pyplot (via bayspec.__init__), so the variable
     # alone is too late for this process; it still reaches sampling jobs
@@ -99,7 +107,7 @@ def serve(args: argparse.Namespace) -> None:
     anyio.run(run_stdio, server, saved_fd)
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv=None):
     """Run ``bayspec-mcp`` with ``argv`` (default: the process arguments)."""
 
     args = build_parser().parse_args(argv)
