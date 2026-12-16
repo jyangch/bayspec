@@ -59,10 +59,10 @@ Relay every `warn` verbatim:
 
 Models are comparable **only** if every posterior was fitted to the exact same
 data units in the **same unit order**, with identical file hashes, PHA II row
-selectors, `notc`, `grpg`, `stat`, `weight`, and `time` when set (Burnham &
-Anderson 2002 Sec. 2.11). `bayspec_compare_models` refuses comparisons across
-differing datasets or unit orders with an error (`not fitted to the same
-data`).
+and response `EXTVER` selectors, `notc`, `grpg`, `stat`, `weight`, and `time`
+when set (Burnham & Anderson 2002 Sec. 2.11.1). `bayspec_compare_models`
+refuses comparisons across differing datasets or unit orders with an error
+(`not fitted to the same data`).
 
 ### Verified Interpretation Scales
 
@@ -71,8 +71,9 @@ data`).
 `criterion`, `best_model`, `selection_status`, `n_data_points`, and a `table`
 ordered by `lnZ`, `BIC`, `AICc` (or `AIC` when requested / `AICc` is
 undefined), `WAIC`, and `LOOIC`.
-Present the **full table** (not only the winner) and relay every `warn` and
-`info` (`criterion_unavailable`, `predictive_difference_small`, `few_channels`,
+Present the **full table** (not only the winner) and relay every `warn`
+(`lnz_difference_within_error`, `power_likelihood`) and `info`
+(`criterion_unavailable`, `predictive_difference_small`, `few_channels`,
 `selection_provisional`). Pay strict attention to **scale conventions**:
 
 1. **Bayesian Evidence `lnZ` — Bayes Factor (Kass & Raftery 1995, *JASA* 90,

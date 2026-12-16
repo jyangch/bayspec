@@ -109,8 +109,13 @@ Never confuse these two parameters (XSPEC App. B, "Low Count Spectra"):
 
 Always relay every `warn` verbatim to the user:
 
-- `bkg_gaussian_with_cstat` / `bkg_poisson_with_pgstat`: header `POISSERR`
-  disagrees with `stat`; confirm the background origin with the user.
+- `bkg_gaussian_with_cstat`: background header has `POISSERR=F` while `stat`
+  is `cstat`/`ppstat`; confirm the background origin with the user (usually
+  `pgstat`).
+- `bkg_poisson_with_pgstat`: background header has `POISSERR=T` **and**
+  `> 50%` of noticed background channels have `< 5` counts under `pgstat`
+  (high-count Poisson backgrounds do not trigger this warning); confirm
+  whether `cstat` is better suited.
 - `pstat_ignores_background`: a background file was provided with `pstat`;
   confirm whether the user meant `cstat`, `pgstat`, or dropping `bkg`.
 - `low_counts_with_chi2`: noticed channels with `< 5` counts under
@@ -121,5 +126,6 @@ Always relay every `warn` verbatim to the user:
   upper limit (`bayspec_calc_upperlimit`).
 - `data_file_problem` (`block`): returned by `bayspec_open_session` /
   `bayspec_get_session` when a data file is missing or modified (follow repair
-  mode in `protocol`; `bayspec_import_spec` refuses broken snapshots with an
-  error instead).
+  mode in `protocol`). In a healthy session `bayspec_import_spec` refuses
+  snapshots with broken files; in repair mode it accepts valid edits and keeps
+  repair mode active until every broken unit is resolved.

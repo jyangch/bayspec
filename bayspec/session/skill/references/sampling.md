@@ -91,9 +91,14 @@ and single-likelihood cost (`loglike_ms`):
      and `"the worker stopped without reporting (killed, out of memory, or the
      computer restarted); see stdout.log"` without signalling unrelated
      processes).
-   - When `state == 'done'`, `check_job` and `list_jobs` register the
-     posterior once in `session.json` and relay all posterior convergence and
-     fit warnings; `check_job` also returns the corner plot inline.
+   - When `state == 'done'`, both `check_job` and `list_jobs` register the
+     posterior once in `session.json` (and relay registration warnings such as
+     `job_name_taken` or `job_orphaned`). However, only `check_job` (as well
+     as `start_sampling(wait=True)` and `summarize_posterior`) relays all
+     posterior convergence and fit warnings — and `check_job` also returns the
+     corner plot inline. Whenever `list_jobs` shows a newly finished job,
+     follow up with `bayspec_check_job(job_id)` or
+     `bayspec_summarize_posterior(name)` so no convergence warnings are missed.
    - Job-stage warnings to relay verbatim:
      - `job_failed`: worker stopped or raised an error (inspect `error` and
        `log_tail`).
@@ -128,24 +133,27 @@ Use the sampler-appropriate diagnostics returned by
 - **Nested samplers (`ultranest`, `dynesty`, `nautilus`, `multinest`)**:
   - `nested_not_converged` (`warn`): emitted when `multinest` writes
     `1-max_iter_warning.txt` or a sampler's stats file reports
-    `converged=false` — increase live points or call budget and re-run. (Note:
-    when `nautilus` stops short of its stopping criterion, it raises an error
-    and finishes as `state='failed'` with `job_failed`; increase budget and
-    restart the plan to resume from its checkpoint.)
+    `converged=false` — increase live points or call budget and re-run under a
+    new result name (or ask the user before deleting the old result folder).
+    (Note: when `nautilus` stops short of its stopping criterion, it raises an
+    error and finishes as `state='failed'` with `job_failed`. Restarting the
+    *same* `plan_id` only resumes with unchanged `settings`; increasing
+    `nlive`/`neff`/`n_like_max` creates a different plan, so re-plan under a
+    new `name` or ask the user before removing the old folder.)
   - `low_ess` (`warn`): Kish effective sample size
     $\text{ESS} = (\sum w_i)^2 / \sum w_i^2 < 400$ (Buchner 2023, *Statistics
-    Surveys* 17, 169–215; Vehtari et al. 2021 Sec. 2 target of 400 effective
-    draws for stable tail quantiles and MCSE; checked for `ultranest`,
-    `dynesty`, and `nautilus` — not currently checked for `multinest`) —
-    increase `nlive` (or `neff` for `nautilus`, or `dynamic=True` for
-    `dynesty`).
+    Surveys* 17, 169–215 for Kish ESS; Vehtari et al. 2021 Sec. 2 /
+    `ultranest` default `min_ess=400` target for stable tail quantiles and
+    MCSE; checked for `ultranest`, `dynesty`, and `nautilus` — not currently
+    checked for `multinest`) — increase `nlive` (or `neff` for `nautilus`, or
+    `dynamic=True` for `dynesty`).
   - `heuristic:large_lnz_err` (`warn`): `lnZ_err > 0.5` (contributes $> 1$
     uncertainty to $2\ln B$ from a single model) — increase `nlive` or tighten
     `dlogz` before drawing strong Bayes-factor conclusions.
 - **`emcee`**:
   - `emcee_short_chain` (`warn`): `1-autocorr_time.json` is missing
-    (`AutocorrError`) or chain length $N < 50\,\max(\tau)$ (Foreman-Mackey et
-    al. 2013, *PASP* 125, 306; `emcee` `tutorials/autocorr` default `tol=50`)
-    — increase `nstep` and re-run.
-  - `heuristic:emcee_burnin` (`warn`): `discard < 2 * max(tau)` — increase
-    `discard` to remove burn-in transient.
+    (`AutocorrError`) or chain length $N < 50\,\max(\tau)$ (`emcee` official
+    `tutorials/autocorr` default `tol=50`) — increase `nstep` and re-run.
+  - `heuristic:emcee_burnin` (`warn`): `discard < 2 * max(tau)` (`emcee`
+    official `tutorials/monitor` rule of thumb) — increase `discard` to remove
+    burn-in transient.

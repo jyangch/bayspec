@@ -61,13 +61,26 @@ before adding components:
   $\text{photons}\,\text{cm}^{-2}\,\text{s}^{-1}\,\text{keV}^{-1}$ at
   `pivot_energy`). Negative prior lower bounds on `log$A$` or `log$kT$` are
   completely normal.
-- **`vfv_peak` config (`cpl`, `sbpl`, `sb2pl`, `csbpl`, `csb2pl`, `dsbpl`)**:
-  - Default `vfv_peak=True` parameterizes the cutoff via the $\nu F_\nu$ peak
-    `log$E_p$`, using $E_c = E_p / (2 + \alpha)$, which **mathematically
-    requires $\alpha > -2$** (`alpha <= -2` returns `NaN`).
-  - If fitting a soft spectrum where $\alpha$ approaches or falls below $-2$,
-    propose setting `vfv_peak=False` (which switches the parameter table from
-    `log$E_p$` to `log$E_c$`).
+- **`vfv_peak` config (`cpl`, `csbpl`, `csb2pl`, `sbpl`, `sb2pl`, `dsbpl`)**:
+  - Default `vfv_peak=True` parameterizes the high-energy turnover via the
+    $\nu F_\nu$ peak `log$E_p$`, which requires the spectrum to rise in
+    $\nu F_\nu$ below $E_p$ (e.g., $\alpha > -2$ for `cpl` via
+    $E_c = E_p / (2 + \alpha)$; $\alpha_2 > -2$ for `csbpl`/`csb2pl`;
+    $\alpha > -2 > \beta$ for `sbpl`/`sb2pl`; $\alpha_1 > -2$ and
+    $\alpha_2 > -2 > \beta$ for `dsbpl`); outside that domain the model
+    returns `NaN`.
+  - When fitting a soft or monotonic spectrum where the $\nu F_\nu$ peak
+    constraint fails, propose setting `vfv_peak=False`, which switches the
+    parameter table to the non-peak parameterization:
+    - `cpl`, `csbpl`, `csb2pl`: `log$E_p$` $\to$ `log$E_c$` (exponential
+      cutoff energy);
+    - `sbpl`, `sb2pl`: `($\alpha$, $\beta$, log$E_p$, log$A$)` $\to$
+      `($\alpha_1$, $\alpha_2$, log$E_b$, log$A$)` (break energy);
+    - `dsbpl`: `($\alpha_1$, $\alpha_2$, $\beta$, log$E_b$, log$E_p$, log$A$)`
+      $\to$ `($\alpha_1$, $\alpha_2$, $\alpha_3$, log$E_{b1}$, log$E_{b2}$,
+      log$A$)`.
+  - Always call `bayspec_describe_model` after changing `vfv_peak` to inspect
+    the updated parameter addresses and default priors.
 - **Absorption column density `$N_H$`**: linear, in units of
   **$10^{22}\,\text{cm}^{-2}$** (`tbabs`, `phabs`, `wabs`, `tinvabs`).
 - **`pivot_energy` config**: defaults to `100.0` keV on `band`/`hleband` and
