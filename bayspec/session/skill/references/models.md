@@ -115,9 +115,15 @@ before adding components:
     `bf`, `rf`, `$N_H$`): use `unif` or `truncnorm` truncated at `> 0` (or
     `>= 0`) so nested samplers never draw unphysical negative values.
 - **Atomic batch updates**: `bayspec_update_params(changes, links=...,
-  unlinks=...)` applies changes in the order `cfg -> links -> unlinks ->
-  params` and rolls back completely if any check blocks or an address is
-  invalid.
+  unlinks=...)` applies `changes` first (configs and parameter settings, in
+  list order), then `links`, then `unlinks`, and rolls back completely if any
+  check blocks or an address is invalid.
+  - A link group takes its first member's value and prior, and is frozen if
+    any member was frozen; `link_settings_replaced` (`warn`) lists every
+    member whose own setting was replaced. Agree the shared setting with the
+    user before linking.
+  - `unlinks` takes addresses out of their groups; each keeps the group's
+    current value, prior and frozen flag.
   - `settings_dropped` (`warn`): changing a `cfg` (e.g., `vfv_peak`) dropped
     stale settings belonging to removed parameters.
   - `value_outside_prior` (`warn`): a parameter's current value lies outside

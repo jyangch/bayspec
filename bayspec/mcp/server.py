@@ -366,17 +366,22 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
 
     @tool(WRITING)
     def bayspec_update_params(
-        changes: list[dict[str, Any]], links: list[list[str]] | None = None
+        changes: list[dict[str, Any]],
+        links: list[list[str]] | None = None,
+        unlinks: list[str] | None = None,
     ) -> Any:
         """Change parameters in one atomic batch: values, priors, frozen flags, configs, links.
 
         Each change has 'address' ('model/component/label' or 'unit/label',
         e.g. 'm1/cpl/alpha', 'me/sf') and any of 'value', 'prior'
         ({"name": "unif", "args": [-2, 1]}), 'frozen' (bool) or 'cfg'.
-        links lists address groups to tie together. Relay every warn check.
+        links lists address groups to tie together; a group takes its first
+        member's value and prior, and is frozen if any member was. unlinks
+        lists addresses to take out of their groups, keeping the current
+        setting. Order: changes, then links, then unlinks. Relay every warn check.
         """
 
-        return _call(holder.require().update_params, changes, links=links)
+        return _call(holder.require().update_params, changes, links=links, unlinks=unlinks)
 
     # ---- fitting ----
 

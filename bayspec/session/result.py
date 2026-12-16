@@ -345,8 +345,20 @@ def _comparison_checks(key, row):
     return checks
 
 
+def _interval_errors(row):
+    """Return ``(err_lo, err_hi)`` of a summary row, or ``(None, None)`` if undefined."""
+
+    if None in (row['median'], row['low'], row['high']):
+        return None, None
+
+    return row['median'] - row['low'], row['high'] - row['median']
+
+
 def write_result_table(name, summary, fmt, target):
     """Write a posterior's parameter table as CSV, JSON or a LaTeX row.
+
+    A quantile that is not finite (stored as ``None``) leaves its CSV cells
+    empty and its LaTeX cell as ``--``.
 
     Args:
         name: Result name (the LaTeX row label).
@@ -366,18 +378,17 @@ def write_result_table(name, summary, fmt, target):
             writer = csv.writer(f)
             writer.writerow(['address', 'median', 'low', 'high', 'err_lo', 'err_hi'])
             for address, row in params.items():
-                errors = [row['median'] - row['low'], row['high'] - row['median']]
+                errors = _interval_errors(row)
                 writer.writerow([address, row['median'], row['low'], row['high'], *errors])
         return
 
     cells = []
     for row in params.values():
-        median, lower, upper = (
-            row['median'],
-            row['median'] - row['low'],
-            row['high'] - row['median'],
-        )
-        cells.append(f'${median:.2f}_{{-{lower:.2f}}}^{{+{upper:.2f}}}$')
+        lower, upper = _interval_errors(row)
+        if lower is None:
+            cells.append('--')
+            continue
+        cells.append(f'${row["median"]:.2f}_{{-{lower:.2f}}}^{{+{upper:.2f}}}$')
     with open(target, 'w') as f:
         f.write(f'% {name}: median and {summary["interval"]:.2%} interval\n')
         f.write('% ' + ' & '.join(['name', *params]) + '\n')

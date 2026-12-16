@@ -59,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def run_export_skill(dest_dir: str, force: bool) -> None:
-    """Copy the skill and print its path; exit 1 when the target exists."""
+    """Copy the skill and print its path; exit 1 when the target exists or cannot be written."""
 
     from bayspec.session.skill import export_skill
 
@@ -67,6 +67,8 @@ def run_export_skill(dest_dir: str, force: bool) -> None:
         path = export_skill(dest_dir, force=force)
     except FileExistsError as exc:
         sys.exit(f'{exc.filename} already exists; run again with --force to replace it')
+    except OSError as exc:
+        sys.exit(f'cannot export the skill: {exc}')
     print(path)
 
 

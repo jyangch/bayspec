@@ -32,6 +32,17 @@ SAMPLER_MODULES = MappingProxyType(
     }
 )
 
+# pip distribution that installs each sampler (its version is recorded in plans)
+SAMPLER_DISTRIBUTIONS = MappingProxyType(
+    {
+        'multinest': 'pymultinest',
+        'nautilus': 'nautilus-sampler',
+        'ultranest': 'ultranest',
+        'dynesty': 'dynesty',
+        'emcee': 'emcee',
+    }
+)
+
 # arguments the session sets itself, never taken from the user's settings
 _RESERVED_SETTINGS = ('self', 'savepath', 'resume', 'random_seed', 'verbose')
 
@@ -174,7 +185,7 @@ def sampler_version(sampler):
     from importlib.metadata import PackageNotFoundError, version
 
     try:
-        return version(SAMPLER_MODULES[sampler])
+        return version(SAMPLER_DISTRIBUTIONS[sampler])
     except PackageNotFoundError:
         return None
 

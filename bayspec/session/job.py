@@ -172,19 +172,23 @@ def is_worker(pid, job_dir):
     A recorded pid outlives its process: after a crash or a reboot it may
     belong to another program, which must neither keep the job ``running``
     nor receive our signals. The worker's command line ends with its job
-    directory.
+    directory, compared by real path so that two sessions with the same job
+    name differ while a symlinked session path still matches; ``-ww`` keeps
+    ``ps`` from cutting long command lines.
     """
 
     if not is_alive(pid):
         return False
     listing = subprocess.run(
-        ['ps', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True, check=False
+        ['ps', '-ww', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True, check=False
     )
     command = listing.stdout.strip()
+    marker = 'bayspec.session.worker '
+    if marker not in command:
+        return False
+    worker_dir = command.split(marker, 1)[1]
 
-    return 'bayspec.session.worker' in command and command.endswith(
-        os.sep + os.path.basename(job_dir)
-    )
+    return os.path.realpath(worker_dir) == os.path.realpath(job_dir)
 
 
 def spawn_worker(job_dir):

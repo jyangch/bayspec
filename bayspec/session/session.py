@@ -426,12 +426,20 @@ class Session:
         return None
 
     def _check_new_name(self, name, kind):
-        """Validate a new object name; replacing an object of the same kind is allowed."""
+        """Validate a new object name; replacing an object of the same kind is allowed.
+
+        A running or finished sampling job also holds its name: it becomes a
+        result of that name once registered.
+        """
 
         check_name(name)
         existing = self._kind_of(name)
         if existing is not None and existing != kind:
             raise ValueError(f'name {name!r} is already used by an object in {existing}')
+        if kind != 'results':
+            status = job.read_raw_status(job.job_dir_of(self._workdir, name))
+            if status is not None and status['state'] in ('running', 'done'):
+                raise ValueError(f'job {name!r} is {status["state"]}; choose another name')
 
     def _require(self, kind, name):
         """Raise a readable error when ``name`` is not an object of ``kind``."""
@@ -645,7 +653,7 @@ class Session:
             candidate = copy.deepcopy(self._spec)
             candidate['models'][name] = {'expr': expr}
             objects = self._commit('build_model', {'name': name, 'expr': expr}, candidate)
-            result = {'name': name, **describe_model(objects['models'][name])}
+            result = {'name': name, **describe_model(objects['models'][name], name)}
 
         return self._envelope('build_model', result)
 
@@ -699,7 +707,9 @@ class Session:
                 known = [set(g) for g in candidate['links'] + new_links]
                 if len(canonical) > 1 and set(canonical) not in known:
                     new_links.append(canonical)
+            before = self._link_settings(models, units, new_links)
             apply_links(models, units, new_links)
+            checks.extend(self._replaced_link_checks(before, models, units, new_links))
             for canonical in new_links:
                 candidate['links'].append(canonical)
                 self._store_linked_state(candidate, models, units, owners, canonical)
@@ -713,6 +723,50 @@ class Session:
         result = {'changed': touched, 'links': new_links, 'unlinked': unlinks}
 
         return self._envelope('update_params', result, checks)
+
+    @staticmethod
+    def _link_settings(models, units, groups):
+        """Return ``{address: (value, prior, frozen)}`` for every member of ``groups``."""
+
+        settings = {}
+        for group in groups:
+            for address in group:
+                par = resolve_param(models, units, address)
+                settings[address] = (par.val, par.prior_info, par.frozen)
+
+        return settings
+
+    @classmethod
+    def _replaced_link_checks(cls, before, models, units, groups):
+        """Warn about link members whose value, prior or frozen flag the link replaced.
+
+        ``Par.link`` gives a group its first member's value and prior, and
+        freezes it if any member was frozen, so the other members' own
+        settings are lost without this warning.
+        """
+
+        after = cls._link_settings(models, units, groups)
+        checks = []
+        for group in groups:
+            replaced = []
+            for address in group:
+                if before[address] == after[address]:
+                    continue
+                changes = [
+                    f'{field} {old} -> {new}'
+                    for field, old, new in zip(
+                        ('value', 'prior', 'frozen'), before[address], after[address], strict=True
+                    )
+                    if old != new
+                ]
+                replaced.append(f'{address} ({", ".join(changes)})')
+            if replaced:
+                message = f'the link group led by {group[0]} now shares one setting: ' + '; '.join(
+                    replaced
+                )
+                checks.append(make_check('warn', 'link_settings_replaced', message))
+
+        return checks
 
     def _unlink(self, candidate, models, units, addresses):
         """Take ``addresses`` out of their link groups in ``candidate``.
@@ -1009,6 +1063,23 @@ class Session:
 
         return self._envelope('export_spec', {'path': target}, files=[target])
 
+    def _all_addresses(self):
+        """Return every parameter address of the live objects, linked members included."""
+
+        addresses = {
+            f'{name}/{component}/{label}'
+            for name, model in self._objects['models'].items()
+            for component, params in model.pdicts.items()
+            for label in params
+        }
+        addresses |= {
+            f'{name}/{label}'
+            for name, unit in self._objects['data_units'].items()
+            for label in unit.params
+        }
+
+        return addresses
+
     def export_script(self, path=None, overwrite=False):
         """Write the session as a standalone bayspec script.
 
@@ -1023,7 +1094,7 @@ class Session:
         self._require_healthy()
         target = self._export_target(path or 'exports/fit_script.py', '.py', overwrite)
         with open(target, 'w') as f:
-            f.write(spec_to_script(self._spec))
+            f.write(spec_to_script(self._spec, addresses=self._all_addresses()))
 
         checks = []
         current = fit_hash(self._spec)
@@ -1420,12 +1491,20 @@ class Session:
         and a fingerprint of each data unit as frozen in the plan.
 
         Returns:
-            Checks: a warning when the job's inference no longer exists.
+            Checks: a warning when the job's inference no longer exists, or
+            when an object took the job's name (the job files stay on disk).
         """
 
         with self._mutex:
             if job_id in self._spec['results']:
                 return []
+            taken = self._kind_of(job_id)
+            if taken is not None:
+                message = (
+                    f'sampling job {job_id!r} finished, but {taken} already has an object named '
+                    f'{job_id!r}, so it is not kept as a result; its files stay in jobs/{job_id}'
+                )
+                return [make_check('warn', 'job_name_taken', message)]
             job_dir = job.job_dir_of(self._workdir, job_id)
             plan = job.read_plan(job_dir)
             infer = plan['infer']
@@ -1438,10 +1517,7 @@ class Session:
 
             frozen = plan['spec']
             units = [u for d, _ in frozen['infers'][infer]['pairs'] for u in frozen['data'][d]]
-            fingerprint = {
-                u: {k: frozen['data_units'][u].get(k) for k in self._FINGERPRINT_KEYS}
-                for u in units
-            }
+            fingerprint = {u: self._fingerprint_of(frozen['data_units'][u]) for u in units}
             report = job.read_json(os.path.join(job_dir, 'summary.json'))
             candidate = copy.deepcopy(self._spec)
             candidate['results'][job_id] = {
@@ -1461,6 +1537,20 @@ class Session:
             self._commit('register_job', {'job_id': job_id}, candidate)
 
         return []
+
+    @classmethod
+    def _fingerprint_of(cls, entry):
+        """Return the fields of a data-unit entry that decide what a posterior was fitted to.
+
+        ``time`` (the tag time-dependent models read) joins only when set, so
+        results saved before it was tracked keep matching untimed ones.
+        """
+
+        fingerprint = {k: entry.get(k) for k in cls._FINGERPRINT_KEYS}
+        if entry.get('time') is not None:
+            fingerprint['time'] = entry['time']
+
+        return fingerprint
 
     def summarize_posterior(self, name):
         """Summarise a posterior result, check it and draw its corner plot.
@@ -1521,8 +1611,8 @@ class Session:
             if list(self._spec['results'][name]['data_fingerprint'].items()) != reference:
                 raise ValueError(
                     f'{names[0]!r} and {name!r} were not fitted to the same data (units in the '
-                    'same order, files, notc, grpg, stat and weight must match); their criteria '
-                    'cannot be compared'
+                    'same order, files, notc, grpg, stat, weight and time must match); their '
+                    'criteria cannot be compared'
                 )
         posts = {name: self._posterior(name)['analyzer'] for name in names}
         result, checks = result_ops.compare_posteriors(posts, criterion)

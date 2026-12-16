@@ -518,7 +518,7 @@ def check_posterior(post, summary, sampler, savepath):
 
     Args:
         post: A bayspec ``Posterior``.
-        summary: Its summary from ``analysis.summarize_posterior``.
+        summary: Its summary from ``result.summarize_posterior``.
         sampler: Sampler name.
         savepath: Folder holding the sampler's output files.
 
@@ -558,7 +558,7 @@ def _check_boundaries(post, summary):
     checks = []
     for par, (address, row) in zip(post.free_par.values(), summary['params'].items(), strict=True):
         low, high = float(par.prior.ppf(0.0)), float(par.prior.ppf(1.0))
-        if not (np.isfinite(low) and np.isfinite(high)):
+        if not (np.isfinite(low) and np.isfinite(high)) or None in (row['low'], row['high']):
             continue
         margin = fraction * (high - low)
         side = None

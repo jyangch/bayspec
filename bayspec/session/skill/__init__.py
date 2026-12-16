@@ -52,7 +52,9 @@ def export_skill(dest_dir, force=False):
     Args:
         dest_dir: Folder that receives the skill; created if missing, ``~``
             is expanded.
-        force: Replace an existing ``<dest_dir>/bayspec`` folder.
+        force: Replace an existing ``<dest_dir>/bayspec``. A symlink there
+            is removed and replaced by a real folder; the folder it pointed
+            to is left untouched.
 
     Returns:
         Absolute path of the copied skill folder.
@@ -63,12 +65,16 @@ def export_skill(dest_dir, force=False):
     """
 
     target = os.path.join(os.path.abspath(os.path.expanduser(dest_dir)), 'bayspec')
-    if os.path.exists(target):
+    if os.path.lexists(target):
         if not force:
             raise FileExistsError(
                 errno.EEXIST, 'skill folder already exists; pass force=True to replace it', target
             )
-        shutil.rmtree(target)
+        # a symlink (also a dangling one) is replaced, never followed into its target
+        if os.path.islink(target) or not os.path.isdir(target):
+            os.unlink(target)
+        else:
+            shutil.rmtree(target)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with as_file(files('bayspec.session.skill')) as source:
         shutil.copytree(source, target, ignore=shutil.ignore_patterns('__pycache__', '.*', '*.py'))

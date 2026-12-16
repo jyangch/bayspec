@@ -117,8 +117,12 @@ def _start_lines(spec, variables):
     ]
 
 
-def _fit_lines(name, entry, spec, variables, restore):
-    """Return the lines of one saved result: a maxlike fit or a sampling run."""
+def _fit_lines(name, entry, spec, variables, restore, addresses=None):
+    """Return the lines of one saved result: a maxlike fit or a sampling run.
+
+    A sampling run's start values for parameters not in ``addresses`` (a
+    config change removed them) become comments instead of failing lines.
+    """
 
     lines = ['for par, value in start_values:', '    par.val = value'] if restore else []
     pairs = spec['infers'][entry['infer']]['pairs']
@@ -130,6 +134,9 @@ def _fit_lines(name, entry, spec, variables, restore):
         return lines
 
     for address, value in (entry.get('init_values') or {}).items():
+        if addresses is not None and address not in addresses:
+            lines.append(f'# start value of {address} skipped: the parameter no longer exists')
+            continue
         lines.append(f'{_par_ref(address, variables)}.val = {value!r}')
     lines.append(f'{var} = BayesInfer([{pair_text}]).{entry["sampler"]}(')
     lines += [f'    {key}={value!r},' for key, value in entry['settings'].items()]
@@ -172,13 +179,15 @@ def _setting_lines(spec, variables):
     return lines
 
 
-def spec_to_script(spec, savepath=SAVEPATH_TOKEN):
+def spec_to_script(spec, savepath=SAVEPATH_TOKEN, addresses=None):
     """Return a runnable Python script that rebuilds a session snapshot.
 
     Args:
         spec: A validated session snapshot.
         savepath: Directory the script writes fit results to; each result
             goes to ``<savepath>/<result name>``.
+        addresses: Optional set of every parameter address the snapshot
+            builds; saved start values outside it are written as comments.
 
     Returns:
         The script source, ending with a newline.
@@ -233,7 +242,8 @@ def spec_to_script(spec, savepath=SAVEPATH_TOKEN):
     if several:
         blocks.append(_start_lines(spec, variables))
     for i, (name, entry) in enumerate(spec['results'].items()):
-        blocks.append(_fit_lines(name, entry, spec, variables, restore=several and i > 0))
+        restore = several and i > 0
+        blocks.append(_fit_lines(name, entry, spec, variables, restore, addresses))
 
     text = [block for block in blocks if block]
     if not _needs_main_guard(spec):
