@@ -102,8 +102,11 @@ and single-likelihood cost (`loglike_ms`):
    - Job-stage warnings to relay verbatim:
      - `job_failed`: worker stopped or raised an error (inspect `error` and
        `log_tail`).
-     - `job_orphaned`: job finished, but its inference was deleted beforehand,
-       so it cannot be registered as a result.
+     - `job_orphaned`: job finished, but its inference was deleted or its
+       sampled inputs changed beforehand, so it cannot be registered as a
+       result; remove the orphaned job record with
+       `bayspec_delete_object(job_id)` to free its name (its files under
+       `results/<job_id>` stay on disk).
      - `job_name_taken`: job finished, but another object or non-posterior
        result now holds its name, so it is not registered (its files stay in
        `jobs/<job_id>`).

@@ -127,5 +127,6 @@ Always relay every `warn` verbatim to the user:
 - `data_file_problem` (`block`): returned by `bayspec_open_session` /
   `bayspec_get_session` when a data file is missing or modified (follow repair
   mode in `protocol`). In a healthy session `bayspec_import_spec` refuses
-  snapshots with broken files; in repair mode it accepts valid edits and keeps
+  snapshots with broken files or blocked statistics (and always refuses while
+  a sampling job is running); in repair mode it accepts valid edits and keeps
   repair mode active until every broken unit is resolved.

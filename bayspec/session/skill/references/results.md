@@ -58,11 +58,11 @@ Relay every `warn` verbatim:
 ### Hard Precondition
 
 Models are comparable **only** if every posterior was fitted to the exact same
-data units in the **same unit order**, with identical file hashes, PHA II row
-and response `EXTVER` selectors, `notc`, `grpg`, `stat`, `weight`, and `time`
-when set (Burnham & Anderson 2002 Sec. 2.11.1). `bayspec_compare_models`
-refuses comparisons across differing datasets or unit orders with an error
-(`not fitted to the same data`).
+data units in the **same unit order** (including repeated units), with
+identical file hashes, PHA II row and response `EXTVER` selectors, `notc`,
+`grpg`, `stat`, `weight`, and `time` when set (Burnham & Anderson 2002
+Sec. 2.11.1). `bayspec_compare_models` refuses comparisons across differing
+datasets or unit orders with an error (`not fitted to the same data`).
 
 ### Verified Interpretation Scales
 
