@@ -428,18 +428,18 @@ class Session:
     def _check_new_name(self, name, kind):
         """Validate a new object name; replacing an object of the same kind is allowed.
 
-        A running or finished sampling job also holds its name: it becomes a
-        result of that name once registered.
+        A running or finished sampling job also holds its name, for objects
+        and maximum-likelihood results alike: it becomes a posterior result of
+        that name once registered.
         """
 
         check_name(name)
         existing = self._kind_of(name)
         if existing is not None and existing != kind:
             raise ValueError(f'name {name!r} is already used by an object in {existing}')
-        if kind != 'results':
-            status = job.read_raw_status(job.job_dir_of(self._workdir, name))
-            if status is not None and status['state'] in ('running', 'done'):
-                raise ValueError(f'job {name!r} is {status["state"]}; choose another name')
+        status = job.read_raw_status(job.job_dir_of(self._workdir, name))
+        if status is not None and status['state'] in ('running', 'done'):
+            raise ValueError(f'job {name!r} is {status["state"]}; choose another name')
 
     def _require(self, kind, name):
         """Raise a readable error when ``name`` is not an object of ``kind``."""
