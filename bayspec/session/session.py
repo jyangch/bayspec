@@ -184,9 +184,15 @@ class Session:
             session = cls(workdir, root_dir, lock_fd)
             spec_path = os.path.join(workdir, 'session.json')
             if os.path.exists(spec_path):
-                with open(spec_path) as f:
-                    spec = json.load(f)
-                validate_spec(spec)
+                try:
+                    with open(spec_path) as f:
+                        spec = json.load(f)
+                    validate_spec(spec)
+                except ValueError as exc:
+                    raise ValueError(
+                        f'{spec_path} is damaged ({exc}); repair or replace session.json, '
+                        'or open another folder'
+                    ) from None
                 session._check_spec_paths(spec)
                 session._problems = session._file_problems(spec)
                 if not session._problems:
