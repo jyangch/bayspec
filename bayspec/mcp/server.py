@@ -18,9 +18,9 @@ from mcp.types import ToolAnnotations
 
 from ..model.local import local_models
 from ..session import Session, list_skill_topics, read_skill
+from ..session.build import resolve_path, resolve_workdir
 from ..session.data import inspect_files
 from ..session.model import describe_model, list_local_models, list_prior_names
-from ..session.session import resolve_path, resolve_workdir
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITING = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
@@ -84,10 +84,16 @@ def _envelope(result):
     return {'result': result, 'checks': [], 'next': [], 'files': []}
 
 
+# session operations whose tool name is not the prefixed operation name
+_TOOL_NAMES = {'status': 'get_session'}
+
+
 def _prefix_next(envelope):
     """Rename suggested next operations to their MCP tool names."""
 
-    return {**envelope, 'next': [TOOL_PREFIX + op for op in envelope['next']]}
+    names = [TOOL_PREFIX + _TOOL_NAMES.get(op, op) for op in envelope['next']]
+
+    return {**envelope, 'next': names}
 
 
 def _with_image(envelope):
@@ -346,26 +352,26 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
     def bayspec_describe_model(name: str) -> Any:
         """Show a model's components, parameters (addresses, values, priors) and configs.
 
-        name may be a session model or a local model kind such as 'cpl'.
+        name may be a session model or a local model such as 'cpl'.
         """
 
         if holder.session is not None:
             return _call(holder.session.describe_model, name)
 
-        def describe_kind():
+        def describe_local_model():
 
             if name not in local_models:
-                raise ValueError(f'unknown model kind {name!r}; call {TOOL_PREFIX}list_models')
+                raise ValueError(f'unknown model {name!r}; call {TOOL_PREFIX}list_models')
             return _envelope(describe_model(local_models[name]()))
 
-        return _call(describe_kind)
+        return _call(describe_local_model)
 
     @tool(WRITING)
     def bayspec_build_model(name: str, expr: str) -> Any:
         """Build a named model from an expression such as 'cpl', 'band' or 'tbabs*(cpl+bb)'.
 
         Names in expr refer to existing session models (shared) or to local
-        model kinds (new instances); repeated kinds get keys cpl, cpl_2, ...
+        models (new instances); a repeated local model gets keys cpl, cpl_2, ...
         """
 
         return _call(holder.require().build_model, name, expr)

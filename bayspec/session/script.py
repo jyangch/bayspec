@@ -20,6 +20,9 @@ SAVEPATH_TOKEN = './bayspec_results'
 _UNIT_KEYS = ('src', 'bkg', 'rmf', 'arf', 'rsp', 'notc', 'stat', 'grpg', 'rebn', 'time')
 _BASE_IMPORTS = ('BayesInfer', 'Data', 'DataUnit', 'MaxLikeFit')
 
+# names the script itself binds or calls, which no session object may take
+_SCRIPT_NAMES = ('savepath', 'start_values', 'par', 'value', 'print')
+
 
 def _session_names(spec):
     """Return every object name of a snapshot, in snapshot order."""
@@ -207,7 +210,8 @@ def spec_to_script(spec, savepath=SAVEPATH_TOKEN, addresses=None):
         'maxlike' in kinds_of_results,
     )
     used = [name for name, need in zip(_BASE_IMPORTS, needed, strict=True) if need]
-    variables = _make_variables(spec, {*used, *kinds, *priors, 'savepath', 'start_values'})
+    reserved = {*used, *kinds, *priors, *_SCRIPT_NAMES}
+    variables = _make_variables(spec, reserved)
 
     blocks = []
     imports = [f'from bayspec import {", ".join(used)}'] if used else []

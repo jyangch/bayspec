@@ -17,6 +17,7 @@ import numpy as np
 from ..infer import BayesInfer, Posterior
 from ..util.tools import select_model
 from . import job
+from .build import build_objects
 from .check import check_posterior, check_power_likelihood, make_check
 
 INTERVAL = 0.6827
@@ -69,13 +70,11 @@ def load_posterior(job_dir, entry):
 
     Returns:
         ``(Posterior, objects)``: the posterior and the private objects it
-        was built on (see ``session.build_objects``).
+        was built on (see ``build.build_objects``).
 
     Raises:
         ValueError: If a data file changed or the sampler files are missing.
     """
-
-    from .session import build_objects
 
     plan = job.read_plan(job_dir)
     objects = build_objects(plan['spec'])

@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 import fcntl
 import importlib.util
 import json
+import math
 import os
 import shutil
 import threading
@@ -29,39 +30,52 @@ from types import MappingProxyType
 import numpy as np
 
 from ..__info__ import __version__
-from ..data import Data, DataUnit
+from ..data import DataUnit
 from ..infer import BayesInfer, Infer, MaxLikeFit
 from ..model.local import local_models
 from ..util.plot import _CTS_STYLES, _FIT_STYLES, _MODEL_STYLES, Plot
 from . import infer as infer_ops, job, result as result_ops
+from .build import FILE_KEYS, build_objects, resolve_path, resolve_workdir, verify_files
 from .check import check_data_unit, check_statistic, has_block, make_check
-from .data import build_data_unit, describe_data_unit, inspect_files, split_row_suffix
+from .data import (
+    build_data_unit,
+    describe_data_unit,
+    inspect_files,
+    split_row_suffix,
+)
 from .model import (
     apply_changes,
     apply_links,
-    build_model_from_expr,
     canonical_address,
+    check_replaced_links,
     describe_model,
     expr_names,
+    list_cfg_owners,
     list_local_models,
+    list_object_users,
     list_param_addresses,
     list_param_owners,
     list_prior_names,
+    merge_link_groups,
+    read_link_settings,
+    read_param_state,
+    resolve_cfg,
     resolve_param,
 )
 from .plot import render
 from .script import spec_to_script
 from .snapshot import (
+    SECTION_LABELS,
     check_name,
     fit_hash,
     fit_sections,
     hash_file,
+    is_real_number,
     new_spec,
     parse_address,
     validate_spec,
 )
 
-_FILE_KEYS = ('src', 'bkg', 'rsp', 'rmf', 'arf')
 _KIND_KEYS = ('data_units', 'data', 'models', 'infers')
 _NAME_KINDS = (*_KIND_KEYS, 'results')
 _PLOT_STYLES = MappingProxyType(
@@ -73,128 +87,7 @@ _PLOT_STYLES = MappingProxyType(
     }
 )
 _BARE_MODEL_RANGE = (1.0, 1e4)  # keV, grid for a model drawn without data
-
-
-def resolve_path(path, base_dir, root_dir=None, must_exist=True, allow_row=False):
-    """Resolve a user path, keeping a ``:ii`` row suffix of a spectral file.
-
-    ``~`` is expanded and relative paths are taken from ``base_dir``. Only
-    spectral files (``allow_row=True``) carry a row suffix; any other path
-    keeps a trailing ``:ii`` as part of its name.
-
-    Args:
-        path: Path as the user wrote it.
-        base_dir: Directory relative paths start from.
-        root_dir: Directory every resolved path must stay inside, or ``None``.
-        must_exist: Require the file or directory to exist.
-        allow_row: Split off and re-attach a ``:ii`` row suffix.
-
-    Returns:
-        The absolute path, with the row suffix re-attached.
-
-    Raises:
-        FileNotFoundError: If ``must_exist`` and the path is missing.
-        ValueError: If the path leaves ``root_dir``.
-    """
-
-    file_path, row = split_row_suffix(str(path)) if allow_row else (str(path), None)
-    file_path = os.path.expanduser(file_path)
-    if not os.path.isabs(file_path):
-        file_path = os.path.join(base_dir, file_path)
-    file_path = os.path.abspath(file_path)
-
-    if root_dir is not None:
-        # realpath on both sides: macOS reports /var as /private/var, and links may lead out
-        real, real_root = os.path.realpath(file_path), os.path.realpath(root_dir)
-        if os.path.commonpath([real, real_root]) != real_root:
-            raise ValueError(f'path {file_path} is outside the allowed root folder {real_root}')
-    if must_exist and not os.path.exists(file_path):
-        raise FileNotFoundError(2, 'No such file or directory', file_path)
-
-    return file_path if row is None else f'{file_path}:{row}'
-
-
-def resolve_workdir(workdir, root_dir=None):
-    """Resolve a session folder the way every entry point does.
-
-    A relative folder is taken from ``root_dir`` when one is set, as for
-    the paths of ``inspect_files`` before a session is open, and from the
-    current directory otherwise; a client may start the server anywhere.
-
-    Args:
-        workdir: Folder as the user wrote it.
-        root_dir: Directory the folder must stay inside, or ``None``.
-
-    Returns:
-        The absolute folder path.
-
-    Raises:
-        ValueError: If the folder leaves ``root_dir``.
-    """
-
-    root_dir = None if root_dir is None else os.path.realpath(os.path.expanduser(root_dir))
-    base_dir = os.getcwd() if root_dir is None else root_dir
-
-    return resolve_path(workdir, base_dir, root_dir, must_exist=False)
-
-
-def verify_files(name, entry):
-    """Check that every file of a data-unit entry exists and is unchanged."""
-
-    for key in _FILE_KEYS:
-        if not entry.get(key):
-            continue
-        path = split_row_suffix(entry[key])[0]
-        if not os.path.exists(path):
-            raise ValueError(f'data unit {name!r}: file {path} is missing')
-        expected = entry.get('hashes', {}).get(key)
-        if expected is not None and hash_file(path) != expected:
-            raise ValueError(f'data unit {name!r}: file {path} changed since it was added')
-
-
-def build_objects(spec):
-    """Rebuild every bayspec object a snapshot describes.
-
-    Shared by the session and the sampling worker, so both build the same
-    objects from the same snapshot.
-
-    Order: data units (files verified), data containers, models in
-    insertion order (later expressions may name earlier models),
-    configs, parameter links, parameter settings, inferences. Links go
-    before settings so a setting made on any linked parameter applies
-    to its whole group.
-
-    Returns:
-        Dict with ``data_units``, ``data``, ``models`` and ``infers`` (lists
-        of ``(Data, model)`` pairs).
-
-    Raises:
-        ValueError: If a data file is missing or changed, or an object
-            cannot be built.
-    """
-
-    units = {}
-    for name, entry in spec['data_units'].items():
-        verify_files(name, entry)
-        units[name] = build_data_unit(entry)
-    data = {name: Data([(u, units[u]) for u in names]) for name, names in spec['data'].items()}
-
-    models = {}
-    for name, entry in spec['models'].items():
-        models[name] = build_model_from_expr(entry['expr'], models)
-
-    cfg_changes = [{'address': a, 'cfg': v} for a, v in spec['cfgs'].items()]
-    apply_changes(models, units, cfg_changes)
-    apply_links(models, units, spec['links'])
-    par_changes = [{'address': a, **state} for a, state in spec['params'].items()]
-    apply_changes(models, units, par_changes)
-
-    infers = {
-        name: [(data[d], models[m]) for d, m in entry['pairs']]
-        for name, entry in spec['infers'].items()
-    }
-
-    return {'data_units': units, 'data': data, 'models': models, 'infers': infers}
+_MIN_ENERGY = 1e-10  # keV, grid start when a response has no positive channel edge
 
 
 class Session:
@@ -219,7 +112,7 @@ class Session:
             'preview_fit': ('update_params', 'run_maxlike'),
             'run_maxlike': ('plot', 'export_script'),
             'plot': ('export_script',),
-            'import_spec': ('get_session',),
+            'import_spec': ('status',),
             'plan_sampling': ('start_sampling',),
             'start_sampling': ('check_job',),
             'check_job': ('check_job',),
@@ -383,7 +276,7 @@ class Session:
         """
 
         for entry in spec['data_units'].values():
-            for key in _FILE_KEYS:
+            for key in FILE_KEYS:
                 if entry.get(key):
                     entry[key] = resolve_path(
                         entry[key], self._workdir, self._root_dir, must_exist=False, allow_row=True
@@ -531,7 +424,22 @@ class Session:
 
         if name not in self._spec[kind]:
             known = ', '.join(self._spec[kind]) or 'none'
-            raise ValueError(f'unknown {kind[:-1].replace("_", " ")} {name!r}; known: {known}')
+            raise ValueError(f'unknown {SECTION_LABELS[kind]} {name!r}; known: {known}')
+
+    def _require_priors(self, infer):
+        """Refuse a fit whose free parameters include one without a prior.
+
+        Raises:
+            ValueError: Naming each such parameter.
+        """
+
+        missing = [row['address'] for row in self._free_params(infer) if row['prior'] is None]
+        if missing:
+            verb = 'has' if len(missing) == 1 else 'have'
+            raise ValueError(
+                f'{", ".join(missing)} {verb} no prior, so it cannot be free; freeze it or give '
+                'it a prior with update_params'
+            )
 
     def _resolve_path(self, path, must_exist=True, allow_row=False):
         """Resolve a user path against the workdir (see :func:`resolve_path`)."""
@@ -568,7 +476,13 @@ class Session:
         path = os.path.join(self._workdir, 'history.jsonl')
         if os.path.exists(path):
             with open(path) as f:
-                history = [json.loads(line) for line in f.readlines()[-10:]]
+                lines = [line for line in f.read().splitlines() if line.strip()]
+            for line in lines[-10:]:
+                # a crash can leave a half-written last line
+                try:
+                    history.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
 
         result = {
             'workdir': self._workdir,
@@ -617,7 +531,7 @@ class Session:
         return self._envelope('describe_data', result, files=files)
 
     def list_models(self, kind=None, keyword=None):
-        """List local model kinds (see ``model.list_local_models``)."""
+        """List the local models (see ``model.list_local_models``)."""
 
         return self._envelope('list_models', list_local_models(kind, keyword))
 
@@ -627,7 +541,7 @@ class Session:
         return self._envelope('list_priors', list_prior_names())
 
     def describe_model(self, name):
-        """Describe a session model, or a fresh instance of a local model kind."""
+        """Describe a session model, or a fresh instance of a local model."""
 
         if name in self._spec['models']:
             self._require_healthy()
@@ -635,7 +549,7 @@ class Session:
         elif name in local_models:
             description = describe_model(local_models[name]())
         else:
-            raise ValueError(f'unknown model {name!r}; not a session model nor a local model kind')
+            raise ValueError(f'unknown model {name!r}; not a session model nor a local model')
 
         return self._envelope('describe_model', description)
 
@@ -678,6 +592,10 @@ class Session:
 
         with self._mutex:
             self._check_new_name(name, 'data_units')
+            if rsp is None and rmf is None:
+                raise ValueError('a data unit needs a response: pass rsp or rmf (with arf)')
+            if rsp is not None and rmf is not None:
+                raise ValueError('pass either rsp or rmf, not both')
             if rsp is not None and arf is not None:
                 raise ValueError(
                     'rsp already includes the effective area, so bayspec would ignore arf; '
@@ -697,6 +615,8 @@ class Session:
             if has_block(checks):
                 raise ValueError('; '.join(c['message'] for c in checks if c['level'] == 'block'))
 
+            if name in self._spec['data_units']:
+                checks = checks + self._stale_result_checks({name})
             candidate = copy.deepcopy(self._spec)
             candidate['data_units'][name] = entry
             self._commit('add_data_unit', {'name': name, **files, **settings}, candidate)
@@ -729,7 +649,7 @@ class Session:
         """Build a named model from an expression such as ``'tbabs*(cpl+bb)'``.
 
         Names in ``expr`` refer to session models (shared instances) or to
-        local model kinds (new instances).
+        local models (new instances).
         """
 
         self._require_healthy()
@@ -755,11 +675,13 @@ class Session:
                 Addresses: ``'<model>/<component>/<label>'`` or
                 ``'<unit>/<label>'``; labels may be written loosely
                 (``alpha``, ``logEp``).
-            links: Optional list of address groups to link together. A group
-                equal (as a set) to an existing one is skipped.
+            links: Optional list of address groups to link together. Groups
+                that share a member are one group (linking is transitive);
+                a group already linked is skipped.
             unlinks: Optional list of addresses to take out of their link
                 group; each keeps the group's current value, prior and
-                frozen flag. Applied after ``links``.
+                frozen flag, and the rest of the group stays linked.
+                Applied after ``links``.
 
         Returns:
             Envelope whose result lists the canonical addresses changed.
@@ -773,39 +695,40 @@ class Session:
             models, units = trial['models'], trial['data_units']
             checks = apply_changes(models, units, changes)
             owners = list_param_owners(models, units)
+            cfg_owners = list_cfg_owners(models)
 
             candidate = copy.deepcopy(self._spec)
-            touched = []
+            touched, targets = [], []
             for change in changes:
                 if 'cfg' in change:
-                    address = canonical_address(models, units, change['address'], cfg=True)
+                    cfg = resolve_cfg(models, change['address'])
+                    address = cfg_owners[id(cfg)]
+                    self._drop_cfg_aliases(candidate, models, cfg)
                     candidate['cfgs'][address] = change['cfg']
+                    targets.append(cfg)
                 else:
-                    address = owners[id(resolve_param(models, units, change['address']))]
+                    par = resolve_param(models, units, change['address'])
+                    address = owners[id(par)]
                     state = candidate['params'].pop(address, {})
                     state.update({k: v for k, v in change.items() if k != 'address'})
                     candidate['params'][address] = state
+                    targets.append(par)
                 touched.append(address)
 
             if any('cfg' in change for change in changes):
                 checks.extend(self._drop_stale_settings(candidate, models, units))
 
-            new_links = []
-            for group in links:
-                canonical = list(dict.fromkeys(canonical_address(models, units, a) for a in group))
-                known = [set(g) for g in candidate['links'] + new_links]
-                if len(canonical) > 1 and set(canonical) not in known:
-                    new_links.append(canonical)
-            before = self._link_settings(models, units, new_links)
+            new_links = self._new_link_groups(candidate, models, units, links)
+            before = read_link_settings(models, units, new_links)
             apply_links(models, units, new_links)
-            checks.extend(self._replaced_link_checks(before, models, units, new_links))
-            for canonical in new_links:
-                candidate['links'].append(canonical)
-                self._store_linked_state(candidate, models, units, owners, canonical)
+            checks.extend(check_replaced_links(before, models, units, new_links))
+            if new_links:
+                self._store_linked_states(candidate, models, units, owners, new_links)
+            targets += [resolve_param(models, units, a) for g in new_links for a in g]
             if unlinks:
-                self._unlink(candidate, models, units, unlinks)
+                targets += self._unlink(candidate, models, units, unlinks)
 
-            checks.extend(self._stale_result_checks(touched))
+            checks.extend(self._stale_result_checks(list_object_users(models, units, targets)))
             args = {'changes': changes, 'links': links, 'unlinks': unlinks}
             self._commit('update_params', args, candidate)
 
@@ -814,87 +737,110 @@ class Session:
         return self._envelope('update_params', result, checks)
 
     @staticmethod
-    def _link_settings(models, units, groups):
-        """Return ``{address: (value, prior, frozen)}`` for every member of ``groups``."""
+    def _drop_cfg_aliases(candidate, models, cfg):
+        """Remove every stored value of ``cfg``, whichever model address it was stored under."""
 
-        settings = {}
-        for group in groups:
-            for address in group:
-                par = resolve_param(models, units, address)
-                settings[address] = (par.val, par.prior_info, par.frozen)
+        for address in list(candidate['cfgs']):
+            try:
+                same = resolve_cfg(models, address) is cfg
+            except ValueError:
+                continue
+            if same:
+                del candidate['cfgs'][address]
 
-        return settings
+    @staticmethod
+    def _new_link_groups(candidate, models, units, links):
+        """Return the requested link groups, canonical, that are not linked already."""
 
-    @classmethod
-    def _replaced_link_checks(cls, before, models, units, groups):
-        """Warn about link members whose value, prior or frozen flag the link replaced.
+        new_links = []
+        for group in links:
+            canonical = list(dict.fromkeys(canonical_address(models, units, a) for a in group))
+            known = merge_link_groups(candidate['links'] + new_links)
+            if len(canonical) > 1 and not any(set(canonical) <= set(g) for g in known):
+                new_links.append(canonical)
 
-        ``Par.link`` gives a group its first member's value and prior, and
-        freezes it if any member was frozen, so the other members' own
-        settings are lost without this warning.
+        return new_links
+
+    @staticmethod
+    def _store_linked_states(candidate, models, units, owners_before, new_links):
+        """Merge ``new_links`` into the stored groups and store each changed group's setting once.
+
+        ``Par.link`` gives the whole group the first member's value, prior
+        and frozen flag (frozen if any member was), so the members' earlier
+        settings are replaced by one setting, under the group's owner
+        address, that reproduces the live state.
         """
 
-        after = cls._link_settings(models, units, groups)
-        checks = []
+        groups = merge_link_groups(candidate['links'] + new_links)
+        linked = {a for g in new_links for a in g}
+        owners = list_param_owners(models, units)
         for group in groups:
-            replaced = []
-            for address in group:
-                if before[address] == after[address]:
-                    continue
-                changes = [
-                    f'{field} {old} -> {new}'
-                    for field, old, new in zip(
-                        ('value', 'prior', 'frozen'), before[address], after[address], strict=True
-                    )
-                    if old != new
-                ]
-                replaced.append(f'{address} ({", ".join(changes)})')
-            if replaced:
-                message = f'the link group led by {group[0]} now shares one setting: ' + '; '.join(
-                    replaced
-                )
-                checks.append(make_check('warn', 'link_settings_replaced', message))
-
-        return checks
+            if not linked & set(group):
+                continue
+            pars = [resolve_param(models, units, a) for a in group]
+            for par in pars:
+                candidate['params'].pop(owners_before[id(par)], None)
+            candidate['params'][owners[id(pars[0])]] = read_param_state(pars[0])
+        candidate['links'] = groups
 
     def _unlink(self, candidate, models, units, addresses):
         """Take ``addresses`` out of their link groups in ``candidate``.
 
         Each unlinked parameter, and each remaining member of its group, gets
-        a copy of the group's setting under its new owner address, so values,
-        priors and frozen flags do not change.
+        a copy of the group's live setting under its new owner address, so
+        values, priors and frozen flags do not change. The rest of a group
+        stays linked.
+
+        Returns:
+            The ``Par`` of every member of an affected group.
 
         Raises:
             ValueError: If an address is not in any link group.
         """
 
-        owners = list_param_owners(models, units)
-        leaving = {}
+        leaving = []
         for address in addresses:
             canonical = canonical_address(models, units, address)
-            group = next((g for g in candidate['links'] if canonical in g), None)
-            if group is None:
+            if not any(canonical in g for g in candidate['links']):
                 raise ValueError(f'{canonical} is not linked to any parameter')
-            leaving.setdefault(id(group), (group, []))[1].append(canonical)
+            leaving.append(canonical)
 
-        # read each group's state once, before any group changes
-        affected = {}
-        for group, members in leaving.values():
-            first = resolve_param(models, units, group[0])
-            state = candidate['params'].pop(owners[id(first)], None)
-            if state is None:
-                state = {'value': first.val, 'frozen': first.frozen}
-            for member in group:
-                affected[member] = state
-            for member in dict.fromkeys(members):
-                group.remove(member)
-        candidate['links'] = [g for g in candidate['links'] if len(g) > 1]
+        owners = list_param_owners(models, units)
+        states, members = {}, []
+        for group in candidate['links']:
+            if not set(group) & set(leaving):
+                continue
+            pars = [resolve_param(models, units, a) for a in group]
+            state = read_param_state(pars[0])
+            candidate['params'].pop(owners[id(pars[0])], None)
+            states.update({address: state for address in group})
+            members += pars
+        candidate['links'] = merge_link_groups(
+            [[a for a in g if a not in leaving] for g in candidate['links']]
+        )
+        self._store_states(candidate, states)
 
-        trial = build_objects(candidate)
-        new_owners = list_param_owners(trial['models'], trial['data_units'])
-        for member, state in affected.items():
-            par = resolve_param(trial['models'], trial['data_units'], member)
-            candidate['params'][new_owners[id(par)]] = copy.deepcopy(state)
+        return members
+
+    def _store_states(self, candidate, states):
+        """Store ``{address: state}`` in ``candidate`` under each parameter's owner address.
+
+        Owners are read from a trial build of ``candidate`` (of its healthy
+        part while the session is under repair); a parameter of a broken
+        data unit keeps its state under its own address.
+        """
+
+        spec = self._without_units(candidate, self._problems) if self._problems else candidate
+        trial = build_objects(spec)
+        models, units = trial['models'], trial['data_units']
+        owners = list_param_owners(models, units)
+        for address, state in states.items():
+            try:
+                par = resolve_param(models, units, address)
+            except ValueError:
+                candidate['params'][address] = copy.deepcopy(state)
+                continue
+            candidate['params'][owners[id(par)]] = copy.deepcopy(state)
 
     @staticmethod
     def _drop_stale_settings(candidate, models, units):
@@ -929,45 +875,26 @@ class Session:
 
         return [make_check('warn', 'settings_dropped', message)]
 
-    @staticmethod
-    def _store_linked_state(candidate, models, units, owners_before, group):
-        """Store a new link group's setting once, under the group's owner address.
+    def _stale_result_checks(self, names):
+        """Warn when an edited model or data unit feeds an inference that already has a result.
 
-        ``Par.link`` gives the whole group the first member's value, prior
-        and frozen flag (frozen if any member was), so the members' earlier
-        settings are replaced by one setting that reproduces that state.
+        Args:
+            names: Names of the models and data units the edit reached,
+                through shared components and links included.
         """
 
-        pars = [resolve_param(models, units, a) for a in group]
-        before = {owners_before[id(par)] for par in pars}
-        source_prior = candidate['params'].get(owners_before[id(pars[0])], {}).get('prior')
-        for address in before:
-            candidate['params'].pop(address, None)
-        owner = list_param_owners(models, units)[id(pars[0])]
-        state = {'value': pars[0].val, 'frozen': pars[0].frozen}
-        if source_prior is not None:
-            state['prior'] = source_prior
-        candidate['params'][owner] = state
-
-    def _stale_result_checks(self, addresses):
-        """Warn when an edited object feeds an inference that already has a result."""
-
-        names = {parse_address(a)[1] for a in addresses}
         checks = []
         for result_name, entry in self._spec['results'].items():
             used = set()
             for data_name, model_name in self._spec['infers'][entry['infer']]['pairs']:
                 used.add(model_name)
                 used.update(self._spec['data'][data_name])
-            if names & used:
-                checks.append(
-                    {
-                        'level': 'warn',
-                        'code': 'result_stale',
-                        'message': f'result {result_name!r} was computed before this change; '
-                        're-run it to reflect the new settings',
-                    }
+            if set(names) & used:
+                message = (
+                    f'result {result_name!r} was computed before this change; '
+                    're-run it to reflect the new settings'
                 )
+                checks.append(make_check('warn', 'result_stale', message))
 
         return checks
 
@@ -1000,19 +927,17 @@ class Session:
         return self._envelope('setup_infer', result)
 
     def _free_params(self, infer_name):
-        """Return ``[{'address', 'value', 'prior'}]`` for the free parameters of an inference."""
+        """Return ``[{'address', 'value', 'prior'}]`` for the free parameters of an inference.
 
-        pairs = self._spec['infers'][infer_name]['pairs']
-        model_names = list(dict.fromkeys(m for _, m in pairs))
-        unit_names = list(dict.fromkeys(u for d, _ in pairs for u in self._spec['data'][d]))
-        rows = list_param_addresses(
-            self._objects['models'], self._objects['data_units'], model_names, unit_names
-        )
+        The list is the inference's own ``free_par``, so a linked group
+        counts once, as in sampling plans and fits.
+        """
+
+        addresses = self._addresses(self._objects)
 
         return [
-            {'address': address, 'value': par.val, 'prior': par.prior_info}
-            for address, par in rows
-            if not par.frozen
+            {'address': addresses[id(par)], 'value': par.val, 'prior': par.prior_info}
+            for par in self._infer(infer_name).free_par.values()
         ]
 
     def delete_object(self, name):
@@ -1039,15 +964,15 @@ class Session:
 
             candidate = copy.deepcopy(self._spec)
             del candidate[kind][name]
-            survivors = {} if self._problems else self._unlinked_survivors(name)
+            survivors = self._unlinked_survivors(name)
             for section in ('params', 'cfgs'):
                 for address in [a for a in candidate[section] if parse_address(a)[1] == name]:
                     del candidate[section][address]
-            candidate['links'] = [
-                g for g in candidate['links'] if all(parse_address(a)[1] != name for a in g)
-            ]
-            for address, state in survivors.items():
-                candidate['params'][address] = state
+            candidate['links'] = merge_link_groups(
+                [[a for a in g if parse_address(a)[1] != name] for g in candidate['links']]
+            )
+            if survivors:
+                self._store_states(candidate, survivors)
             dropped = [name] if kind == 'results' else []
             if kind == 'infers':
                 dropped = [r for r, e in candidate['results'].items() if e['infer'] == name]
@@ -1083,19 +1008,29 @@ class Session:
     def _unlinked_survivors(self, name):
         """Return the settings that link-group survivors keep when ``name`` is deleted.
 
-        Deleting an object breaks every link group it belongs to. Each
-        remaining member then gets its own copy of the group's setting, so
-        its value, prior and frozen flag do not change.
+        Deleting an object takes its parameters out of their link groups;
+        the other members stay linked and keep the group's value, prior and
+        frozen flag. The setting is read from the live objects, or, under
+        repair, from a build of the snapshot's healthy part; a group that
+        reaches a broken data unit falls back to its stored setting.
+
+        Returns:
+            ``{address: state}`` for every surviving member of an affected group.
         """
 
         objects = self._objects
-        owners = list_param_owners(objects['models'], objects['data_units'])
+        if self._problems:
+            objects = build_objects(self._without_units(self._spec, self._problems))
         survivors = {}
         for group in self._spec['links']:
             if all(parse_address(a)[1] != name for a in group):
                 continue
-            first = resolve_param(objects['models'], objects['data_units'], group[0])
-            state = self._spec['params'].get(owners[id(first)])
+            try:
+                par = resolve_param(objects['models'], objects['data_units'], group[0])
+                state = read_param_state(par)
+            except ValueError:
+                stored = [self._spec['params'][a] for a in group if a in self._spec['params']]
+                state = stored[0] if stored else None
             for address in group:
                 if state is not None and parse_address(address)[1] != name:
                     survivors[address] = copy.deepcopy(state)
@@ -1251,6 +1186,7 @@ class Session:
 
         self._require_healthy()
         self._require('infers', infer)
+        self._require_priors(infer)
         result = infer_ops.preview_fit(self._infer(infer), self._addresses(self._objects))
 
         return self._envelope('preview_fit', result)
@@ -1276,6 +1212,7 @@ class Session:
         self._require_healthy()
         with self._mutex:
             self._require('infers', infer)
+            self._require_priors(infer)
             if method not in infer_ops.MAXLIKE_METHODS:
                 raise ValueError(
                     f'method should be one of {infer_ops.MAXLIKE_METHODS}, got {method!r}'
@@ -1315,7 +1252,7 @@ class Session:
 
         Args:
             infer: Inference name.
-            sampler: One of ``fit.SAMPLERS``; ``None`` takes the recommendation.
+            sampler: One of ``infer.SAMPLERS``; ``None`` takes the recommendation.
             settings: Keyword arguments for the sampler (``nlive``, ``nstep``,
                 ``n_workers``, ...); bayspec's defaults fill the rest.
             name: Result and job name, default ``'<infer>_<sampler>'``.
@@ -1335,6 +1272,7 @@ class Session:
         self._require_healthy()
         with self._mutex:
             self._require('infers', infer)
+            self._require_priors(infer)
             if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
                 raise ValueError(f'seed should be a non-negative integer, got {seed!r}')
             objects = build_objects(self._spec)
@@ -1672,7 +1610,7 @@ class Session:
         if entry.get('time') is not None:
             fingerprint['time'] = entry['time']
         rows = {}
-        for key in _FILE_KEYS:
+        for key in FILE_KEYS:
             if entry.get(key):
                 row = split_row_suffix(entry[key])[1]
                 if row is not None:
@@ -1775,8 +1713,10 @@ class Session:
         if not self._is_posterior(name):
             raise ValueError(f'{name!r} is not a posterior result')
         for label, value in (('emin', emin), ('emax', emax)):
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
-                raise ValueError(f'{label} should be a positive energy in keV, got {value!r}')
+            if not is_real_number(value) or not math.isfinite(value) or not value > 0:
+                raise ValueError(
+                    f'{label} should be a finite positive energy in keV, got {value!r}'
+                )
         if not emin < emax:
             raise ValueError(f'emin should be below emax, got {emin} and {emax}')
         if isinstance(negrid, bool) or not isinstance(negrid, int) or negrid < 2:
@@ -1901,13 +1841,19 @@ class Session:
 
     @staticmethod
     def _energy_grid(units):
-        """Return a log grid (keV) over the noticed channels of ``DataUnit`` objects."""
+        """Return a log grid (keV) over the response channels of ``DataUnit`` objects.
+
+        A first channel starting at 0 keV is skipped: the grid starts at the
+        lowest positive edge (``_MIN_ENERGY`` when there is none).
+        """
 
         if not units:
             low, high = _BARE_MODEL_RANGE
         else:
             edges = np.concatenate([np.asarray(u.rsp_chbin).ravel() for u in units])
-            low, high = float(np.min(edges)), float(np.max(edges))
+            positive = edges[edges > 0]
+            low = float(np.min(positive)) if positive.size else _MIN_ENERGY
+            high = max(float(np.max(edges)), low * 10)
 
         return np.logspace(np.log10(low), np.log10(high), 300)
 

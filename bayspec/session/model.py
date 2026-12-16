@@ -1,4 +1,4 @@
-"""Model catalog, safe model expressions and ordered parameter changes.
+"""Model catalog, safe model expressions, ordered parameter changes and links.
 
 Only ``bayspec.model.local`` models are available in v1. Expressions are
 parsed with :mod:`ast` and restricted to names, numbers and the four
@@ -12,7 +12,7 @@ import operator
 from ..model.local import local_models
 from ..util.prior import all_priors
 from .check import check_prior, has_block, make_check
-from .snapshot import check_param_state, match_label, parse_address
+from .snapshot import check_param_state, is_real_number, match_label, parse_address
 
 _KINDS = ('add', 'mul', 'math')
 _BINOPS = {
@@ -22,6 +22,9 @@ _BINOPS = {
     ast.Div: operator.truediv,
 }
 _CHANGE_KEYS = ('address', 'value', 'prior', 'frozen', 'cfg')
+
+# configs whose numeric value must stay above (or at) a physical bound
+_CFG_BOUNDS = {'redshift': (0.0, True), 'pivot_energy': (0.0, False)}
 
 
 def list_local_models(kind=None, keyword=None):
@@ -67,6 +70,17 @@ def list_prior_names():
     """Return the sorted names of the available prior distributions."""
 
     return sorted(all_priors)
+
+
+def prior_to_spec(prior):
+    """Return ``{'name', 'args'}`` that rebuilds ``prior``, or ``None`` without one."""
+
+    if prior is None:
+        return None
+
+    args = [arg.item() if hasattr(arg, 'item') else arg for arg in prior.args]
+
+    return {'name': type(prior).__name__, 'args': args}
 
 
 def build_prior(prior_spec):
@@ -263,6 +277,38 @@ def resolve_cfg(models, address):
     return config[match_label(label, config)]
 
 
+def check_cfg_value(address, cfg, new_val):
+    """Refuse a config value of the wrong type or outside its physical range.
+
+    The current value sets the type: a flag takes only ``True`` or
+    ``False``, a number only a finite real number (never a bool), a string
+    only a string. ``redshift`` must be >= 0 and ``pivot_energy`` > 0.
+
+    Raises:
+        ValueError: Naming the config and the value expected.
+    """
+
+    current = cfg.val
+    if isinstance(current, bool):
+        if not isinstance(new_val, bool):
+            raise ValueError(f'config {address} should be true or false, got {new_val!r}')
+        return
+    if isinstance(current, str):
+        if not isinstance(new_val, str):
+            raise ValueError(f'config {address} should be a string, got {new_val!r}')
+        return
+    if current is None and new_val is None:
+        return
+    if not is_real_number(new_val) or not math.isfinite(new_val):
+        raise ValueError(f'config {address} should be a finite number, got {new_val!r}')
+    label = address.rsplit('/', 1)[-1]
+    if label in _CFG_BOUNDS:
+        bound, inclusive = _CFG_BOUNDS[label]
+        if new_val < bound or (new_val == bound and not inclusive):
+            relation = '>=' if inclusive else '>'
+            raise ValueError(f'config {address} should be {relation} {bound:g}, got {new_val!r}')
+
+
 def _snapshot_par(par):
 
     return (par, par.val, par.prior, par.frozen)
@@ -280,20 +326,24 @@ def _restore(par_snaps, cfg_snaps):
         cfg.val = val
 
 
-def apply_changes(models, units, changes):
+def apply_changes(models, units, changes, require_priors=True):
     """Apply parameter and config edits as one atomic batch.
 
     Order is fixed: every ``cfg`` first (a config such as ``vfv_peak`` can
     switch a component's parameter table), then ``prior``, ``value`` and
     ``frozen`` of each parameter. If anything fails -- an unknown address,
-    a bad prior, a blocking prior check, a rejected value -- every edit
-    made so far is undone and ``ValueError`` is raised.
+    a bad prior or config value, a blocking prior check, a rejected value,
+    a parameter left free without a prior -- every edit made so far is
+    undone and ``ValueError`` is raised.
 
     Args:
         models: Mapping of session model names to Model objects.
         units: Mapping of session data-unit names to DataUnit objects.
         changes: List of dicts with ``address`` and any of ``value``,
             ``prior`` (``{'name', 'args'}``), ``frozen`` (bool) and ``cfg``.
+        require_priors: Refuse a changed parameter left free without a
+            prior. Rebuilds of a stored snapshot pass ``False``, so such a
+            session still opens; fits then refuse it.
 
     Returns:
         List of non-blocking check records (warnings to relay).
@@ -324,6 +374,7 @@ def apply_changes(models, units, changes):
         for change in changes:
             if 'cfg' in change:
                 cfg = resolve_cfg(models, change['address'])
+                check_cfg_value(change['address'], cfg, change['cfg'])
                 cfg_snaps.append((cfg, cfg.val))
                 cfg.val = change['cfg']
 
@@ -353,6 +404,15 @@ def apply_changes(models, units, changes):
                         f'value {par.val:g} of {label} lies outside its prior {par.prior.info}; '
                         'fits start from an impossible point until one of them changes',
                     )
+                )
+        for change in changes if require_priors else ():
+            if 'cfg' in change:
+                continue
+            par = resolve_param(models, units, change['address'])
+            if not par.frozen and par.prior is None:
+                raise ValueError(
+                    f'{change["address"]} has no prior, so it cannot be free; give it a prior '
+                    "in the same change, e.g. {'name': 'unif', 'args': [low, high]}"
                 )
     except Exception as exc:
         _restore(par_snaps, cfg_snaps)
@@ -405,6 +465,89 @@ def apply_links(models, units, groups):
             pars[0].link(other)
 
 
+def read_param_state(par):
+    """Return the stored form ``{'value', 'frozen', 'prior'}`` of a parameter's live state.
+
+    The prior is written out even when it is the component's default, so
+    a parameter that took another component's default through a link
+    keeps it after the link is gone.
+    """
+
+    state = {'value': par.val, 'frozen': par.frozen}
+    prior = prior_to_spec(par.prior)
+    if prior is not None:
+        state['prior'] = prior
+
+    return state
+
+
+def read_link_settings(models, units, groups):
+    """Return ``{address: (value, prior, frozen)}`` for every member of ``groups``."""
+
+    settings = {}
+    for group in groups:
+        for address in group:
+            par = resolve_param(models, units, address)
+            settings[address] = (par.val, par.prior_info, par.frozen)
+
+    return settings
+
+
+def check_replaced_links(before, models, units, groups):
+    """Warn about link members whose value, prior or frozen flag the link replaced.
+
+    ``Par.link`` gives a group its first member's value and prior, and
+    freezes it if any member was frozen, so the other members' own
+    settings are lost without this warning.
+
+    Args:
+        before: :func:`read_link_settings` of ``groups`` before linking.
+        models: Mapping of session model names to Model objects.
+        units: Mapping of session data-unit names to DataUnit objects.
+        groups: The address groups just linked.
+    """
+
+    after = read_link_settings(models, units, groups)
+    checks = []
+    for group in groups:
+        replaced = []
+        for address in group:
+            if before[address] == after[address]:
+                continue
+            fields = zip(('value', 'prior', 'frozen'), before[address], after[address], strict=True)
+            changes = [f'{field} {old} -> {new}' for field, old, new in fields if old != new]
+            replaced.append(f'{address} ({", ".join(changes)})')
+        if replaced:
+            message = f'the link group led by {group[0]} now shares one setting: ' + '; '.join(
+                replaced
+            )
+            checks.append(make_check('warn', 'link_settings_replaced', message))
+
+    return checks
+
+
+def merge_link_groups(groups):
+    """Merge address groups that share a member into disjoint groups.
+
+    Linking is transitive (``Par.link`` joins whole groups), so two groups
+    with a common address are one group. Order follows first appearance.
+
+    Returns:
+        List of address lists with at least two members each.
+    """
+
+    merged = []
+    for group in groups:
+        members = list(dict.fromkeys(group))
+        overlapping = [g for g in merged if set(g) & set(members)]
+        for other in overlapping:
+            merged.remove(other)
+        combined = [a for g in overlapping for a in g]
+        merged.append(list(dict.fromkeys(combined + members)))
+
+    return [g for g in merged if len(g) > 1]
+
+
 def canonical_address(models, units, address, cfg=False):
     """Return ``address`` with its label replaced by bayspec's exact label.
 
@@ -455,6 +598,55 @@ def list_param_addresses(models, units, model_names=None, unit_names=None):
                 rows.append((f'{name}/{label}', par))
 
     return rows
+
+
+def list_cfg_owners(models):
+    """Map ``id(Cfg)`` to its owner address: the first address, in model order, that reaches it.
+
+    A component shared by several models holds one ``Cfg`` per config, so
+    the session stores its value once, under this address.
+    """
+
+    owners = {}
+    for name, model in models.items():
+        for component, member in model.mdicts.items():
+            for label, cfg in member.config.items():
+                owners.setdefault(id(cfg), f'{name}/{component}/{label}')
+
+    return owners
+
+
+def list_object_users(models, units, targets):
+    """Return the names of the models and data units that hold ``targets``.
+
+    Args:
+        models: Mapping of session model names to Model objects.
+        units: Mapping of session data-unit names to DataUnit objects.
+        targets: ``Par`` or ``Cfg`` objects; a ``Par`` counts with every
+            parameter linked to it.
+
+    Returns:
+        Set of model and data-unit names.
+    """
+
+    ids, stack = set(), list(targets)
+    while stack:
+        member = stack.pop()
+        if id(member) not in ids:
+            ids.add(id(member))
+            stack.extend(getattr(member, 'mates', ()))
+
+    names = set()
+    for name, model in models.items():
+        for member in model.mdicts.values():
+            held = [*member.params.values(), *member.config.values()]
+            if any(id(obj) in ids for obj in held):
+                names.add(name)
+    for name, unit in units.items():
+        if any(id(par) in ids for par in unit.params.values()):
+            names.add(name)
+
+    return names
 
 
 def expr_names(expr):

@@ -20,6 +20,7 @@ import json
 import keyword
 import math
 import re
+from types import MappingProxyType
 
 from ..__info__ import __version__
 from ..model.local import local_models
@@ -33,6 +34,17 @@ _SPEC_KEYS = ('data_units', 'data', 'models', 'infers', 'params', 'cfgs', 'links
 _LABEL_DROP = str.maketrans('', '', '$\\{}_ ')
 _NAMED_SECTIONS = ('data_units', 'data', 'models', 'infers', 'results')
 NAME_PATTERN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+
+# what one object of each named section is called in messages
+SECTION_LABELS = MappingProxyType(
+    {
+        'data_units': 'data unit',
+        'data': 'data container',
+        'models': 'model',
+        'infers': 'inference',
+        'results': 'result',
+    }
+)
 
 
 def new_spec():
@@ -153,7 +165,7 @@ def _validate_references(spec):
     def require(name, section, where):
 
         if name not in spec[section]:
-            raise ValueError(f'{where} refers to unknown {section[:-1]} {name!r}')
+            raise ValueError(f'{where} refers to unknown {SECTION_LABELS[section]} {name!r}')
 
     for name, entry in spec['data_units'].items():
         if not isinstance(entry, dict) or not isinstance(entry.get('src'), str):

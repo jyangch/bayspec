@@ -18,6 +18,10 @@ from ..data import DataUnit
 _ROW_SUFFIX = re.compile(r'^(.*):(\d+)$')
 _NONE_VALUES = ('', 'none', 'NONE', 'None')
 _BKG_EXTS = ('.bkg', '.bak', '.bkg2', '.bak2')
+_RMF_EXTS = ('.rmf', '.rmf2')
+_COMPRESSED_EXTS = ('.gz', '.z', '.bz2')
+_MATRIX_EXTS = ('MATRIX', 'SPECRESP MATRIX', 'SPECRESP_MATRIX')
+_RESPONSE_KEYS = ('rsp', 'rmf', 'arf')
 _ENTRY_KEYS = ('src', 'bkg', 'rmf', 'arf', 'rsp', 'stat', 'notc', 'grpg', 'rebn', 'time', 'weight')
 
 
@@ -61,6 +65,52 @@ def split_row_suffix(path):
     return os.path.join(head, match.group(1)), int(match.group(2))
 
 
+def split_fits_ext(path):
+    """Return ``(root, ext)`` of a FITS path, looking through a compression suffix.
+
+    ``ext`` is lowercase: ``'obs.bkg.gz'`` gives ``('obs', '.bkg')``.
+    """
+
+    root, ext = os.path.splitext(path)
+    if ext.lower() in _COMPRESSED_EXTS:
+        root, ext = os.path.splitext(root)
+
+    return root, ext.lower()
+
+
+def list_extvers(path, key):
+    """Return the ``EXTVER`` of each matrix (``rsp``, ``rmf``) or ``SPECRESP`` (``arf``) HDU."""
+
+    names = ('SPECRESP',) if key == 'arf' else _MATRIX_EXTS
+    with fits.open(path) as hdul:
+        return [int(hdu.ver) for hdu in hdul if hdu.name in names]
+
+
+def check_extvers(entry):
+    """Refuse a type II response row (``"path:ii"``) that names no extension of the file.
+
+    The ``:ii`` of a response is the 1-based ``EXTVER`` of its matrix,
+    unlike the 0-based row of a type II spectrum.
+
+    Raises:
+        ValueError: Listing the ``EXTVER`` values the file has.
+    """
+
+    for key in _RESPONSE_KEYS:
+        if not entry.get(key):
+            continue
+        path, extver = split_row_suffix(entry[key])
+        if extver is None:
+            continue
+        available = list_extvers(path, key)
+        if extver not in available:
+            raise ValueError(
+                f'{key} {path} has no matrix with EXTVER {extver}; available EXTVER values: '
+                f'{available}. The ":ii" of a response is its 1-based EXTVER, not the 0-based '
+                'row of a type II spectrum'
+            )
+
+
 def _header_value(hdul, key):
     """Return the first non-empty header value of ``key`` across all HDUs."""
 
@@ -75,9 +125,10 @@ def _header_value(hdul, key):
 def _describe_spectrum(path, hdu):
     """Return role-specific metadata of a SPECTRUM extension."""
 
-    ext = os.path.splitext(path)[1].lower()
+    # some pipelines (HXMT/LE) mark background files TOTAL, so a background extension wins
+    ext = split_fits_ext(path)[1]
     clas2 = str(hdu.header.get('HDUCLAS2', '')).upper()
-    is_bkg = clas2 in ('BKG', 'BACKGROUND') or (clas2 != 'TOTAL' and ext in _BKG_EXTS)
+    is_bkg = clas2 in ('BKG', 'BACKGROUND') or ext in _BKG_EXTS
     data = hdu.data
     names = data.columns.names if data is not None else []
     column = 'COUNTS' if 'COUNTS' in names else ('RATE' if 'RATE' in names else None)
@@ -120,6 +171,7 @@ def _describe_file(path):
             'backfile': None,
             'respfile': None,
             'ancrfile': None,
+            'matrices': None,
         }
         if 'SPECTRUM' in names:
             hdu = hdul['SPECTRUM']
@@ -127,10 +179,12 @@ def _describe_file(path):
             for key in ('backfile', 'respfile', 'ancrfile'):
                 value = hdu.header.get(key.upper())
                 row[key] = None if value in _NONE_VALUES or value is None else str(value).strip()
-        elif 'MATRIX' in names or 'SPECRESP MATRIX' in names:
-            row['role'] = 'rmf' if path.lower().endswith(('.rmf', '.rmf2')) else 'rsp'
+        elif any(name in _MATRIX_EXTS for name in names):
+            row['role'] = 'rmf' if split_fits_ext(path)[1] in _RMF_EXTS else 'rsp'
+            row['matrices'] = sum(name in _MATRIX_EXTS for name in names)
         elif 'SPECRESP' in names:
             row['role'] = 'arf'
+            row['matrices'] = names.count('SPECRESP')
         if row['role'] in ('rsp', 'rmf') and 'EBOUNDS' in names:
             ebounds = hdul['EBOUNDS'].data
             row['energy_range'] = [float(np.min(ebounds['E_MIN'])), float(np.max(ebounds['E_MAX']))]
@@ -145,12 +199,32 @@ def _is_type2(row):
     if row['rows'] is not None:
         return True
 
-    return os.path.splitext(row['path'])[1].endswith('2')
+    return split_fits_ext(row['path'])[1].endswith('2')
 
 
 def _stem(path):
 
-    return os.path.splitext(os.path.basename(path))[0]
+    return os.path.basename(split_fits_ext(path)[0])
+
+
+def _linked_path(folder, name):
+    """Return the normalized path an OGIP keyword names, keeping a ``:ii`` row suffix."""
+
+    path, row = split_row_suffix(os.path.join(folder, name))
+    path = os.path.normpath(path)
+
+    return path if row is None else f'{path}:{row}'
+
+
+def _role_of(path, roles):
+    """Return the inspected role of ``path``, reading the file when it was not inspected."""
+
+    path = split_row_suffix(path)[0]
+    if path in roles:
+        return roles[path]
+    row = _describe_file(path) if os.path.isfile(path) else None
+
+    return None if row is None else row['role']
 
 
 def _pair_group(src, rows):
@@ -167,13 +241,11 @@ def _pair_group(src, rows):
     folder = os.path.dirname(src['path'])
 
     roles = {row['path']: row['role'] for row in rows}
-    response = None
-    if src['respfile']:
-        response = os.path.join(folder, src['respfile'])
-    is_rmf = src['ancrfile'] or roles.get(split_row_suffix(response or '')[0]) == 'rmf'
+    response = _linked_path(folder, src['respfile']) if src['respfile'] else None
+    is_rmf = src['ancrfile'] or (response is not None and _role_of(response, roles) == 'rmf')
     linked = {'bkg': src['backfile'], 'arf': src['ancrfile']}
     linked['rmf' if is_rmf else 'rsp'] = src['respfile']
-    linked = {k: os.path.join(folder, v) for k, v in linked.items() if v}
+    linked = {k: _linked_path(folder, v) for k, v in linked.items() if v}
     if linked and all(os.path.exists(split_row_suffix(v)[0]) for v in linked.values()):
         group.update(linked)
         group['basis'] = 'ogip'
@@ -187,6 +259,12 @@ def _pair_group(src, rows):
             continue
         if group[row['role']] is None:
             group[row['role']] = row['path']
+    # bayspec takes either rsp or rmf + arf, never rsp with either of the others
+    if group['rsp'] is not None:
+        if group['rmf'] is not None and group['arf'] is not None:
+            group['rsp'] = None
+        else:
+            group['rmf'] = group['arf'] = None
     group['basis'] = 'stem'
 
     return group
@@ -203,7 +281,9 @@ def inspect_files(path):
         ``role`` (``src``/``bkg``/``rsp``/``rmf``/``arf``/``unknown``),
         ``telescope``, ``instrument``, ``exposure`` (s), ``channels``,
         ``rows`` (type II row count or ``None``), ``energy_range`` (keV,
-        responses), ``counts`` (type I spectra) and the OGIP links. Each
+        responses), ``counts`` (type I spectra), ``matrices`` (number of
+        response matrices or ARF extensions, each a 1-based ``EXTVER``) and
+        the OGIP links. Each
         group has ``src``, ``bkg``, ``rsp``, ``rmf``, ``arf``,
         ``pha2_rows`` and ``basis`` (``'ogip'`` or ``'stem'``).
 
@@ -225,7 +305,7 @@ def inspect_files(path):
 
     rows = [row for row in (_describe_file(c) for c in candidates) if row is not None]
     backfiles = {
-        split_row_suffix(os.path.join(os.path.dirname(row['path']), row['backfile']))[0]
+        split_row_suffix(_linked_path(os.path.dirname(row['path']), row['backfile']))[0]
         for row in rows
         if row['role'] == 'src' and row['backfile']
     }
@@ -245,8 +325,12 @@ def build_data_unit(entry):
             ``rsp`` (paths, type II rows as ``"path:ii"``), ``stat``,
             ``notc`` (keV), ``grpg``, ``rebn``, ``time`` (scalar or
             ``[t1, t2]`` in s) and ``weight``. Other keys are ignored.
+
+    Raises:
+        ValueError: If a type II response row names no extension of its file.
     """
 
+    check_extvers(entry)
     kwargs = {key: entry[key] for key in _ENTRY_KEYS if entry.get(key) is not None}
     if isinstance(kwargs.get('time'), list):
         kwargs['time'] = tuple(kwargs['time'])

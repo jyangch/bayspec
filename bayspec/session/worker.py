@@ -14,9 +14,11 @@ import threading
 import time
 import traceback
 
+import matplotlib
 import numpy as np
 
-os.environ.setdefault('MPLBACKEND', 'Agg')
+# a worker draws no window; bayspec may import pyplot before this module, so force Agg
+matplotlib.use('Agg')
 
 
 def run_job(job_dir):
@@ -28,9 +30,9 @@ def run_job(job_dir):
 
     from ..infer import BayesInfer
     from . import job
+    from .build import build_objects
     from .model import list_param_addresses
     from .result import summarize_posterior
-    from .session import build_objects
 
     plan = job.read_plan(job_dir)
     objects = build_objects(plan['spec'])
