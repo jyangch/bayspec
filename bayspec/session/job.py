@@ -17,6 +17,7 @@ Every file is written atomically, so a reader never sees half a file.
 
 import contextlib
 from datetime import datetime, timezone
+import fcntl
 import json
 import os
 import signal
@@ -38,9 +39,12 @@ _CANCEL_GRACE_S = 10
 
 # file in a result directory naming the run its sampler files belong to
 RUN_MARKER = 'bayspec_run.json'
-_RUN_KEYS = ('fit_hash', 'sampler', 'settings', 'seed', 'init_values')
+_RUN_KEYS = ('fit_hash', 'infer', 'free_params', 'sampler', 'settings', 'seed', 'init_values')
 
-# serialises status rewrites of the threads of one process (worker heartbeat and main)
+# seconds a job may stay 'running' without a pid while its worker starts
+_START_GRACE_S = 30
+
+# serialises status rewrites of the threads of one process; status.lock does so across processes
 _STATUS_LOCK = threading.Lock()
 
 
@@ -99,8 +103,8 @@ def check_result_dir(plan):
     """Refuse a result directory that holds sampler files of a different run.
 
     Samplers resume from the files in ``plan['savepath']``. They may do so
-    only for the same run: same fit, sampler, settings, seed and start
-    values, as recorded in ``RUN_MARKER``.
+    only for the same run: same fit, inference, free parameters, sampler,
+    settings, seed and start values, as recorded in ``RUN_MARKER``.
 
     Raises:
         ValueError: If the directory holds files and no marker of this run.
@@ -140,15 +144,58 @@ def now_iso():
     return datetime.now(timezone.utc).isoformat(timespec='seconds')  # noqa: UP017
 
 
-def update_status(job_dir, **fields):
-    """Merge ``fields`` into ``status.json`` and stamp ``updated``."""
+@contextlib.contextmanager
+def _locked_status(job_dir):
+    """Hold the status lock of ``job_dir`` for this thread and for other processes."""
 
-    with _STATUS_LOCK:
+    with _STATUS_LOCK, open(os.path.join(job_dir, 'status.lock'), 'a') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def update_status(job_dir, **fields):
+    """Merge ``fields`` into ``status.json`` and stamp ``updated``.
+
+    The session and the worker both rewrite the file, so every rewrite
+    holds ``status.lock``; neither can lose the other's update.
+    """
+
+    with _locked_status(job_dir):
         status = read_raw_status(job_dir) or {}
         status.update(fields, updated=now_iso())
         write_json(os.path.join(job_dir, 'status.json'), status)
 
     return status
+
+
+def claim_job(job_dir, pid):
+    """Record ``pid`` as the job's worker unless the job was stopped before it started.
+
+    Returns:
+        Whether the job still runs and now belongs to ``pid``.
+    """
+
+    with _locked_status(job_dir):
+        status = read_raw_status(job_dir) or {}
+        if status.get('state') != 'running':
+            return False
+        status.update(pid=pid, phase='building', elapsed=0.0, updated=now_iso())
+        write_json(os.path.join(job_dir, 'status.json'), status)
+
+    return True
+
+
+def _seconds_since(stamp):
+    """Return the seconds since an ISO-8601 time stamp, or infinity without one."""
+
+    if stamp is None:
+        return float('inf')
+    elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(stamp)  # noqa: UP017
+
+    return elapsed.total_seconds()
 
 
 def is_alive(pid):
@@ -207,6 +254,11 @@ def spawn_worker(job_dir):
     the same bayspec as this process (``PYTHONPATH`` points at it), so a
     site-packages copy cannot shadow the one being developed.
 
+    The job is marked ``running`` before the worker starts, and its pid is
+    filled in afterwards only while the job still runs without one: a
+    worker that already finished, failed or wrote its own pid keeps its
+    status.
+
     Returns:
         The worker's pid.
     """
@@ -216,6 +268,9 @@ def spawn_worker(job_dir):
     package_parent = os.path.dirname(os.path.dirname(os.path.abspath(bayspec.__file__)))
     paths = [package_parent] + [p for p in os.environ.get('PYTHONPATH', '').split(os.pathsep) if p]
     env = {**os.environ, 'PYTHONPATH': os.pathsep.join(paths), 'MPLBACKEND': 'Agg'}
+    update_status(
+        job_dir, state='running', phase='starting', started=now_iso(), pid=None, error=None
+    )
     with open(os.path.join(job_dir, 'stdout.log'), 'ab') as log:
         process = subprocess.Popen(
             [sys.executable, '-m', 'bayspec.session.worker', job_dir],
@@ -225,13 +280,20 @@ def spawn_worker(job_dir):
             start_new_session=True,
             env=env,
         )
-    update_status(job_dir, state='running', pid=process.pid, phase='starting', started=now_iso())
+    with _locked_status(job_dir):
+        status = read_raw_status(job_dir)
+        if status['state'] == 'running' and status.get('pid') is None:
+            status.update(pid=process.pid, updated=now_iso())
+            write_json(os.path.join(job_dir, 'status.json'), status)
 
     return process.pid
 
 
 def read_status(job_dir):
     """Read a job's status, marking a vanished worker as failed.
+
+    A job still starting (no pid yet) counts as alive for ``_START_GRACE_S``
+    seconds after it was started.
 
     Raises:
         ValueError: If the directory holds no job.
@@ -240,7 +302,12 @@ def read_status(job_dir):
     status = read_raw_status(job_dir)
     if status is None:
         raise ValueError(f'no sampling job in {job_dir}')
-    if status['state'] != 'running' or is_worker(status['pid'], job_dir):
+    if status['state'] != 'running':
+        return status
+    pid = status.get('pid')
+    if pid is None and _seconds_since(status.get('started')) < _START_GRACE_S:
+        return status
+    if pid is not None and is_worker(pid, job_dir):
         return status
 
     # the worker may have finished between the two reads
@@ -269,7 +336,9 @@ def cancel(job_dir):
     if status['state'] != 'running':
         return status
 
-    pid = status['pid']
+    pid = status.get('pid')
+    if pid is None:
+        return update_status(job_dir, state='cancelled')
     for signum in (signal.SIGTERM, signal.SIGKILL):
         _signal_group(pid, signum)
         deadline = time.monotonic() + _CANCEL_GRACE_S

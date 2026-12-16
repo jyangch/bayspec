@@ -1413,18 +1413,23 @@ class Session:
                 result, or a job that is running or done.
         """
 
+        self._check_job_name(name)
+
+        return job.job_dir_of(self._workdir, name)
+
+    def _check_job_name(self, name):
+        """Refuse a sampling-job name held by an object, a non-posterior result or a live job.
+
+        Raises:
+            ValueError: Naming what holds ``name``.
+        """
+
         self._check_new_name(name, 'results')
         entry = self._spec['results'].get(name)
         if entry is not None and entry['kind'] != 'posterior':
             raise ValueError(
                 f'name {name!r} is already used by a {entry["kind"]} result; choose another name'
             )
-        job_dir = job.job_dir_of(self._workdir, name)
-        status = job.read_raw_status(job_dir)
-        if status is not None and status['state'] in ('running', 'done'):
-            raise ValueError(f'job {name!r} is {status["state"]}; choose another name')
-
-        return job_dir
 
     def _maxlike_start(self, infer, free_params, bayes):
         """Return ``(init_values, checks)`` from the newest matching maxlike fit.
@@ -1469,7 +1474,8 @@ class Session:
 
         Raises:
             ValueError: If the session changed after the plan, another job is
-                running, or this job is running or done.
+                running, this job is running or done, or its name now
+                belongs to an object or a maximum-likelihood result.
         """
 
         self._require_healthy()
@@ -1488,7 +1494,7 @@ class Session:
                     )
             if job.read_raw_status(job_dir)['state'] == 'done':
                 raise ValueError(f'job {plan_id!r} is done; plan again under a new name')
-            self._check_new_name(plan_id, 'results')
+            self._check_job_name(plan_id)
             job.check_result_dir(plan)
             job.write_run_marker(plan)
             job.spawn_worker(job_dir)
@@ -1563,7 +1569,11 @@ class Session:
         return found
 
     def _job_envelope(self, op, job_id):
-        """Return the status envelope of one job, registering it when done."""
+        """Return the status envelope of one job, registering it when done.
+
+        A done job registered as a posterior result carries that result's
+        summary and its stored convergence and fit checks, on every call.
+        """
 
         job_dir = job.job_dir_of(self._workdir, job_id)
         status = job.read_status(job_dir)
@@ -1578,11 +1588,16 @@ class Session:
             **{k: status.get(k) for k in ('state', 'phase', 'elapsed', 'log_tail', 'error')},
             'summary': None,
         }
-        if job_id in self._spec['results']:
-            result['summary'] = self._spec['results'][job_id]['summary']
+        registered = status['state'] == 'done' and self._is_posterior(job_id)
+        if registered:
+            entry = self._spec['results'][job_id]
+            result['summary'] = entry['summary']
+            checks = checks + list(entry.get('checks', []))
         envelope = self._envelope(op, result, checks)
         if status['state'] == 'running':
             envelope['next'] = ['check_job']
+        elif registered:
+            envelope['next'] = ['summarize_posterior', 'plot', 'export_script']
 
         return envelope
 
@@ -1598,12 +1613,15 @@ class Session:
         """
 
         with self._mutex:
-            if job_id in self._spec['results']:
+            if self._is_posterior(job_id):
                 return []
             taken = self._kind_of(job_id)
             if taken is not None:
+                holder = taken
+                if taken == 'results':
+                    holder = f'a {self._spec["results"][job_id]["kind"]} result'
                 message = (
-                    f'sampling job {job_id!r} finished, but {taken} already has an object named '
+                    f'sampling job {job_id!r} finished, but {holder} already holds the name '
                     f'{job_id!r}, so it is not kept as a result; its files stay in jobs/{job_id}'
                 )
                 return [make_check('warn', 'job_name_taken', message)]
@@ -1644,13 +1662,23 @@ class Session:
     def _fingerprint_of(cls, entry):
         """Return the fields of a data-unit entry that decide what a posterior was fitted to.
 
-        ``time`` (the tag time-dependent models read) joins only when set, so
-        results saved before it was tracked keep matching untimed ones.
+        ``time`` (the tag time-dependent models read) and ``rows`` (the
+        PHA II row or EXTVER of each typed file) join only when set, so
+        results saved before they were tracked keep matching plain ones.
+        File hashes alone cannot tell two rows of one PHA II file apart.
         """
 
         fingerprint = {k: entry.get(k) for k in cls._FINGERPRINT_KEYS}
         if entry.get('time') is not None:
             fingerprint['time'] = entry['time']
+        rows = {}
+        for key in _FILE_KEYS:
+            if entry.get(key):
+                row = split_row_suffix(entry[key])[1]
+                if row is not None:
+                    rows[key] = row
+        if rows:
+            fingerprint['rows'] = rows
 
         return fingerprint
 

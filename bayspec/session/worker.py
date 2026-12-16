@@ -89,7 +89,9 @@ def main(job_dir):
     resumed = os.path.isdir(plan['savepath']) and any(
         f != job.RUN_MARKER for f in os.listdir(plan['savepath'])
     )
-    job.update_status(job_dir, state='running', pid=os.getpid(), phase='building', elapsed=0.0)
+    if not job.claim_job(job_dir, os.getpid()):
+        print(f'job in {job_dir} was stopped before its worker started', flush=True)
+        return 1
 
     stop = threading.Event()
     heart = threading.Thread(target=beat, args=(job_dir, stop, started), daemon=True)

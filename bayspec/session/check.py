@@ -432,7 +432,8 @@ def check_sampler_output(sampler, savepath, lnz_err):
         lnz_err: Evidence uncertainty (ln units) or ``None``.
 
     Returns:
-        ``nested_not_converged``, ``low_ess``, ``heuristic:large_lnz_err``,
+        ``nested_not_converged`` (also when MultiNest stopped at its
+        ``max_iter`` cap), ``low_ess``, ``heuristic:large_lnz_err``,
         ``emcee_short_chain`` and ``heuristic:emcee_burnin`` warnings.
     """
 
@@ -479,7 +480,19 @@ def check_sampler_output(sampler, savepath, lnz_err):
     if stats is None and sampler == 'dynesty':
         stats = _read_output(savepath, 'dynesty_dynamic_stats.json')
     stats = stats if isinstance(stats, dict) else {}
-    if stats.get('converged') is False:
+    capped = sampler == 'multinest' and os.path.exists(
+        os.path.join(savepath, '1-max_iter_warning.txt')
+    )
+    if capped:
+        checks.append(
+            make_check(
+                'warn',
+                'nested_not_converged',
+                'MultiNest stopped at its max_iter cap before reaching the evidence '
+                'tolerance; run it again with a larger max_iter or more live points',
+            )
+        )
+    elif stats.get('converged') is False:
         checks.append(
             make_check(
                 'warn',
@@ -547,8 +560,32 @@ def check_posterior(post, summary, sampler, savepath):
             )
         )
     checks += _check_fit_quality(post, summary)
+    checks += check_power_likelihood([post])
 
     return checks
+
+
+def check_power_likelihood(posts):
+    """Warn when a posterior weights a data unit (``weight != 1``).
+
+    A weighted likelihood is a power likelihood, so WAIC and LOO lose their
+    usual meaning of predictive accuracy for independent observations.
+
+    Args:
+        posts: Iterable of bayspec ``Posterior`` objects.
+
+    Returns:
+        A ``power_likelihood`` warning, or an empty list.
+    """
+
+    if not any(post.has_nonunit_weights for post in posts):
+        return []
+    message = (
+        'a data unit has weight != 1, so the likelihood is a power likelihood; WAIC and LOO '
+        'do not keep their usual meaning for independent observations'
+    )
+
+    return [make_check('warn', 'power_likelihood', message)]
 
 
 def _check_boundaries(post, summary):

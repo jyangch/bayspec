@@ -12,10 +12,12 @@ import os
 from types import MappingProxyType
 import warnings
 
+import numpy as np
+
 from ..infer import BayesInfer, Posterior
 from ..util.tools import select_model
 from . import job
-from .check import check_posterior, make_check
+from .check import check_posterior, check_power_likelihood, make_check
 
 INTERVAL = 0.6827
 
@@ -159,8 +161,10 @@ def build_ic_bundle(post):
     """Return ``post.ic_criteria`` with a LOOIC entry shaped like its WAIC entry.
 
     LOOIC comes from ``post.loo(scale='deviance')``: value and error on the
-    deviance scale (smaller is better), pointwise values and the PSIS
-    ``warning``.
+    deviance scale (smaller is better), pointwise values, the PSIS
+    ``warning`` and the per-channel diagnostics ``select_model`` needs to
+    call a choice settled (``pareto_k``, ``good_k``, ``nearly_constant``,
+    ``psis_failed``).
     """
 
     bundle = post.ic_criteria
@@ -173,6 +177,10 @@ def build_ic_bundle(post):
         'penalty': _number(loo.p_loo),
         'warning': bool(loo.warning),
         'pointwise': [float(value) for value in loo.loo_i],
+        'pareto_k': np.asarray(loo.pareto_k, dtype=float),
+        'good_k': float(loo.good_k),
+        'nearly_constant': np.asarray(loo.nearly_constant, dtype=bool),
+        'psis_failed': np.asarray(loo.psis_failed, dtype=bool),
     }
 
     return bundle
@@ -225,7 +233,7 @@ def compare_posteriors(posts, criterion='WAIC'):
     Returns:
         ``(result, checks)``; ``result`` has ``criterion``, ``best_model``,
         ``selection_status``, ``n_data_points`` and ``table``, one row per
-        criterion with ``scale``, ``best`` (highest score), ``selected``
+        criterion (the AICc row is AIC when ``criterion`` is ``'AIC'``) with ``scale``, ``best`` (highest score), ``selected``
         (``select_model``'s choice, preferring fewer parameters) and per
         model ``value``, ``delta``, ``delta_error`` and ``grade``.
 
@@ -245,7 +253,9 @@ def compare_posteriors(posts, criterion='WAIC'):
         return [n for n, b in bundles.items() if not _is_available(b['criteria'][key]['value'])]
 
     for key in COMPARE_CRITERIA:
-        if key == 'AICc' and missing_for('AICc') and not missing_for('AIC'):
+        if key == 'AICc' and criterion == 'AIC':
+            key = 'AIC'
+        elif key == 'AICc' and missing_for('AICc') and not missing_for('AIC'):
             message = f'AICc is undefined for {", ".join(missing_for("AICc"))}; AIC is used'
             checks.append(make_check('info', 'criterion_unavailable', message))
             key = 'AIC'
@@ -270,6 +280,7 @@ def compare_posteriors(posts, criterion='WAIC'):
             'poorly calibrated'
         )
         checks.append(make_check('info', 'few_channels', message))
+    checks += check_power_likelihood(posts.values())
     chosen = selections[criterion]
     if chosen['selection_status'] == 'provisional':
         message = (

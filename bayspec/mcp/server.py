@@ -471,7 +471,8 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
         """Report a sampling job's state, progress and log tail.
 
         A finished job is registered as a posterior result and its corner
-        plot is shown inline; relay every warn. While it runs, tell the user
+        plot is shown inline (none when its name was taken meanwhile); relay
+        every warn. While it runs, tell the user
         the elapsed time and check again later rather than in a tight loop.
         """
 
@@ -480,7 +481,7 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
         def check_and_plot():
 
             report = session.check_job(job_id)
-            if report['result']['state'] != 'done':
+            if report['result']['summary'] is None:
                 return report
             return _add_plot(report, lambda: session.plot(job_id, kind='corner', style='default'))
 

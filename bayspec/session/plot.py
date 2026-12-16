@@ -26,7 +26,9 @@ def render(build_figure, stem):
         stem: Output path without extension.
 
     Returns:
-        Written paths: ``stem.pdf``, ``stem.png``, ``stem.html``, ``stem.json``.
+        Written paths: ``stem.pdf``, ``stem.png``, ``stem.html``, ``stem.json``;
+        only the first two when the plotly figure fell back to matplotlib
+        (as a corner plot of a degenerate posterior does).
     """
 
     with PLOT_LOCK:
@@ -38,6 +40,9 @@ def render(build_figure, stem):
             plt.close(figure.fig)
 
         figure = build_figure('plotly')
+        if figure.plotter != 'plotly':
+            plt.close(getattr(figure.fig, 'fig', figure.fig))
+            return [stem + '.pdf', stem + '.png']
         figure.fig.write_html(stem + '.html', include_plotlyjs='cdn')
         json_dump(figure.fig_data, stem + '.json')
 
