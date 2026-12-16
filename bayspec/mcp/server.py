@@ -21,6 +21,7 @@ from ..session import (
     Session,
     describe_local_model,
     inspect_files,
+    is_local_model,
     list_local_models,
     list_prior_names,
     list_skill_topics,
@@ -371,10 +372,10 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
 
         def describe_standalone():
 
-            try:
-                return _build_envelope(describe_local_model(name))
-            except ValueError:
-                raise ValueError(f'unknown model {name!r}; call {TOOL_PREFIX}list_models') from None
+            if not is_local_model(name):
+                raise ValueError(f'unknown model {name!r}; call {TOOL_PREFIX}list_models')
+
+            return _build_envelope(describe_local_model(name))
 
         return _call(describe_standalone)
 

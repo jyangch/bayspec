@@ -9,7 +9,7 @@ so ``import bayspec`` stays unaffected.
 from .build import resolve_path, resolve_workdir
 from .check import make_check
 from .data import inspect_files
-from .model import describe_local_model, list_local_models, list_prior_names
+from .model import describe_local_model, is_local_model, list_local_models, list_prior_names
 from .session import Session
 from .skill import list_skill_topics, read_skill
 
@@ -17,6 +17,7 @@ __all__ = [
     'Session',
     'describe_local_model',
     'inspect_files',
+    'is_local_model',
     'list_local_models',
     'list_prior_names',
     'list_skill_topics',

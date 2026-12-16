@@ -49,6 +49,7 @@ from .model import (
     describe_local_model,
     describe_model,
     expr_names,
+    is_local_model,
     list_cfg_owners,
     list_local_models,
     list_object_users,
@@ -767,13 +768,10 @@ class Session:
         if name in self._spec['models']:
             self._require_healthy()
             description = describe_model(self._objects['models'][name], name)
+        elif is_local_model(name):
+            description = describe_local_model(name)
         else:
-            try:
-                description = describe_local_model(name)
-            except ValueError:
-                raise ValueError(
-                    f'unknown model {name!r}; not a session model nor a local model'
-                ) from None
+            raise ValueError(f'unknown model {name!r}; not a session model nor a local model')
 
         return self._build_envelope('describe_model', description)
 

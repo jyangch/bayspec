@@ -129,6 +129,12 @@ def describe_model(model, name=None):
     return {'expr': model.expr, 'components': components}
 
 
+def is_local_model(name):
+    """Return whether ``name`` names a bayspec local model."""
+
+    return name in local_models
+
+
 def describe_local_model(name):
     """Return a JSON-ready view of a fresh local model instance.
 
@@ -136,7 +142,7 @@ def describe_local_model(name):
         ValueError: If ``name`` is not a local model.
     """
 
-    if name not in local_models:
+    if not is_local_model(name):
         raise ValueError(f'unknown model {name!r}; list local models with list_models')
 
     return describe_model(local_models[name]())
