@@ -20,7 +20,7 @@ from ..model.local import local_models
 from ..session import Session, list_skill_topics, read_skill
 from ..session.data import inspect_files
 from ..session.model import describe_model, list_local_models, list_prior_names
-from ..session.session import resolve_path
+from ..session.session import resolve_path, resolve_workdir
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 WRITING = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
@@ -48,7 +48,7 @@ class _SessionHolder:
         """
 
         if self.session is not None:
-            same = os.path.realpath(os.path.abspath(os.path.expanduser(workdir)))
+            same = os.path.realpath(resolve_workdir(workdir, self.root_dir))
             if same == os.path.realpath(self.session.workdir):
                 current = self.session
                 if not current.in_repair_mode and not current.check_files():
@@ -142,7 +142,13 @@ def explain_error(exc: Exception) -> dict[str, str | None]:
             'hint': 'call bayspec_get_session to list the objects in this session',
         }
     if isinstance(exc, (ValueError, TypeError)):
-        return {'error': str(exc), 'hint': None}
+        hint = None
+        if 'outside the allowed root folder' in str(exc):
+            hint = (
+                'use an absolute path inside that folder; only widen the server --root-dir '
+                'if the user wants the server to reach further'
+            )
+        return {'error': str(exc), 'hint': hint}
 
     return {'error': f'{type(exc).__name__}: {exc}', 'hint': None}
 
@@ -263,7 +269,7 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
         def inspect():
 
             base = holder.root_dir if holder.root_dir is not None else os.getcwd()
-            resolved = resolve_path(path, base, holder.root_dir)
+            resolved = resolve_path(path, base, holder.root_dir, allow_row=True)
             return _envelope(inspect_files(resolved))
 
         return _call(inspect)

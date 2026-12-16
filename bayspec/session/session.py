@@ -75,16 +75,19 @@ _PLOT_STYLES = MappingProxyType(
 _BARE_MODEL_RANGE = (1.0, 1e4)  # keV, grid for a model drawn without data
 
 
-def resolve_path(path, base_dir, root_dir=None, must_exist=True):
-    """Resolve a user path, keeping any ``:ii`` row suffix.
+def resolve_path(path, base_dir, root_dir=None, must_exist=True, allow_row=False):
+    """Resolve a user path, keeping a ``:ii`` row suffix of a spectral file.
 
-    ``~`` is expanded and relative paths are taken from ``base_dir``.
+    ``~`` is expanded and relative paths are taken from ``base_dir``. Only
+    spectral files (``allow_row=True``) carry a row suffix; any other path
+    keeps a trailing ``:ii`` as part of its name.
 
     Args:
         path: Path as the user wrote it.
         base_dir: Directory relative paths start from.
-        root_dir: Real path every resolved path must stay inside, or ``None``.
+        root_dir: Directory every resolved path must stay inside, or ``None``.
         must_exist: Require the file or directory to exist.
+        allow_row: Split off and re-attach a ``:ii`` row suffix.
 
     Returns:
         The absolute path, with the row suffix re-attached.
@@ -94,24 +97,45 @@ def resolve_path(path, base_dir, root_dir=None, must_exist=True):
         ValueError: If the path leaves ``root_dir``.
     """
 
-    file_path, row = split_row_suffix(str(path))
+    file_path, row = split_row_suffix(str(path)) if allow_row else (str(path), None)
     file_path = os.path.expanduser(file_path)
     if not os.path.isabs(file_path):
         file_path = os.path.join(base_dir, file_path)
     file_path = os.path.abspath(file_path)
 
     if root_dir is not None:
-        # realpath on both sides: macOS reports /var as /private/var
-        real = os.path.realpath(file_path)
-        if os.path.commonpath([real, root_dir]) != root_dir:
-            raise ValueError(
-                f'path {file_path} is outside the allowed root {root_dir}; '
-                'start the server with a wider --root-dir'
-            )
+        # realpath on both sides: macOS reports /var as /private/var, and links may lead out
+        real, real_root = os.path.realpath(file_path), os.path.realpath(root_dir)
+        if os.path.commonpath([real, real_root]) != real_root:
+            raise ValueError(f'path {file_path} is outside the allowed root folder {real_root}')
     if must_exist and not os.path.exists(file_path):
         raise FileNotFoundError(2, 'No such file or directory', file_path)
 
     return file_path if row is None else f'{file_path}:{row}'
+
+
+def resolve_workdir(workdir, root_dir=None):
+    """Resolve a session folder the way every entry point does.
+
+    A relative folder is taken from ``root_dir`` when one is set, as for
+    the paths of ``inspect_files`` before a session is open, and from the
+    current directory otherwise; a client may start the server anywhere.
+
+    Args:
+        workdir: Folder as the user wrote it.
+        root_dir: Directory the folder must stay inside, or ``None``.
+
+    Returns:
+        The absolute folder path.
+
+    Raises:
+        ValueError: If the folder leaves ``root_dir``.
+    """
+
+    root_dir = None if root_dir is None else os.path.realpath(os.path.expanduser(root_dir))
+    base_dir = os.getcwd() if root_dir is None else root_dir
+
+    return resolve_path(workdir, base_dir, root_dir, must_exist=False)
 
 
 def verify_files(name, entry):
@@ -211,6 +235,10 @@ class Session:
     _FLUX_UNITS = MappingProxyType({'erg': 'erg cm^-2 s^-1', 'pht': 'photons cm^-2 s^-1'})
     _EXPORT_FORMATS = MappingProxyType({'csv': '.csv', 'json': '.json', 'latex': '.tex'})
 
+    # workdir entries that exports must never replace
+    _RESERVED_FILES = ('session.json', 'history.jsonl', '.lock')
+    _RESERVED_FOLDERS = ('jobs', 'results')
+
     def __init__(self, workdir, root_dir, lock_fd):
         """Hold an opened, locked working directory; use :meth:`open` instead."""
 
@@ -229,7 +257,8 @@ class Session:
 
         Args:
             workdir: Working directory; created with ``figures/``,
-                ``exports/`` and ``results/`` when missing.
+                ``exports/`` and ``results/`` when missing. A relative
+                path starts at ``root_dir`` when one is set.
             root_dir: Optional directory every data or export path must stay
                 inside; ``None`` means no restriction.
 
@@ -245,7 +274,7 @@ class Session:
         """
 
         root_dir = None if root_dir is None else os.path.realpath(os.path.expanduser(root_dir))
-        workdir = resolve_path(workdir, os.getcwd(), root_dir, must_exist=False)
+        workdir = resolve_workdir(workdir, root_dir)
         for sub in ('', 'figures', 'exports', 'results'):
             os.makedirs(os.path.join(workdir, sub), exist_ok=True)
 
@@ -343,12 +372,22 @@ class Session:
             )
 
     def _check_spec_paths(self, spec):
-        """Apply the root-directory restriction to every data path of a snapshot."""
+        """Make every data path of ``spec`` absolute, inside the root directory.
+
+        A relative path is taken from the workdir and stored resolved, so
+        the files read are the ones checked against the root, whatever the
+        current directory.
+
+        Raises:
+            ValueError: If a data path leaves the root directory.
+        """
 
         for entry in spec['data_units'].values():
             for key in _FILE_KEYS:
                 if entry.get(key):
-                    resolve_path(entry[key], self._workdir, self._root_dir, must_exist=False)
+                    entry[key] = resolve_path(
+                        entry[key], self._workdir, self._root_dir, must_exist=False, allow_row=True
+                    )
 
     def _check_result_paths(self, spec):
         """Require the sampler files of an imported posterior result inside this session.
@@ -361,6 +400,10 @@ class Session:
         for name, entry in spec['results'].items():
             if entry['kind'] != 'posterior':
                 continue
+            if not os.path.isabs(entry['savepath']):
+                raise ValueError(
+                    f'result {name!r}: sampler files {entry["savepath"]} should be an absolute path'
+                )
             savepath = os.path.realpath(entry['savepath'])
             if os.path.commonpath([savepath, workdir]) != workdir:
                 raise ValueError(
@@ -369,32 +412,74 @@ class Session:
                 )
 
     def _commit(self, op, args, candidate):
-        """Rebuild from ``candidate``, then swap it in and persist it.
+        """Rebuild from ``candidate``, persist it, then swap it in.
+
+        Nothing live changes until ``session.json`` holds the candidate, so
+        a candidate that cannot be built or written leaves memory and disk
+        as they were.
 
         While the session is under repair (data files missing or changed at
-        open), a candidate that still has broken units is saved without a
-        rebuild; the first candidate without them is rebuilt and ends the
-        repair.
+        open), a candidate that still has broken units is saved after a
+        trial build of everything those units do not touch; the first
+        candidate without them is rebuilt in full and ends the repair.
 
         Returns:
             The live objects after the commit.
+
+        Raises:
+            ValueError: If the candidate cannot be built or is not plain JSON.
         """
 
         problems = self._file_problems(candidate) if self._problems else {}
-        objects = self._objects if problems else build_objects(candidate)
+        if problems:
+            build_objects(self._without_units(candidate, problems))
+            objects = self._objects
+        else:
+            objects = build_objects(candidate)
+        self._save(candidate)
         self._spec, self._objects, self._problems = candidate, objects, problems
-        self._save()
         self._log(op, args)
 
         return objects
 
-    def _save(self):
-        """Write ``session.json`` atomically."""
+    @staticmethod
+    def _without_units(spec, broken):
+        """Return a copy of ``spec`` without ``broken`` data units and everything using them."""
 
+        trial = copy.deepcopy(spec)
+        for unit in broken:
+            del trial['data_units'][unit]
+        trial['data'] = {d: u for d, u in trial['data'].items() if not set(u) & set(broken)}
+        trial['infers'] = {
+            i: e
+            for i, e in trial['infers'].items()
+            if all(d in trial['data'] for d, _ in e['pairs'])
+        }
+        trial['params'] = {
+            a: s for a, s in trial['params'].items() if parse_address(a)[1] not in broken
+        }
+        trial['links'] = [
+            g for g in trial['links'] if all(parse_address(a)[1] not in broken for a in g)
+        ]
+
+        return trial
+
+    def _save(self, spec):
+        """Write ``spec`` to ``session.json`` atomically.
+
+        Raises:
+            ValueError: If ``spec`` holds a value that is not plain JSON;
+                ``session.json`` is then left as it was.
+        """
+
+        try:
+            text = json.dumps(spec, indent=4, allow_nan=False)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f'session state should hold plain JSON values only: {exc}') from None
         path = os.path.join(self._workdir, 'session.json')
         tmp = path + '.tmp'
         with open(tmp, 'w') as f:
-            json.dump(self._spec, f, indent=4)
+            f.write(text)
         os.replace(tmp, path)
 
     def _log(self, op, args):
@@ -448,10 +533,10 @@ class Session:
             known = ', '.join(self._spec[kind]) or 'none'
             raise ValueError(f'unknown {kind[:-1].replace("_", " ")} {name!r}; known: {known}')
 
-    def _resolve_path(self, path, must_exist=True):
+    def _resolve_path(self, path, must_exist=True, allow_row=False):
         """Resolve a user path against the workdir (see :func:`resolve_path`)."""
 
-        return resolve_path(path, self._workdir, self._root_dir, must_exist)
+        return resolve_path(path, self._workdir, self._root_dir, must_exist, allow_row)
 
     # ---- read-only operations ----
 
@@ -512,7 +597,9 @@ class Session:
     def inspect_files(self, path):
         """Describe spectral files at ``path`` and propose pairings (see ``data.inspect_files``)."""
 
-        return self._envelope('inspect_files', inspect_files(self._resolve_path(path)))
+        resolved = self._resolve_path(path, allow_row=True)
+
+        return self._envelope('inspect_files', inspect_files(resolved))
 
     def describe_data(self, name):
         """Summarise a data container or a single data unit."""
@@ -597,7 +684,9 @@ class Session:
                     'pass the matrix as rmf together with arf, or drop arf'
                 )
             files = {'src': src, 'bkg': bkg, 'rsp': rsp, 'rmf': rmf, 'arf': arf}
-            entry = {k: self._resolve_path(v) for k, v in files.items() if v is not None}
+            entry = {
+                k: self._resolve_path(v, allow_row=True) for k, v in files.items() if v is not None
+            }
             entry['hashes'] = {k: hash_file(split_row_suffix(v)[0]) for k, v in entry.items()}
             settings = {'notc': notc, 'stat': stat, 'grpg': grpg, 'rebn': rebn, 'time': time}
             entry.update({k: v for k, v in settings.items() if v is not None})
@@ -1031,18 +1120,31 @@ class Session:
         return []
 
     def _export_target(self, path, extension, overwrite):
-        """Resolve an export path and refuse to clobber files outside the workdir.
+        """Resolve an export path and refuse to clobber session files or files outside it.
+
+        Inside the workdir, the session's own files (``session.json``,
+        ``history.jsonl``, ``.lock``) and the ``jobs/`` and ``results/``
+        folders are reserved; any other file there may be replaced.
 
         Raises:
-            ValueError: If the extension is not ``extension``, or the file
-                exists outside the workdir and ``overwrite`` is false.
+            ValueError: If the extension is not ``extension``, the path is
+                reserved, or the file exists outside the workdir and
+                ``overwrite`` is false.
         """
 
         target = self._resolve_path(path, must_exist=False)
         if not target.endswith(extension):
             raise ValueError(f'export path should end in {extension}, got {target}')
         workdir = os.path.realpath(self._workdir)
-        inside = os.path.commonpath([os.path.realpath(target), workdir]) == workdir
+        real_target = os.path.realpath(target)
+        inside = os.path.commonpath([real_target, workdir]) == workdir
+        if inside:
+            parts = os.path.relpath(real_target, workdir).split(os.sep)
+            if parts[0] in self._RESERVED_FILES or parts[0] in self._RESERVED_FOLDERS:
+                raise ValueError(
+                    f'{target} is reserved for the session itself; export to exports/ or '
+                    'another file'
+                )
         if os.path.exists(target) and not inside and not overwrite:
             raise ValueError(f'{target} already exists; pass overwrite=true to replace it')
         os.makedirs(os.path.dirname(target), exist_ok=True)

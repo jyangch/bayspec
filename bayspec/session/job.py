@@ -25,6 +25,8 @@ import sys
 import threading
 import time
 
+from .snapshot import check_name
+
 PLAN_FORMAT = 'bayspec-plan'
 PLAN_VERSION = 1
 
@@ -43,7 +45,14 @@ _STATUS_LOCK = threading.Lock()
 
 
 def job_dir_of(workdir, job_id):
-    """Return the directory of job ``job_id`` in ``workdir``."""
+    """Return the directory of job ``job_id`` in ``workdir``.
+
+    Raises:
+        ValueError: If ``job_id`` is not a valid name, so no id can point
+            outside ``jobs/``.
+    """
+
+    check_name(job_id)
 
     return os.path.join(workdir, 'jobs', job_id)
 

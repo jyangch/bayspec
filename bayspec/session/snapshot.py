@@ -179,8 +179,8 @@ def _validate_references(spec):
         kind = entry.get('kind') if isinstance(entry, dict) else None
         if kind == 'maxlike' and entry.get('method') not in MAXLIKE_METHODS:
             raise ValueError(f'result {name!r} has unknown method {entry.get("method")!r}')
-        elif kind == 'posterior' and entry.get('sampler') not in SAMPLERS:
-            raise ValueError(f'result {name!r} has unknown sampler {entry.get("sampler")!r}')
+        elif kind == 'posterior':
+            _validate_posterior_entry(name, entry)
         elif kind not in ('maxlike', 'posterior'):
             raise ValueError(f'result {name!r} should be a maxlike or posterior result')
         require(entry.get('infer'), 'infers', f'result {name!r}')
@@ -197,6 +197,50 @@ def _validate_references(spec):
         name = parse_address(address)[1]
         if name not in owners:
             raise ValueError(f'parameter address {address!r} refers to unknown object {name!r}')
+
+
+def _validate_posterior_entry(name, entry):
+    """Check the fields of a posterior result that reach the disk or a script.
+
+    The job id names a folder the session may delete, and the sampler
+    settings become keyword arguments of the exported script, so both are
+    held to identifier rules; an imported snapshot must not reach outside
+    the session nor inject code.
+
+    Raises:
+        ValueError: Naming the first field that is malformed.
+    """
+
+    where = f'result {name!r}'
+    if entry.get('sampler') not in SAMPLERS:
+        raise ValueError(f'{where} has unknown sampler {entry.get("sampler")!r}')
+    if entry.get('job') != name:
+        raise ValueError(f'{where} should name its own sampling job, got job {entry.get("job")!r}')
+    if not isinstance(entry.get('savepath'), str):
+        raise ValueError(f'{where} should record its sampler files as a savepath string')
+    if not isinstance(entry.get('data_fingerprint'), dict):
+        raise ValueError(f'{where} should record a data_fingerprint mapping')
+    settings = entry.get('settings')
+    if not isinstance(settings, dict) or not all(
+        isinstance(key, str) and key.isidentifier() and not keyword.iskeyword(key)
+        for key in settings
+    ):
+        raise ValueError(f'{where} should record its sampler settings as name: value pairs')
+    seed = entry.get('seed')
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f'{where} should record an integer seed, got {seed!r}')
+    init_values = entry.get('init_values')
+    if init_values is None:
+        return
+    if not isinstance(init_values, dict):
+        raise ValueError(f'{where} should record init_values as address: value pairs')
+    for address, value in init_values.items():
+        try:
+            parse_address(address)
+        except ValueError:
+            raise ValueError(f'{where} has init_values for a bad address {address!r}') from None
+        if not is_real_number(value):
+            raise ValueError(f'{where} has a non-numeric init_values entry for {address}')
 
 
 FIT_SECTIONS = ('data_units', 'data', 'models', 'infers', 'params', 'cfgs', 'links')
