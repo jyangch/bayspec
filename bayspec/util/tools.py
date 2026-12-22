@@ -41,27 +41,48 @@ _MISSING = object()
 _PLAIN_SCALAR_TYPES = frozenset({int, float, str, np.int64, np.float64})
 
 
+def _is_user_var_name(name):
+    """Return ``True`` for ordinary Python identifiers excluding IPython cache keys."""
+
+    if not name.isidentifier():
+        return False
+
+    return name not in ('_', '__', '___') and not (
+        len(name) > 1 and name[0] == '_' and name[1:].isdigit()
+    )
+
+
 def get_obj_name(obj):
     """Walk call frames and return the outermost local name bound to ``obj``.
 
-    Used to label spectra, responses and data units by the variable name the
-    user chose.
+    Used to label spectra, responses, data units and ``Data`` containers by the
+    variable name the user chose. Skips synthetic locals and IPython
+    display-history cache entries (``_``, ``__``, ``___``, ``_<digits>``), and
+    takes the earliest binding in each frame so later aliases do not mask the
+    original name.
 
     Args:
         obj: Object to look up by identity in each frame's locals.
 
     Returns:
         The name found in the outermost frame, or ``None`` if ``obj`` is not
-        bound to any local name.
+        bound to any eligible local name.
     """
 
+    found = None
     frame = inspect.currentframe()
-    possible_var_names = []
-    while frame:
-        possible_var_names.extend(name for name, val in frame.f_locals.items() if val is obj)
-        frame = frame.f_back
+    try:
+        frame = frame.f_back if frame is not None else None
+        while frame is not None:
+            for name, val in frame.f_locals.items():
+                if val is obj and _is_user_var_name(name):
+                    found = name
+                    break
+            frame = frame.f_back
+    finally:
+        del frame
 
-    return possible_var_names[-1] if possible_var_names else None
+    return found
 
 
 def _split_row_index(path):
