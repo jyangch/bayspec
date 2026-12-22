@@ -4,7 +4,9 @@ Quickstart
 A short walk-through of fitting a gamma-ray spectrum with *BaySpec*.
 It covers the three stages of a typical session:
 
-- **Data** — joint spectra from Fermi/GBM's NaI and BGO detectors.
+- **Data** — synthetic ``me.src`` and ``he.src`` spectra forward-simulated
+  using Fermi/GBM NaI and BGO responses and backgrounds (input truth: ``cpl``
+  with :math:`\alpha = -1.0`, :math:`\log E_p = 2.50`, :math:`\log A = 1.25`).
 - **Model** — a cutoff power-law (``cpl``).
 - **Inference** — Bayesian posterior sampling via ``multinest``
   (``emcee`` works as a drop-in replacement).
@@ -28,25 +30,25 @@ It covers the three stages of a typical session:
 
 .. code:: ipython3
 
-    nai = DataUnit(
-        src='./ME/me.src',
-        bkg='./ME/me.bkg',
-        rsp='./ME/me.rsp',
+    me = DataUnit(
+        src='./data/quickstart/me.src',
+        bkg='./data/quickstart/me.bkg',
+        rsp='./data/quickstart/me.rsp',
         notc=[8, 900],
         stat='pgstat',
-        rebn={'min_sigma': 2, 'max_bin': 10},
+        rebn={'min_sigma': 3, 'max_bin': 20},
     )
 
-    bgo = DataUnit(
-        src='./HE/he.src',
-        bkg='./HE/he.bkg',
-        rsp='./HE/he.rsp',
+    he = DataUnit(
+        src='./data/quickstart/he.src',
+        bkg='./data/quickstart/he.bkg',
+        rsp='./data/quickstart/he.rsp',
         notc=[300, 38000],
         stat='pgstat',
-        rebn={'min_sigma': 2, 'max_bin': 10},
+        rebn={'min_sigma': 3, 'max_bin': 20},
     )
 
-    data = Data([('nai', nai), ('bgo', bgo)])
+    data = Data([('ME', me), ('HE', he)])
 
     data.save(savepath)
     data
@@ -54,8 +56,7 @@ It covers the three stages of a typical session:
 
 .. raw:: html
 
-
-                <style>
+    <style>
                 .my-table {
                     border-collapse: collapse;
                     font-family: sans-serif;
@@ -76,24 +77,24 @@ It covers the three stages of a typical session:
     <tr><th style="text-align: center;"> Name </th><th style="text-align: center;">   Noticing   </th><th style="text-align: center;"> Statistic </th><th style="text-align: center;"> Grouping </th><th style="text-align: center;"> Time </th></tr>
     </thead>
     <tbody>
-    <tr><td style="text-align: center;"> nai  </td><td style="text-align: center;">  [[8, 900]]  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;">   None   </td><td style="text-align: center;"> None </td></tr>
-    <tr><td style="text-align: center;"> bgo  </td><td style="text-align: center;">[[300, 38000]]</td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;">   None   </td><td style="text-align: center;"> None </td></tr>
+    <tr><td style="text-align: center;">  ME  </td><td style="text-align: center;">  [[8, 900]]  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;">   None   </td><td style="text-align: center;"> None </td></tr>
+    <tr><td style="text-align: center;">  HE  </td><td style="text-align: center;">[[300, 38000]]</td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;">   None   </td><td style="text-align: center;"> None </td></tr>
     </tbody>
     </table><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Data Parameters</b></summary><table class="my-table">
     <thead>
     <tr><th style="text-align: center;"> par# </th><th style="text-align: center;"> Component </th><th style="text-align: center;"> Parameter </th><th style="text-align: center;"> Value </th><th style="text-align: center;"> Prior </th><th style="text-align: center;"> Frozen </th></tr>
     </thead>
     <tbody>
-    <tr><td style="text-align: center;">  1   </td><td style="text-align: center;">    nai    </td><td style="text-align: center;">    sf     </td><td style="text-align: center;">   1   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
-    <tr><td style="text-align: center;">  2   </td><td style="text-align: center;">    nai    </td><td style="text-align: center;">    bf     </td><td style="text-align: center;">   1   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
-    <tr><td style="text-align: center;">  3   </td><td style="text-align: center;">    nai    </td><td style="text-align: center;">    rf     </td><td style="text-align: center;">   1   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
-    <tr><td style="text-align: center;">  4   </td><td style="text-align: center;">    nai    </td><td style="text-align: center;">    ra     </td><td style="text-align: center;">   0   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
-    <tr><td style="text-align: center;">  5   </td><td style="text-align: center;">    nai    </td><td style="text-align: center;">    dec    </td><td style="text-align: center;">   0   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
-    <tr><td style="text-align: center;">  6   </td><td style="text-align: center;">    bgo    </td><td style="text-align: center;">    sf     </td><td style="text-align: center;">   1   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
-    <tr><td style="text-align: center;">  7   </td><td style="text-align: center;">    bgo    </td><td style="text-align: center;">    bf     </td><td style="text-align: center;">   1   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
-    <tr><td style="text-align: center;">  8   </td><td style="text-align: center;">    bgo    </td><td style="text-align: center;">    rf     </td><td style="text-align: center;">   1   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
-    <tr><td style="text-align: center;">  9   </td><td style="text-align: center;">    bgo    </td><td style="text-align: center;">    ra     </td><td style="text-align: center;">   0   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
-    <tr><td style="text-align: center;">  10  </td><td style="text-align: center;">    bgo    </td><td style="text-align: center;">    dec    </td><td style="text-align: center;">   0   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
+    <tr><td style="text-align: center;">  1   </td><td style="text-align: center;">    ME     </td><td style="text-align: center;">    sf     </td><td style="text-align: center;">   1   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
+    <tr><td style="text-align: center;">  2   </td><td style="text-align: center;">    ME     </td><td style="text-align: center;">    bf     </td><td style="text-align: center;">   1   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
+    <tr><td style="text-align: center;">  3   </td><td style="text-align: center;">    ME     </td><td style="text-align: center;">    rf     </td><td style="text-align: center;">   1   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
+    <tr><td style="text-align: center;">  4   </td><td style="text-align: center;">    ME     </td><td style="text-align: center;">    ra     </td><td style="text-align: center;">   0   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
+    <tr><td style="text-align: center;">  5   </td><td style="text-align: center;">    ME     </td><td style="text-align: center;">    dec    </td><td style="text-align: center;">   0   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
+    <tr><td style="text-align: center;">  6   </td><td style="text-align: center;">    HE     </td><td style="text-align: center;">    sf     </td><td style="text-align: center;">   1   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
+    <tr><td style="text-align: center;">  7   </td><td style="text-align: center;">    HE     </td><td style="text-align: center;">    bf     </td><td style="text-align: center;">   1   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
+    <tr><td style="text-align: center;">  8   </td><td style="text-align: center;">    HE     </td><td style="text-align: center;">    rf     </td><td style="text-align: center;">   1   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
+    <tr><td style="text-align: center;">  9   </td><td style="text-align: center;">    HE     </td><td style="text-align: center;">    ra     </td><td style="text-align: center;">   0   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
+    <tr><td style="text-align: center;">  10  </td><td style="text-align: center;">    HE     </td><td style="text-align: center;">    dec    </td><td style="text-align: center;">   0   </td><td style="text-align: center;"> None  </td><td style="text-align: center;">  True  </td></tr>
     </tbody>
     </table></details></details>
 
@@ -207,8 +208,7 @@ It covers the three stages of a typical session:
 
 .. raw:: html
 
-
-                <style>
+    <style>
                 .my-table {
                     border-collapse: collapse;
                     font-family: sans-serif;
@@ -229,25 +229,25 @@ It covers the three stages of a typical session:
     <tr><th style="text-align: center;"> par# </th><th style="text-align: center;"> Class </th><th style="text-align: center;"> Expression </th><th style="text-align: center;"> Component </th><th style="text-align: center;"> Parameter </th><th style="text-align: center;"> Mean </th><th style="text-align: center;"> Median </th><th style="text-align: center;"> Best </th><th style="text-align: center;"> 1sigma Best </th><th style="text-align: center;">   1sigma CI    </th><th style="text-align: center;">     90% CI     </th></tr>
     </thead>
     <tbody>
-    <tr><td style="text-align: center;">  1   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;"> $\alpha$  </td><td style="text-align: center;">-1.562</td><td style="text-align: center;"> -1.562 </td><td style="text-align: center;">-1.563</td><td style="text-align: center;">   -1.563    </td><td style="text-align: center;">[-1.572, -1.552]</td><td style="text-align: center;">[-1.579, -1.545]</td></tr>
-    <tr><td style="text-align: center;">  2   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;"> log$E_p$  </td><td style="text-align: center;">2.331 </td><td style="text-align: center;"> 2.330  </td><td style="text-align: center;">2.330 </td><td style="text-align: center;">    2.330    </td><td style="text-align: center;"> [2.320, 2.341] </td><td style="text-align: center;"> [2.314, 2.348] </td></tr>
-    <tr><td style="text-align: center;">  3   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;">  log$A$   </td><td style="text-align: center;">2.353 </td><td style="text-align: center;"> 2.353  </td><td style="text-align: center;">2.356 </td><td style="text-align: center;">    2.356    </td><td style="text-align: center;"> [2.338, 2.367] </td><td style="text-align: center;"> [2.328, 2.377] </td></tr>
+    <tr><td style="text-align: center;">  1   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;"> $\alpha$  </td><td style="text-align: center;">-0.988</td><td style="text-align: center;"> -0.988 </td><td style="text-align: center;">-0.989</td><td style="text-align: center;">   -0.989    </td><td style="text-align: center;">[-1.001, -0.974]</td><td style="text-align: center;">[-1.009, -0.966]</td></tr>
+    <tr><td style="text-align: center;">  2   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;"> log$E_p$  </td><td style="text-align: center;">2.488 </td><td style="text-align: center;"> 2.488  </td><td style="text-align: center;">2.489 </td><td style="text-align: center;">    2.489    </td><td style="text-align: center;"> [2.481, 2.495] </td><td style="text-align: center;"> [2.478, 2.500] </td></tr>
+    <tr><td style="text-align: center;">  3   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;">  log$A$   </td><td style="text-align: center;">1.235 </td><td style="text-align: center;"> 1.236  </td><td style="text-align: center;">1.237 </td><td style="text-align: center;">    1.237    </td><td style="text-align: center;"> [1.213, 1.256] </td><td style="text-align: center;"> [1.199, 1.268] </td></tr>
     </tbody>
     </table></details><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Statistics</b></summary><table class="my-table">
     <thead>
     <tr><th style="text-align: center;"> Data </th><th style="text-align: center;"> Model </th><th style="text-align: center;"> Statistic </th><th style="text-align: center;"> Weight </th><th style="text-align: center;">   Value   </th><th style="text-align: center;"> Bins </th></tr>
     </thead>
     <tbody>
-    <tr><td style="text-align: center;"> nai  </td><td style="text-align: center;">  cpl  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;"> 1.000  </td><td style="text-align: center;">  404.926  </td><td style="text-align: center;"> 119  </td></tr>
-    <tr><td style="text-align: center;"> bgo  </td><td style="text-align: center;">  cpl  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;"> 1.000  </td><td style="text-align: center;">  149.855  </td><td style="text-align: center;"> 117  </td></tr>
-    <tr><td style="text-align: center;">Total </td><td style="text-align: center;"> Total </td><td style="text-align: center;"> stat/dof  </td><td style="text-align: center;">   -    </td><td style="text-align: center;">554.781/233</td><td style="text-align: center;"> 236  </td></tr>
+    <tr><td style="text-align: center;">  ME  </td><td style="text-align: center;">  cpl  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;"> 1.000  </td><td style="text-align: center;">  94.534   </td><td style="text-align: center;"> 119  </td></tr>
+    <tr><td style="text-align: center;">  HE  </td><td style="text-align: center;">  cpl  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;"> 1.000  </td><td style="text-align: center;">  85.251   </td><td style="text-align: center;"> 117  </td></tr>
+    <tr><td style="text-align: center;">Total </td><td style="text-align: center;"> Total </td><td style="text-align: center;"> stat/dof  </td><td style="text-align: center;">   -    </td><td style="text-align: center;">179.785/233</td><td style="text-align: center;"> 236  </td></tr>
     </tbody>
     </table></details><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Information Criteria</b></summary><table class="my-table">
     <thead>
-    <tr><th style="text-align: center;">  AIC  </th><th style="text-align: center;"> AICc  </th><th style="text-align: center;">  BIC  </th><th style="text-align: center;">      WAIC       </th><th style="text-align: center;">      lnZ       </th></tr>
+    <tr><th style="text-align: center;">  AIC  </th><th style="text-align: center;"> AICc  </th><th style="text-align: center;">  BIC  </th><th style="text-align: center;">      WAIC      </th><th style="text-align: center;">      lnZ       </th></tr>
     </thead>
     <tbody>
-    <tr><td style="text-align: center;">560.781</td><td style="text-align: center;">560.885</td><td style="text-align: center;">571.173</td><td style="text-align: center;">571.474 ± 114.394</td><td style="text-align: center;">-295.852 ± 0.018</td></tr>
+    <tr><td style="text-align: center;">185.785</td><td style="text-align: center;">185.889</td><td style="text-align: center;">196.177</td><td style="text-align: center;">185.041 ± 17.930</td><td style="text-align: center;">-108.408 ± 0.019</td></tr>
     </tbody>
     </table></details></details>
 
@@ -311,5 +311,5 @@ It covers the three stages of a typical session:
 
 .. parsed-literal::
 
-    8.36433835661565e-06
-    {'mean': np.float64(8.367647710673473e-06), 'median': np.float64(8.369480422497143e-06), 'Isigma': array([8.30628616e-06, 8.42706507e-06]), 'IIsigma': array([8.25201658e-06, 8.48060426e-06]), 'IIIsigma': array([8.19886772e-06, 8.53960845e-06]), '90%': array([8.27103534e-06, 8.46336923e-06])}
+    8.298313768142444e-06
+    {'mean': np.float64(8.303508344898106e-06), 'median': np.float64(8.303396007334402e-06), 'Isigma': array([8.24317992e-06, 8.36516099e-06]), 'IIsigma': array([8.18385324e-06, 8.42611615e-06]), 'IIIsigma': array([8.12810733e-06, 8.48028326e-06]), '90%': array([8.20115278e-06, 8.40891574e-06])}

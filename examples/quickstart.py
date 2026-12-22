@@ -5,25 +5,25 @@ from bayspec.model.local import cpl
 
 savepath = './quickstart'
 
-nai = DataUnit(
-    src='./ME/me.src',
-    bkg='./ME/me.bkg',
-    rsp='./ME/me.rsp',
+me = DataUnit(
+    src='./data/quickstart/me.src',
+    bkg='./data/quickstart/me.bkg',
+    rsp='./data/quickstart/me.rsp',
     notc=[8, 900],
     stat='pgstat',
-    rebn={'min_sigma': 2, 'max_bin': 10},
+    rebn={'min_sigma': 3, 'max_bin': 20},
 )
 
-bgo = DataUnit(
-    src='./HE/he.src',
-    bkg='./HE/he.bkg',
-    rsp='./HE/he.rsp',
+he = DataUnit(
+    src='./data/quickstart/he.src',
+    bkg='./data/quickstart/he.bkg',
+    rsp='./data/quickstart/he.rsp',
     notc=[300, 38000],
     stat='pgstat',
-    rebn={'min_sigma': 2, 'max_bin': 10},
+    rebn={'min_sigma': 3, 'max_bin': 20},
 )
 
-data = Data([('nai', nai), ('bgo', bgo)])
+data = Data([('ME', me), ('HE', he)])
 data.save(savepath)
 print(data)
 

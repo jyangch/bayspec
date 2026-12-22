@@ -1,18 +1,18 @@
 [
     {
-        "Data": "nai",
+        "Data": "ME",
         "Model": "cpl",
         "Statistic": "pgstat",
         "Weight": 1.0,
-        "Value": 404.9260404543678,
+        "Value": 94.53418066730386,
         "Bins": 119
     },
     {
-        "Data": "bgo",
+        "Data": "HE",
         "Model": "cpl",
         "Statistic": "pgstat",
         "Weight": 1.0,
-        "Value": 149.85543405154317,
+        "Value": 85.25127552234112,
         "Bins": 117
     },
     {
@@ -20,7 +20,7 @@
         "Model": "Total",
         "Statistic": "stat/dof",
         "Weight": "-",
-        "Value": "554.781/233",
+        "Value": "179.785/233",
         "Bins": 236
     }
 ]

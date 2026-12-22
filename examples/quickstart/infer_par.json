@@ -30,7 +30,7 @@
         "par#": "4",
         "Class": "data",
         "Expression": "_3",
-        "Component": "nai",
+        "Component": "ME",
         "Parameter": "sf",
         "Value": 1,
         "Prior": "frozen"
@@ -39,7 +39,7 @@
         "par#": "5",
         "Class": "data",
         "Expression": "_3",
-        "Component": "nai",
+        "Component": "ME",
         "Parameter": "bf",
         "Value": 1,
         "Prior": "frozen"
@@ -48,7 +48,7 @@
         "par#": "6",
         "Class": "data",
         "Expression": "_3",
-        "Component": "nai",
+        "Component": "ME",
         "Parameter": "rf",
         "Value": 1,
         "Prior": "frozen"
@@ -57,7 +57,7 @@
         "par#": "7",
         "Class": "data",
         "Expression": "_3",
-        "Component": "nai",
+        "Component": "ME",
         "Parameter": "ra",
         "Value": 0,
         "Prior": "frozen"
@@ -66,7 +66,7 @@
         "par#": "8",
         "Class": "data",
         "Expression": "_3",
-        "Component": "nai",
+        "Component": "ME",
         "Parameter": "dec",
         "Value": 0,
         "Prior": "frozen"
@@ -75,7 +75,7 @@
         "par#": "9",
         "Class": "data",
         "Expression": "_3",
-        "Component": "bgo",
+        "Component": "HE",
         "Parameter": "sf",
         "Value": 1,
         "Prior": "frozen"
@@ -84,7 +84,7 @@
         "par#": "10",
         "Class": "data",
         "Expression": "_3",
-        "Component": "bgo",
+        "Component": "HE",
         "Parameter": "bf",
         "Value": 1,
         "Prior": "frozen"
@@ -93,7 +93,7 @@
         "par#": "11",
         "Class": "data",
         "Expression": "_3",
-        "Component": "bgo",
+        "Component": "HE",
         "Parameter": "rf",
         "Value": 1,
         "Prior": "frozen"
@@ -102,7 +102,7 @@
         "par#": "12",
         "Class": "data",
         "Expression": "_3",
-        "Component": "bgo",
+        "Component": "HE",
         "Parameter": "ra",
         "Value": 0,
         "Prior": "frozen"
@@ -111,7 +111,7 @@
         "par#": "13",
         "Class": "data",
         "Expression": "_3",
-        "Component": "bgo",
+        "Component": "HE",
         "Parameter": "dec",
         "Value": 0,
         "Prior": "frozen"
