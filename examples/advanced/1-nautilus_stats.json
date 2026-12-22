@@ -1,0 +1,12 @@
+{
+    "sampler": "nautilus",
+    "converged": true,
+    "nlive": 1000,
+    "target_neff": 3000.0,
+    "n_eff": 3001.5473679467827,
+    "ess": 3001.547367946799,
+    "f_live": 0.01,
+    "discard_exploration": true,
+    "logevidence": -139.12661062223245,
+    "logevidence_err": 0.01825271191344704
+}

@@ -35,7 +35,7 @@ infer = BayesInfer([(data, model)])
 infer.save(savepath)
 print(infer)
 
-post = infer.multinest(nlive=400, resume=True, savepath=savepath)
+post = infer.multinest(resume=True, savepath=savepath)
 post.save(savepath)
 print(post)
 

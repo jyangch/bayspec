@@ -4,7 +4,7 @@
         "Model": "cpl",
         "Statistic": "pgstat",
         "Weight": 1.0,
-        "Value": 94.53418066730386,
+        "Value": 94.41176401122515,
         "Bins": 119
     },
     {
@@ -12,7 +12,7 @@
         "Model": "cpl",
         "Statistic": "pgstat",
         "Weight": 1.0,
-        "Value": 85.25127552234112,
+        "Value": 85.37999451318532,
         "Bins": 117
     },
     {
@@ -20,7 +20,7 @@
         "Model": "Total",
         "Statistic": "stat/dof",
         "Weight": "-",
-        "Value": "179.785/233",
+        "Value": "179.792/233",
         "Bins": 236
     }
 ]

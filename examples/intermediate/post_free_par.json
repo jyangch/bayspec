@@ -1,0 +1,54 @@
+[
+    {
+        "par#": "1",
+        "Class": "model",
+        "Expression": "(tbabs*cpl)",
+        "Component": "tbabs",
+        "Parameter": "$N_H$",
+        "Mean": 0.9701397998627579,
+        "Median": 0.9678141625740351,
+        "Best": 0.9663399563766666,
+        "1sigma Best": 0.9663399563766666,
+        "1sigma CI": "[0.889, 1.052]",
+        "90% CI": "[0.839, 1.110]"
+    },
+    {
+        "par#": "2",
+        "Class": "model",
+        "Expression": "(tbabs*cpl)",
+        "Component": "cpl",
+        "Parameter": "$\\alpha$",
+        "Mean": -1.2896616027367551,
+        "Median": -1.2898959473602267,
+        "Best": -1.2893406237744505,
+        "1sigma Best": -1.2893406237744505,
+        "1sigma CI": "[-1.314, -1.265]",
+        "90% CI": "[-1.330, -1.250]"
+    },
+    {
+        "par#": "3",
+        "Class": "model",
+        "Expression": "(tbabs*cpl)",
+        "Component": "cpl",
+        "Parameter": "log$E_p$",
+        "Mean": 2.2887970528604122,
+        "Median": 2.287622436308768,
+        "Best": 2.28798472848025,
+        "1sigma Best": 2.28798472848025,
+        "1sigma CI": "[2.260, 2.318]",
+        "90% CI": "[2.242, 2.339]"
+    },
+    {
+        "par#": "4",
+        "Class": "model",
+        "Expression": "(tbabs*cpl)",
+        "Component": "cpl",
+        "Parameter": "log$A$",
+        "Mean": 0.6898829900651647,
+        "Median": 0.690363624602134,
+        "Best": 0.6893473266188016,
+        "1sigma Best": 0.6893473266188016,
+        "1sigma CI": "[0.658, 0.721]",
+        "90% CI": "[0.637, 0.742]"
+    }
+]

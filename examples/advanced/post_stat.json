@@ -4,7 +4,7 @@
         "Model": "((tbabs*ztbabs)*(cpl+csbpl))",
         "Statistic": "cstat",
         "Weight": 1.0,
-        "Value": 16.981660068135827,
+        "Value": 16.870405510433002,
         "Bins": 22
     },
     {
@@ -12,7 +12,7 @@
         "Model": "(cpl+csbpl)",
         "Statistic": "pgstat",
         "Weight": 1.0,
-        "Value": 84.98583727447803,
+        "Value": 84.95498865967235,
         "Bins": 119
     },
     {
@@ -20,7 +20,7 @@
         "Model": "(cpl+csbpl)",
         "Statistic": "pgstat",
         "Weight": 1.0,
-        "Value": 117.76178117108599,
+        "Value": 117.6912877653115,
         "Bins": 117
     },
     {
@@ -28,7 +28,7 @@
         "Model": "Total",
         "Statistic": "stat/dof",
         "Weight": "-",
-        "Value": "219.729/253",
+        "Value": "219.517/253",
         "Bins": 258
     }
 ]

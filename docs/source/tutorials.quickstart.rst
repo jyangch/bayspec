@@ -201,7 +201,7 @@ It covers the three stages of a typical session:
 
 .. code:: ipython3
 
-    post = infer.multinest(nlive=400, resume=True, verbose=False, savepath=savepath)
+    post = infer.multinest(resume=True, savepath=savepath)
     post.save(savepath)
     post
 
@@ -229,25 +229,25 @@ It covers the three stages of a typical session:
     <tr><th style="text-align: center;"> par# </th><th style="text-align: center;"> Class </th><th style="text-align: center;"> Expression </th><th style="text-align: center;"> Component </th><th style="text-align: center;"> Parameter </th><th style="text-align: center;"> Mean </th><th style="text-align: center;"> Median </th><th style="text-align: center;"> Best </th><th style="text-align: center;"> 1sigma Best </th><th style="text-align: center;">   1sigma CI    </th><th style="text-align: center;">     90% CI     </th></tr>
     </thead>
     <tbody>
-    <tr><td style="text-align: center;">  1   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;"> $\alpha$  </td><td style="text-align: center;">-0.988</td><td style="text-align: center;"> -0.988 </td><td style="text-align: center;">-0.989</td><td style="text-align: center;">   -0.989    </td><td style="text-align: center;">[-1.001, -0.974]</td><td style="text-align: center;">[-1.009, -0.966]</td></tr>
-    <tr><td style="text-align: center;">  2   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;"> log$E_p$  </td><td style="text-align: center;">2.488 </td><td style="text-align: center;"> 2.488  </td><td style="text-align: center;">2.489 </td><td style="text-align: center;">    2.489    </td><td style="text-align: center;"> [2.481, 2.495] </td><td style="text-align: center;"> [2.478, 2.500] </td></tr>
-    <tr><td style="text-align: center;">  3   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;">  log$A$   </td><td style="text-align: center;">1.235 </td><td style="text-align: center;"> 1.236  </td><td style="text-align: center;">1.237 </td><td style="text-align: center;">    1.237    </td><td style="text-align: center;"> [1.213, 1.256] </td><td style="text-align: center;"> [1.199, 1.268] </td></tr>
+    <tr><td style="text-align: center;">  1   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;"> $\alpha$  </td><td style="text-align: center;">-0.988</td><td style="text-align: center;"> -0.988 </td><td style="text-align: center;">-0.987</td><td style="text-align: center;">   -0.987    </td><td style="text-align: center;">[-1.001, -0.975]</td><td style="text-align: center;">[-1.009, -0.966]</td></tr>
+    <tr><td style="text-align: center;">  2   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;"> log$E_p$  </td><td style="text-align: center;">2.489 </td><td style="text-align: center;"> 2.489  </td><td style="text-align: center;">2.488 </td><td style="text-align: center;">    2.488    </td><td style="text-align: center;"> [2.482, 2.496] </td><td style="text-align: center;"> [2.478, 2.500] </td></tr>
+    <tr><td style="text-align: center;">  3   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;">  log$A$   </td><td style="text-align: center;">1.235 </td><td style="text-align: center;"> 1.236  </td><td style="text-align: center;">1.234 </td><td style="text-align: center;">    1.234    </td><td style="text-align: center;"> [1.215, 1.256] </td><td style="text-align: center;"> [1.200, 1.269] </td></tr>
     </tbody>
     </table></details><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Statistics</b></summary><table class="my-table">
     <thead>
     <tr><th style="text-align: center;"> Data </th><th style="text-align: center;"> Model </th><th style="text-align: center;"> Statistic </th><th style="text-align: center;"> Weight </th><th style="text-align: center;">   Value   </th><th style="text-align: center;"> Bins </th></tr>
     </thead>
     <tbody>
-    <tr><td style="text-align: center;">  ME  </td><td style="text-align: center;">  cpl  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;"> 1.000  </td><td style="text-align: center;">  94.534   </td><td style="text-align: center;"> 119  </td></tr>
-    <tr><td style="text-align: center;">  HE  </td><td style="text-align: center;">  cpl  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;"> 1.000  </td><td style="text-align: center;">  85.251   </td><td style="text-align: center;"> 117  </td></tr>
-    <tr><td style="text-align: center;">Total </td><td style="text-align: center;"> Total </td><td style="text-align: center;"> stat/dof  </td><td style="text-align: center;">   -    </td><td style="text-align: center;">179.785/233</td><td style="text-align: center;"> 236  </td></tr>
+    <tr><td style="text-align: center;">  ME  </td><td style="text-align: center;">  cpl  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;"> 1.000  </td><td style="text-align: center;">  94.412   </td><td style="text-align: center;"> 119  </td></tr>
+    <tr><td style="text-align: center;">  HE  </td><td style="text-align: center;">  cpl  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;"> 1.000  </td><td style="text-align: center;">  85.380   </td><td style="text-align: center;"> 117  </td></tr>
+    <tr><td style="text-align: center;">Total </td><td style="text-align: center;"> Total </td><td style="text-align: center;"> stat/dof  </td><td style="text-align: center;">   -    </td><td style="text-align: center;">179.792/233</td><td style="text-align: center;"> 236  </td></tr>
     </tbody>
     </table></details><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Information Criteria</b></summary><table class="my-table">
     <thead>
     <tr><th style="text-align: center;">  AIC  </th><th style="text-align: center;"> AICc  </th><th style="text-align: center;">  BIC  </th><th style="text-align: center;">      WAIC      </th><th style="text-align: center;">      lnZ       </th></tr>
     </thead>
     <tbody>
-    <tr><td style="text-align: center;">185.785</td><td style="text-align: center;">185.889</td><td style="text-align: center;">196.177</td><td style="text-align: center;">185.041 ± 17.930</td><td style="text-align: center;">-108.408 ± 0.019</td></tr>
+    <tr><td style="text-align: center;">185.792</td><td style="text-align: center;">185.895</td><td style="text-align: center;">196.183</td><td style="text-align: center;">185.084 ± 17.930</td><td style="text-align: center;">-108.446 ± 0.017</td></tr>
     </tbody>
     </table></details></details>
 
@@ -311,5 +311,5 @@ It covers the three stages of a typical session:
 
 .. parsed-literal::
 
-    8.298313768142444e-06
-    {'mean': np.float64(8.303508344898106e-06), 'median': np.float64(8.303396007334402e-06), 'Isigma': array([8.24317992e-06, 8.36516099e-06]), 'IIsigma': array([8.18385324e-06, 8.42611615e-06]), 'IIIsigma': array([8.12810733e-06, 8.48028326e-06]), '90%': array([8.20115278e-06, 8.40891574e-06])}
+    8.305777715828084e-06
+    {'mean': np.float64(8.304835241024121e-06), 'median': np.float64(8.305292716530015e-06), 'Isigma': array([8.24133612e-06, 8.37074415e-06]), 'IIsigma': array([8.17708933e-06, 8.42720185e-06]), 'IIIsigma': array([8.12343052e-06, 8.49301845e-06]), '90%': array([8.19865292e-06, 8.41004836e-06])}
