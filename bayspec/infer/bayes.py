@@ -325,8 +325,8 @@ class BayesInfer(Infer):
 
     def emcee(
         self,
-        nstep=1000,
-        discard=100,
+        nstep=3000,
+        discard=500,
         n_workers=1,
         resume=True,
         savepath='./',

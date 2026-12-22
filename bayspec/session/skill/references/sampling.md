@@ -37,7 +37,7 @@ and single-likelihood cost (`loglike_ms`):
 | `dynesty` | `nlive=500`, `dynamic=False`, `sample='auto'`, `dlogz=0.5`, `n_workers=1` | Yes | Static nested sampling by default; set `dynamic=True` when higher posterior sample density matters more than pure evidence accuracy. |
 | `nautilus` | `nlive=1000`, `neff=3000`, `n_workers=1` | Yes | Importance nested sampling; requires `nfree >= 2`. Best default for slow physical models and higher dimensions. |
 | `multinest` | `nlive=500`, `max_iter=None`, `ins=True` | Yes | Requires optional `pymultinest` + MultiNest C/Fortran library. Set `ins=False` if parameters press against hard prior boundaries and INS evidence diverges (`Posterior.load` honours `ins=False`). |
-| `emcee` | `nstep=1000`, `discard=100`, `n_workers=1` | **No** | Affine-invariant ensemble MCMC starting near `init_values`. Fast for unimodal posteriors, but cannot compute `lnZ` and struggles with separated modes. |
+| `emcee` | `nstep=3000`, `discard=500`, `n_workers=1` | **No** | Affine-invariant ensemble MCMC starting near `init_values`. Fast for unimodal posteriors, but cannot compute `lnZ` and struggles with separated modes. |
 
 ## 3. Plan, Confirm, Run, Poll, Cancel/Resume
 

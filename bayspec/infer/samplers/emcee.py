@@ -44,8 +44,8 @@ def _save_autocorr_time(emcee_sampler, savepath_prefix):
 
 def run_emcee(
     infer,
-    nstep=1000,
-    discard=100,
+    nstep=3000,
+    discard=500,
     n_workers=1,
     resume=True,
     savepath='./',
