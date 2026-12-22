@@ -32,31 +32,58 @@ from ..model.model import Model
 from .corner import SIGMA_LEVELS, _parse_levels, corner_plotly
 from .tools import json_dump
 
-_COLORS = (
+_PLT_COLORS = (
     '#2166AC',
     '#B2182B',
-    '#01665E',
-    '#E08214',
+    '#147A6E',
+    '#D4720C',
     '#762A83',
-    '#4393C3',
-    '#8C510A',
+    '#238443',
     '#C51B7D',
+    '#8C510A',
     '#253494',
     '#66A61E',
-    '#F46D43',
+    '#C84B31',
     '#5E4FA2',
-    '#44AA99',
-    '#B35806',
-    '#DE77AE',
-    '#5AAE61',
+    '#0E7C9E',
     '#A6761D',
-    '#9970AB',
-    '#1B7837',
-    '#D6604D',
+    '#9E1F63',
+    '#4D4D4D',
+    '#3B5B92',
     '#882255',
-    '#999933',
+    '#1B7837',
+    '#B35806',
+    '#6A3D9A',
+    '#7F7F26',
+    '#A65628',
     '#737373',
+)
+
+_PLOTLY_COLORS = (
+    '#4393C3',
+    '#D6604D',
+    '#44AA99',
+    '#F09436',
+    '#9970AB',
+    '#5AAE61',
+    '#DE77AE',
+    '#BF812D',
+    '#5C78C4',
+    '#91C73E',
+    '#F46D43',
+    '#8073AC',
+    '#38A3C7',
+    '#D4A64A',
     '#CC6677',
+    '#7F7F7F',
+    '#6BAED6',
+    '#B85A88',
+    '#41AB5D',
+    '#E08214',
+    '#9E7CC1',
+    '#B5B552',
+    '#CD8456',
+    '#A6A6A6',
 )
 
 _PLT_RCPARAMS = {
@@ -67,11 +94,7 @@ _PLT_RCPARAMS = {
     'text.color': '0.20',
     'text.usetex': False,
     'text.antialiased': True,
-    'mathtext.fontset': 'custom',
-    'mathtext.rm': 'Arial',
-    'mathtext.it': 'Arial:italic',
-    'mathtext.bf': 'Arial:bold',
-    'mathtext.fallback': 'stixsans',
+    'mathtext.fontset': 'stixsans',
     'figure.dpi': 300,
     'figure.facecolor': 'white',
     'figure.titlesize': 7,
@@ -95,7 +118,7 @@ _PLT_RCPARAMS = {
     'axes.titlepad': 4,
     'axes.unicode_minus': True,
     'axes.formatter.use_mathtext': True,
-    'axes.prop_cycle': mpl.cycler(color=_COLORS[:8]),
+    'axes.prop_cycle': mpl.cycler(color=_PLT_COLORS[:8]),
     'xtick.color': '0.15',
     'ytick.color': '0.15',
     'xtick.labelcolor': '0.30',
@@ -272,10 +295,11 @@ def _apply_axes_ticks(ax, labelbottom=True):
 
 
 def _apply_plotly_layout(fig, height=600):
-    """Apply the shared white template, size and legend anchor to ``fig``."""
+    """Apply the shared white template, colorway, size and legend anchor to ``fig``."""
 
     fig.update_layout(
         template='plotly_white',
+        colorway=list(_PLOTLY_COLORS),
         height=height,
         width=600,
         legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'),
@@ -291,7 +315,8 @@ class Plot:
     the default backend; ``matplotlib`` is available for static output.
     """
 
-    colors = _COLORS
+    colors = _PLT_COLORS
+    plotly_colors = _PLOTLY_COLORS
 
     @staticmethod
     def get_rgb(color, opacity=1.0):
@@ -324,13 +349,15 @@ class Plot:
         y_e = cls.errors.astype(float)
 
         if ploter == 'plotly':
+            color = Plot.plotly_colors[0]
             fig = go.Figure()
             spec = go.Scatter(
                 x=x,
                 y=y,
                 mode='lines',
                 showlegend=False,
-                error_y=dict(type='data', array=y_e, thickness=1.5, width=0),
+                line=dict(color=color),
+                error_y=dict(type='data', array=y_e, color=color, thickness=1.5, width=0),
             )
             fig.add_trace(spec)
 
@@ -442,7 +469,9 @@ class Plot:
 
         if ploter == 'plotly':
             fig = go.Figure()
-            resp = go.Scatter(x=x, y=y, mode='lines', showlegend=False)
+            resp = go.Scatter(
+                x=x, y=y, mode='lines', showlegend=False, line=dict(color=Plot.plotly_colors[0])
+            )
             fig.add_trace(resp)
 
             fig.update_xaxes(title_text='Photon energy (keV)', type='log')
@@ -493,7 +522,9 @@ class Plot:
 
         if ploter == 'plotly':
             fig = go.Figure()
-            obs = go.Scatter(x=x, y=y, mode='lines', showlegend=False)
+            obs = go.Scatter(
+                x=x, y=y, mode='lines', showlegend=False, line=dict(color=Plot.plotly_colors[0])
+            )
             fig.add_trace(obs)
 
             fig.update_xaxes(title_text='Channel energy (keV)', type='log')
@@ -557,7 +588,8 @@ class Plot:
 
         if ploter == 'plotly':
             fig = go.Figure()
-            for label, part in parts:
+            for i, (label, part) in enumerate(parts):
+                color = Plot.plotly_colors[i]
                 trace = go.Scatter(
                     x=x,
                     y=fig_data[part]['y'],
@@ -569,11 +601,18 @@ class Plot:
                         symmetric=False,
                         array=x_he,
                         arrayminus=x_le,
+                        color=color,
                         thickness=1.5,
                         width=0,
                     ),
-                    error_y=dict(type='data', array=fig_data[part]['y_e'], thickness=1.5, width=0),
-                    marker=dict(symbol='circle', size=3),
+                    error_y=dict(
+                        type='data',
+                        array=fig_data[part]['y_e'],
+                        color=color,
+                        thickness=1.5,
+                        width=0,
+                    ),
+                    marker=dict(symbol='circle', size=3, color=color),
                 )
                 fig.add_trace(trace)
 
@@ -639,9 +678,10 @@ class Plot:
             fig, ax = _create_mpl_axes()
 
         fig_data = {}
+        palette = Plot.plotly_colors if ploter == 'plotly' else Plot.colors
 
         for i, name in enumerate(cls.names):
-            color = Plot.colors[i % len(Plot.colors)]
+            color = palette[i % len(palette)]
 
             if ploter == 'plotly':
                 obs = go.Scatter(
@@ -779,9 +819,10 @@ class Plot:
             ax2 = fig.add_subplot(gs[3, 0], sharex=ax1)
 
         fig_data = {}
+        palette = Plot.plotly_colors if ploter == 'plotly' else Plot.colors
 
         for i, name in enumerate(names):
-            color = Plot.colors[i % len(Plot.colors)]
+            color = palette[i % len(palette)]
 
             if ploter == 'plotly':
                 obs = go.Scatter(
@@ -1071,7 +1112,7 @@ class Plot:
 
         ndim = len(median)
         title_fmt = '$%.2f_{-%.2f}^{+%.2f}~(%.2f)$'
-        accent = _COLORS[1]
+        accent = Plot.colors[1]
         # pass zorder only when given: zorder=None would demote the marker below the default
         lift = {} if zorder is None else {'zorder': zorder}
 
@@ -1163,12 +1204,12 @@ class Plot:
         error = cls.par_error(median)
 
         if ploter == 'plotly':
-            accent = _COLORS[1]
+            accent = Plot.plotly_colors[1]
             fig = corner_plotly(
                 data,
                 bins=30,
                 weights=weights,
-                color=_COLORS[0],
+                color=Plot.plotly_colors[0],
                 smooth1d=2,
                 smooth=2,
                 labels=plabels,
@@ -1236,8 +1277,8 @@ class Plot:
                 mcsample,
                 plabels,
                 shaded=True,
-                contour_colors=[_COLORS[0]],
-                line_args=[{'color': _COLORS[0]}],
+                contour_colors=[Plot.colors[0]],
+                line_args=[{'color': Plot.colors[0]}],
             )
             Plot._overlay_mpl(
                 fig.subplots, median, error, truth, y_mark=0.05, lw=0.7, size=10, zorder=10
@@ -1251,7 +1292,7 @@ class Plot:
                 fig = corner.corner(
                     data,
                     bins=30,
-                    color=_COLORS[0],
+                    color=Plot.colors[0],
                     weights=weights,
                     labels=plabels,
                     show_titles=True,
@@ -1291,7 +1332,8 @@ class ModelPlot:
         model_index: Running count of models added; used for color cycling.
     """
 
-    colors = _COLORS
+    colors = _PLT_COLORS
+    plotly_colors = _PLOTLY_COLORS
 
     def __init__(self, ploter='plotly', style='NE', post=False, yrange=None):
         """Initialize the figure for the requested backend and style.
@@ -1410,7 +1452,8 @@ class ModelPlot:
             y = getattr(model, quantity)(*args).astype(float)
 
         self.model_index += 1
-        color = ModelPlot.colors[self.model_index % len(ModelPlot.colors)]
+        palette = ModelPlot.plotly_colors if self.ploter == 'plotly' else ModelPlot.colors
+        color = palette[self.model_index % len(palette)]
 
         if self.ploter == 'plotly':
             mo = go.Scatter(
