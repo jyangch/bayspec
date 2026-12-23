@@ -2,7 +2,7 @@ Maximum Likelihood Fitting
 ==========================
 
 Fast point-estimate and covariance-bootstrap fitting with :class:`~bayspec.MaxLikeFit`
-(source notebook: ``examples/quickstart-maxlikefit.ipynb``). Using the same
+(source notebook: ``examples/maxlikefit.ipynb``). Using the same
 synthetic ``ME + HE`` dataset as :doc:`tutorials.quickstart`, this tutorial runs
 both ``lmfit`` and ``iminuit`` and feeds the resulting :class:`~bayspec.Bootstrap`
 object into the same plotting and flux utilities used for Bayesian posteriors.
