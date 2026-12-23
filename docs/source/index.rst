@@ -27,6 +27,7 @@ Contents
    installation
    mcp
    tutorials
+   guides
    modules
 
 

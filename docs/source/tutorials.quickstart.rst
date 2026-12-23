@@ -1,16 +1,16 @@
 Quickstart
 ==========
 
-A short walk-through of fitting a gamma-ray spectrum with *BaySpec*.
-It covers the three stages of a typical session:
+A short walk-through of fitting a gamma-ray spectrum with *BaySpec*
+(source notebook: ``examples/quickstart.ipynb``). It covers the three stages
+of a typical session:
 
 - **Data** — synthetic ``me.src`` and ``he.src`` spectra forward-simulated
   using Fermi/GBM NaI and BGO responses and backgrounds (input truth: ``cpl``
   with :math:`\alpha = -1.0`, :math:`\log E_p = 2.50`, :math:`\log A = 1.25`).
 - **Model** — a cutoff power-law (``cpl``).
 - **Inference** — Bayesian posterior sampling via ``multinest``
-  (``emcee`` works as a drop-in replacement).
-
+  (see :doc:`tutorials.samplers` for drop-in alternatives).
 
 .. code:: ipython3
 
@@ -19,14 +19,11 @@ It covers the three stages of a typical session:
     from bayspec import BayesInfer, Data, DataUnit, Plot
     from bayspec.model.local import *
 
-
 .. code:: ipython3
 
     savepath = 'quickstart'
 
-
 1. Load spectra and response data.
-
 
 .. code:: ipython3
 
@@ -53,26 +50,9 @@ It covers the three stages of a typical session:
     data.save(savepath)
     data
 
-
 .. raw:: html
 
-    <style>
-                .my-table {
-                    border-collapse: collapse;
-                    font-family: sans-serif;
-                }
-                .my-table th, .my-table td {
-                    padding-left: 12px;
-                    padding-right: 12px;
-
-                    padding-top: 8px;
-                    padding-bottom: 8px;
-
-                    text-align: center;
-                    border: none;
-                }
-                </style>
-                <details open><summary style="margin-bottom: 10px;"><b>Data</b></summary><table class="my-table">
+    <details open><summary style="margin-bottom: 10px;"><b>Data</b></summary><table class="my-table">
     <thead>
     <tr><th style="text-align: center;"> Name </th><th style="text-align: center;">   Noticing   </th><th style="text-align: center;"> Statistic </th><th style="text-align: center;"> Grouping </th><th style="text-align: center;"> Time </th></tr>
     </thead>
@@ -98,9 +78,7 @@ It covers the three stages of a typical session:
     </tbody>
     </table></details></details>
 
-
 2. Define the spectral model.
-
 
 .. code:: ipython3
 
@@ -108,27 +86,9 @@ It covers the three stages of a typical session:
     model.save(savepath)
     model
 
-
 .. raw:: html
 
-
-                <style>
-                .my-table {
-                    border-collapse: collapse;
-                    font-family: sans-serif;
-                }
-                .my-table th, .my-table td {
-                    padding-left: 12px;
-                    padding-right: 12px;
-
-                    padding-top: 8px;
-                    padding-bottom: 8px;
-
-                    text-align: center;
-                    border: none;
-                }
-                </style>
-                <details open><summary style="margin-bottom: 10px;"><b>Model</b></summary><p><b>cpl [add]</b></p><p style="white-space: pre-wrap;">power-law model with high-energy cutoff</p><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Model Configurations</b></summary><table class="my-table">
+    <details open><summary style="margin-bottom: 10px;"><b>Model</b></summary><p><b>cpl [add]</b></p><p style="white-space: pre-wrap;">power-law model with high-energy cutoff</p><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Model Configurations</b></summary><table class="my-table">
     <thead>
     <tr><th style="text-align: center;"> cfg# </th><th style="text-align: center;"> Component </th><th style="text-align: center;"> Parameter  </th><th style="text-align: center;"> Value </th></tr>
     </thead>
@@ -148,9 +108,7 @@ It covers the three stages of a typical session:
     </tbody>
     </table></details></details>
 
-
-3. Run Bayesian inference.
-
+3. Run Bayesian inference and inspect outputs.
 
 .. code:: ipython3
 
@@ -158,27 +116,9 @@ It covers the three stages of a typical session:
     infer.save(savepath)
     infer
 
-
 .. raw:: html
 
-
-                <style>
-                .my-table {
-                    border-collapse: collapse;
-                    font-family: sans-serif;
-                }
-                .my-table th, .my-table td {
-                    padding-left: 12px;
-                    padding-right: 12px;
-
-                    padding-top: 8px;
-                    padding-bottom: 8px;
-
-                    text-align: center;
-                    border: none;
-                }
-                </style>
-                <details open><summary style="margin-bottom: 10px;"><b>Bayesian Inference</b></summary><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Configurations</b></summary><table class="my-table">
+    <details open><summary style="margin-bottom: 10px;"><b>Bayesian Inference</b></summary><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Configurations</b></summary><table class="my-table">
     <thead>
     <tr><th style="text-align: center;"> cfg# </th><th style="text-align: center;"> Class </th><th style="text-align: center;"> Expression </th><th style="text-align: center;"> Component </th><th style="text-align: center;"> Parameter  </th><th style="text-align: center;"> Value </th></tr>
     </thead>
@@ -198,92 +138,67 @@ It covers the three stages of a typical session:
     </tbody>
     </table></details></details>
 
-
 .. code:: ipython3
 
     post = infer.multinest(resume=True, savepath=savepath)
     post.save(savepath)
     post
 
-
 .. raw:: html
 
-    <style>
-                .my-table {
-                    border-collapse: collapse;
-                    font-family: sans-serif;
-                }
-                .my-table th, .my-table td {
-                    padding-left: 12px;
-                    padding-right: 12px;
-
-                    padding-top: 8px;
-                    padding-bottom: 8px;
-
-                    text-align: center;
-                    border: none;
-                }
-                </style>
-                <details open><summary style="margin-bottom: 10px;"><b>Posterior Results</b></summary><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Parameters</b></summary><table class="my-table">
+    <details open><summary style="margin-bottom: 10px;"><b>Posterior Results</b></summary><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Parameters</b></summary><table class="my-table">
     <thead>
     <tr><th style="text-align: center;"> par# </th><th style="text-align: center;"> Class </th><th style="text-align: center;"> Expression </th><th style="text-align: center;"> Component </th><th style="text-align: center;"> Parameter </th><th style="text-align: center;"> Mean </th><th style="text-align: center;"> Median </th><th style="text-align: center;"> Best </th><th style="text-align: center;"> 1sigma Best </th><th style="text-align: center;">   1sigma CI    </th><th style="text-align: center;">     90% CI     </th></tr>
     </thead>
     <tbody>
-    <tr><td style="text-align: center;">  1   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;"> $\alpha$  </td><td style="text-align: center;">-0.988</td><td style="text-align: center;"> -0.988 </td><td style="text-align: center;">-0.987</td><td style="text-align: center;">   -0.987    </td><td style="text-align: center;">[-1.001, -0.975]</td><td style="text-align: center;">[-1.009, -0.966]</td></tr>
-    <tr><td style="text-align: center;">  2   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;"> log$E_p$  </td><td style="text-align: center;">2.489 </td><td style="text-align: center;"> 2.489  </td><td style="text-align: center;">2.488 </td><td style="text-align: center;">    2.488    </td><td style="text-align: center;"> [2.482, 2.496] </td><td style="text-align: center;"> [2.478, 2.500] </td></tr>
-    <tr><td style="text-align: center;">  3   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;">  log$A$   </td><td style="text-align: center;">1.235 </td><td style="text-align: center;"> 1.236  </td><td style="text-align: center;">1.234 </td><td style="text-align: center;">    1.234    </td><td style="text-align: center;"> [1.215, 1.256] </td><td style="text-align: center;"> [1.200, 1.269] </td></tr>
+    <tr><td style="text-align: center;">  1   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;"> $\alpha$  </td><td style="text-align: center;">-0.988</td><td style="text-align: center;"> -0.988 </td><td style="text-align: center;">-0.988</td><td style="text-align: center;">   -0.988    </td><td style="text-align: center;">[-1.001, -0.975]</td><td style="text-align: center;">[-1.010, -0.965]</td></tr>
+    <tr><td style="text-align: center;">  2   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;"> log$E_p$  </td><td style="text-align: center;">2.489 </td><td style="text-align: center;"> 2.489  </td><td style="text-align: center;">2.489 </td><td style="text-align: center;">    2.489    </td><td style="text-align: center;"> [2.482, 2.496] </td><td style="text-align: center;"> [2.478, 2.500] </td></tr>
+    <tr><td style="text-align: center;">  3   </td><td style="text-align: center;"> model </td><td style="text-align: center;">    cpl     </td><td style="text-align: center;">    cpl    </td><td style="text-align: center;">  log$A$   </td><td style="text-align: center;">1.235 </td><td style="text-align: center;"> 1.234  </td><td style="text-align: center;">1.236 </td><td style="text-align: center;">    1.236    </td><td style="text-align: center;"> [1.214, 1.256] </td><td style="text-align: center;"> [1.200, 1.269] </td></tr>
     </tbody>
     </table></details><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Statistics</b></summary><table class="my-table">
     <thead>
-    <tr><th style="text-align: center;"> Data </th><th style="text-align: center;"> Model </th><th style="text-align: center;"> Statistic </th><th style="text-align: center;"> Weight </th><th style="text-align: center;">   Value   </th><th style="text-align: center;"> Bins </th></tr>
+    <tr><th style="text-align: center;"> Data </th><th style="text-align: center;"> Model </th><th style="text-align: center;"> Statistic </th><th style="text-align: center;">   Value   </th><th style="text-align: center;"> Bins </th></tr>
     </thead>
     <tbody>
-    <tr><td style="text-align: center;">  ME  </td><td style="text-align: center;">  cpl  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;"> 1.000  </td><td style="text-align: center;">  94.412   </td><td style="text-align: center;"> 119  </td></tr>
-    <tr><td style="text-align: center;">  HE  </td><td style="text-align: center;">  cpl  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;"> 1.000  </td><td style="text-align: center;">  85.380   </td><td style="text-align: center;"> 117  </td></tr>
-    <tr><td style="text-align: center;">Total </td><td style="text-align: center;"> Total </td><td style="text-align: center;"> stat/dof  </td><td style="text-align: center;">   -    </td><td style="text-align: center;">179.792/233</td><td style="text-align: center;"> 236  </td></tr>
+    <tr><td style="text-align: center;">  ME  </td><td style="text-align: center;">  cpl  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;">  94.411   </td><td style="text-align: center;"> 119  </td></tr>
+    <tr><td style="text-align: center;">  HE  </td><td style="text-align: center;">  cpl  </td><td style="text-align: center;">  pgstat   </td><td style="text-align: center;">  85.357   </td><td style="text-align: center;"> 117  </td></tr>
+    <tr><td style="text-align: center;">Total </td><td style="text-align: center;"> Total </td><td style="text-align: center;"> stat/dof  </td><td style="text-align: center;">179.768/233</td><td style="text-align: center;"> 236  </td></tr>
     </tbody>
     </table></details><details open style="margin-top: 10px;"><summary style="margin-bottom: 10px;"><b>Information Criteria</b></summary><table class="my-table">
     <thead>
     <tr><th style="text-align: center;">  AIC  </th><th style="text-align: center;"> AICc  </th><th style="text-align: center;">  BIC  </th><th style="text-align: center;">      WAIC      </th><th style="text-align: center;">      lnZ       </th></tr>
     </thead>
     <tbody>
-    <tr><td style="text-align: center;">185.792</td><td style="text-align: center;">185.895</td><td style="text-align: center;">196.183</td><td style="text-align: center;">185.084 ± 17.930</td><td style="text-align: center;">-108.446 ± 0.017</td></tr>
+    <tr><td style="text-align: center;">185.768</td><td style="text-align: center;">185.871</td><td style="text-align: center;">196.159</td><td style="text-align: center;">184.958 ± 17.934</td><td style="text-align: center;">-108.438 ± 0.017</td></tr>
     </tbody>
     </table></details></details>
-
 
 .. code:: ipython3
 
     fig = Plot.infer(post, style='CE')
     fig.save(f'{savepath}/ctsspec')
 
-
 .. raw:: html
 
     <iframe src="_static/qs_ctsspec.html" style="height: 720px;"></iframe>
-
 
 .. code:: ipython3
 
     fig = Plot.infer(post, style='NE')
     fig.save(f'{savepath}/phtspec')
 
-
 .. raw:: html
 
     <iframe src="_static/qs_phtspec.html" style="height: 720px;"></iframe>
-
 
 .. code:: ipython3
 
     fig = Plot.post_corner(post, ploter='plotly')
     fig.save(f'{savepath}/corner')
 
-
 .. raw:: html
 
     <iframe src="_static/qs_corner.html" style="height: 620px;"></iframe>
-
 
 .. code:: ipython3
 
@@ -294,11 +209,9 @@ It covers the three stages of a typical session:
     fig = modelplot.get_fig()
     fig.save(f'{savepath}/model')
 
-
 .. raw:: html
 
     <iframe src="_static/qs_model.html" style="height: 620px;"></iframe>
-
 
 .. code:: ipython3
 
@@ -308,8 +221,7 @@ It covers the three stages of a typical session:
     print(ergflux)
     print(ergflux_sample)
 
-
 .. parsed-literal::
 
-    8.305777715828084e-06
-    {'mean': np.float64(8.304835241024121e-06), 'median': np.float64(8.305292716530015e-06), 'Isigma': array([8.24133612e-06, 8.37074415e-06]), 'IIsigma': array([8.17708933e-06, 8.42720185e-06]), 'IIIsigma': array([8.12343052e-06, 8.49301845e-06]), '90%': array([8.19865292e-06, 8.41004836e-06])}
+    8.307884201856178e-06
+    {'mean': np.float64(8.30234963463006e-06), 'median': np.float64(8.303708617954298e-06), 'Isigma': array([8.24081245e-06, 8.36359256e-06]), 'IIsigma': array([8.17921521e-06, 8.42400929e-06]), 'IIIsigma': array([8.12455473e-06, 8.48114249e-06]), '90%': array([8.20058688e-06, 8.39953948e-06])}
