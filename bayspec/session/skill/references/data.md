@@ -44,7 +44,7 @@ Common starting conventions to propose (verify against the actual response
 
 | Instrument / Detector | Typical starting `notc` (keV) | Common notes |
 |---|---|---|
-| Fermi-GBM NaI | `[[8, 30], [40, 900]]` or `[8, 900]` | Often exclude ~30–40 keV around the iodine K-edge if residuals appear. |
+| Fermi-GBM NaI | `[[8, 30], [40, 900]]` (default) | Exclude 30–40 keV by default to avoid the iodine K-edge. |
 | Fermi-GBM BGO | `[300, 38000]` (or `[250, 35000]`) | Confirm high-energy overflow channels against `EBOUNDS`. |
 | Swift-XRT (WT/PC) | `[0.3, 10]` (or `[0.5, 10]` for WT) | Check low-energy calibration and soft absorption. |
 | Swift-BAT | `[15, 150]` | Mask-weighted Gaussian errors (`chi2`/`gstat`, usually no separate `bkg`). |
@@ -93,10 +93,12 @@ Never confuse these two parameters (XSPEC App. B, "Low Count Spectra"):
 - **Calibration factors (`sf`, `bf`, `rf`)**: each `DataUnit` exposes frozen
   multiplicative scale parameters addressed as `<unit>/sf` (source factor),
   `<unit>/bf` (background factor), and `<unit>/rf` (response/effective-area
-  factor, commonly freed for inter-detector cross-calibration). All three start
-  frozen with `prior=None` and must stay strictly positive: set a positive
-  prior (`> 0`, lower bound `<= 0` is refused) before or in the same
-  `bayspec_update_params` call that unfreezes them.
+  factor). All three start frozen at `1.0` with `prior=None` and are kept
+  fixed at `1.0` by default; if inter-detector cross-calibration is needed,
+  prefer multiplying secondary detectors by the `const` model (see `models`),
+  or optionally unfreeze `<unit>/rf` with a strictly positive prior (`> 0`,
+  lower bound `<= 0` is refused) before or in the same `bayspec_update_params`
+  call.
 - **Time tag (`time`)**: required for time-dependent models (`eatssync`,
   `uzsync`, `zxhsync`, `katu`, `hlecpl`, `hleband`, `tinvabs`). Pass either a
   scalar midpoint time `t` (s) or an interval `[t1, t2]` (`t1 < t2`) for

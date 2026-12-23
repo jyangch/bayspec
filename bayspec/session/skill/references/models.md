@@ -9,10 +9,10 @@ parameter priors and cross-calibration setups.
 MCP v1 exposes the 29 local models in `bayspec.model.local` (XSPEC `XS_*` and
 astromodels `AS_*` models are available via Python scripts; see `scripting`).
 Always call `bayspec_describe_model(name)` before calling
-`bayspec_update_params`: for a built session model, every parameter row
-returns its exact `address`, current value, prior, and frozen state (passing a
-bare local model name like `'cpl'` inspects its defaults without session
-addresses).
+`bayspec_update_params`: for a built session model, every parameter and config
+row returns its exact `address` (plus value, prior, and frozen state for
+parameters; passing a bare local model name like `'cpl'` inspects its defaults
+without session addresses).
 
 | Category | Model names (`type`) | Typical use |
 |---|---|---|
@@ -22,7 +22,7 @@ addresses).
 | Physical synchrotron | `uzsync`, `eatssync`, `zxhsync`, `katu` (`add`) | Time-evolving synchrotron radiation models (7–10 free params; requires `DataUnit.time`; slower per likelihood call — see `sampling`). |
 | ISM / X-ray absorption | `tbabs`, `phabs`, `wabs`, `tinvabs` (`mul`) | Photoelectric X-ray absorption (`tbabs` uses Wilms et al. 2000 `wilm` abundances; `tinvabs` is time-evolving). |
 | Dust extinction & cutoff | `redden`, `zdust`, `hecut` (`mul`) | Galactic/host optical–UV dust extinction (`redden`, `zdust`); multiplicative exponential high-energy cutoff (`hecut`). |
-| Cross-calibration | `const` (`math`) | Multiplicative constant factor (alternative to freeing data-side `rf`). |
+| Cross-calibration | `const` (`math`) | Multiplicative constant factor (preferred when inter-detector cross-calibration is needed; default `C=0`, `unif(-10, 10)` — set `value=1.0` and a positive prior). |
 
 ## 2. Model-Selection Ladder
 
@@ -105,17 +105,25 @@ before adding components:
   combining it with a new instance of the same local model (e.g., `base+cpl`,
   not `cpl+base`), so `bayspec` renames the new leaf rather than mutating the
   existing model.
-- **Multi-detector cross-calibration**: when fitting multiple instruments
-  (e.g., LE + ME + HE, or NaI + BGO, or XRT + GBM), keep one reference
-  detector's calibration fixed at `1.0` and allow secondary detectors to vary
-  within a physically plausible range (e.g., `unif(0.5, 1.5)` or a tight
-  `truncnorm` centered on `1.0`):
-  - **Preferred**: unfreeze each secondary detector's data-side `<unit>/rf`
-    (or `<unit>/sf`) via `bayspec_update_params`.
-  - **Alternative**: build a shared base continuum `base`, then per-detector
-    models `m_det2 = const * base` paired separately in `bayspec_setup_infer`.
-    Note that `const`'s default prior is `unif(-10, 10)` and linear — always
-    set a positive prior like `unif(0.5, 1.5)` for cross-calibration!
+- **Multi-detector cross-calibration**: **keep cross-calibration fixed at `1.0`
+  by default** (do not recommend freeing a calibration factor in an initial
+  joint fit). Only propose adding a free cross-calibration factor when the
+  residual plot shows a systematic amplitude offset between detectors or when
+  combining instruments with known cross-calibration uncertainty (e.g.,
+  different missions). When cross-calibration is needed, keep one reference
+  detector fixed at `1.0` and vary secondary detectors within a physically
+  plausible positive range (e.g., `unif(0.5, 1.5)` or a tight `truncnorm`
+  centered on `1.0`):
+  - **Preferred (`const` model)**: build a shared base continuum `base`, put
+    each detector (or detector group) in its own `Data` container, and pair
+    secondary detectors with `m_det2 = const * base` in `bayspec_setup_infer`
+    (keeping the same detector ordering so `bayspec_compare_models` still
+    matches the fixed-calibration fit). Note that `const`'s default is
+    `value=0` with `unif(-10, 10)` — always set `value=1.0` and a positive
+    prior such as `unif(0.5, 1.5)` on `<model>/const/$C$`.
+  - **Alternative (data-side `rf`)**: unfreeze a secondary detector's
+    `<unit>/rf` via `bayspec_update_params` with a strictly positive prior in
+    the same call.
 
 ## 5. Priors and Atomic Parameter Updates
 
@@ -131,10 +139,12 @@ before adding components:
     `bf`, `rf`, `$N_H$`): use `unif` or `truncnorm` truncated at `> 0` (or
     `>= 0`) so nested samplers never draw unphysical negative values.
 - **Atomic batch updates**: `bayspec_update_params(changes, links=...,
-  unlinks=...)` applies `changes` first (all `cfg` entries first, then
-  parameter settings `prior`/`value`/`frozen`; a single change dict cannot mix
-  `cfg` with `value`/`prior`/`frozen`), then `links`, then `unlinks`, and
-  rolls back completely if any check blocks or an address is invalid.
+  unlinks=...)` applies `changes` first (all `cfg` entries first — using the
+  full config address from `bayspec_describe_model`, e.g.,
+  `{"address": "m1/cpl/pivot_energy", "cfg": 100}` — then parameter settings
+  `prior`/`value`/`frozen`; a single change dict cannot mix `cfg` with
+  `value`/`prior`/`frozen`), then `links`, then `unlinks`, and rolls back
+  completely if any check blocks or an address is invalid.
   - A link group takes its first member's value and prior, and is frozen if
     any member was frozen; `link_settings_replaced` (`warn`) lists every
     member whose own setting was replaced. Agree the shared setting with the

@@ -107,8 +107,8 @@ def describe_model(model, name=None):
 
     Args:
         model: A bayspec model.
-        name: Session name of ``model``; when given, each parameter row also
-            carries its full ``address`` (``name/component/label``).
+        name: Session name of ``model``; when given, each parameter and config
+            row also carries its full ``address`` (``name/component/label``).
     """
 
     components = {}
@@ -119,12 +119,13 @@ def describe_model(model, name=None):
             if name is not None:
                 row['address'] = f'{name}/{key}/{label}'
             rows.append(row)
-        components[key] = {
-            'params': rows,
-            'cfgs': [
-                {'label': label, 'value': cfg.val} for label, cfg in model.cdicts[key].items()
-            ],
-        }
+        cfg_rows = []
+        for label, cfg in model.cdicts[key].items():
+            row = {'label': label, 'value': cfg.val}
+            if name is not None:
+                row['address'] = f'{name}/{key}/{label}'
+            cfg_rows.append(row)
+        components[key] = {'params': rows, 'cfgs': cfg_rows}
 
     return {'expr': model.expr, 'components': components}
 

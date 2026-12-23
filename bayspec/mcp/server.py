@@ -368,7 +368,7 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
 
     @tool(READ_ONLY)
     def bayspec_describe_model(name: str) -> Any:
-        """Show a model's components, parameters (addresses, values, priors) and configs.
+        """Show a model's components, parameters and configs with their addresses.
 
         name may be a session model or a local model such as 'cpl'.
         """
@@ -405,7 +405,8 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
 
         Each change has 'address' ('model/component/label' or 'unit/label',
         e.g. 'm1/cpl/alpha', 'me/sf') and any of 'value', 'prior'
-        ({"name": "unif", "args": [-2, 1]}), 'frozen' (bool) or 'cfg'.
+        ({"name": "unif", "args": [-2, 1]}), 'frozen' (bool), or a config
+        value 'cfg' (e.g. {"address": "m1/cpl/pivot_energy", "cfg": 100}).
         links lists address groups to tie together; a group takes its first
         member's value and prior, and is frozen if any member was. unlinks
         lists addresses to take out of their groups, keeping the current

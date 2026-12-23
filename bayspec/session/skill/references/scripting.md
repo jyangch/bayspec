@@ -73,9 +73,11 @@ data = Data([('me', me)])
 mo = tbabs() * cpl()
 mo.cdicts['tbabs']['redshift'].val = 0.0
 mo.pdicts['cpl'][r'$\alpha$'].prior = unif(-2, 1)
-# Data-side calibration factor (e.g., secondary detector)
-# me.params['rf'].frozen = False
-# me.params['rf'].prior = unif(0.5, 1.5)
+# Optional cross-calibration (fixed at 1.0 by default; prefer const * mo when needed):
+# cal = const()
+# cal.pdicts['const'][r'$C$'].val = 1.0
+# cal.pdicts['const'][r'$C$'].prior = unif(0.5, 1.5)
+# mo_det2 = cal * mo
 
 # 3. Diagnostic max-likelihood fit
 ml = MaxLikeFit([(data, mo)])
