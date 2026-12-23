@@ -3,10 +3,10 @@
     "converged": true,
     "nlive": 1000,
     "target_neff": 3000.0,
-    "n_eff": 3097.0941856942204,
-    "ess": 3097.0941856942363,
+    "n_eff": 3006.0527114701,
+    "ess": 3006.0527114701094,
     "f_live": 0.01,
     "discard_exploration": true,
-    "logevidence": -139.10539348709042,
-    "logevidence_err": 0.01796895386152496
+    "logevidence": -139.12050218877033,
+    "logevidence_err": 0.018239028591681097
 }

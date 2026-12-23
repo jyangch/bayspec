@@ -39,41 +39,20 @@ post = infer.multinest(resume=True, savepath=savepath)
 post.save(savepath)
 print(post)
 
-fig = Plot.infer(post, style='CE', ploter='plotly')
-fig.save(f'{savepath}/ctsspec')
-
 fig = Plot.infer(post, style='CE', ploter='matplotlib')
 fig.save(f'{savepath}/ctsspec')
-
-fig = Plot.infer(post, style='NE', ploter='plotly')
-fig.save(f'{savepath}/phtspec')
 
 fig = Plot.infer(post, style='NE', ploter='matplotlib')
 fig.save(f'{savepath}/phtspec')
 
-fig = Plot.infer(post, style='Fv', ploter='plotly')
-fig.save(f'{savepath}/flxspec')
-
 fig = Plot.infer(post, style='Fv', ploter='matplotlib')
 fig.save(f'{savepath}/flxspec')
-
-fig = Plot.infer(post, style='vFv', ploter='plotly')
-fig.save(f'{savepath}/ergspec')
 
 fig = Plot.infer(post, style='vFv', ploter='matplotlib')
 fig.save(f'{savepath}/ergspec')
 
-fig = Plot.post_corner(post, ploter='plotly')
-fig.save(f'{savepath}/corner')
-
 fig = Plot.post_corner(post, ploter='cornerpy')
 fig.save(f'{savepath}/corner')
-
-earr = np.logspace(1, 3, 100)
-modelplot = Plot.model(ploter='plotly', style='vFv', post=True)
-modelplot.add_model(model, E=earr)
-fig = modelplot.get_fig()
-fig.save(f'{savepath}/model')
 
 earr = np.logspace(1, 3, 100)
 modelplot = Plot.model(ploter='matplotlib', style='vFv', post=True)
