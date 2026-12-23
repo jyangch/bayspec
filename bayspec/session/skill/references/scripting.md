@@ -117,9 +117,9 @@ post_reloaded = Posterior.load(BayesInfer([(data, mo)]), './fit_un', sampler='ul
     `post_corner` does **not** accept `'matplotlib'`; use `'cornerpy'` for a
     matplotlib figure).
   - `mp = Plot.model(ploter='matplotlib', style='vFv', post=True); mp.add_model(post.Model[0], E=E); fig = mp.get_fig()`.
-  - `Figure.save` on a `plotly` figure requires `kaleido` for `.pdf`; write
-    `.html` with `fig.fig.write_html(..., include_plotlyjs='cdn')` if
-    `kaleido` is absent.
+  - `Figure.save` writes `.html` (plus `.json` when `fig_data` is set) for
+    `plotly` without needing `kaleido`, and `.pdf` for `matplotlib`,
+    `cornerpy`, and `getdist`.
 - **XSPEC models (`bayspec.model.xspec`)**:
   - Require HEASoft (`HEADAS` sourced) and `xspec-models-cxc`.
   - In `0.5.0`, XSPEC components are evaluated on micro-bins around the

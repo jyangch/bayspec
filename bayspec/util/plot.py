@@ -315,7 +315,7 @@ class Plot:
     the default backend; ``matplotlib`` is available for static output.
     """
 
-    colors = _PLT_COLORS
+    plt_colors = _PLT_COLORS
     plotly_colors = _PLOTLY_COLORS
 
     @staticmethod
@@ -368,7 +368,14 @@ class Plot:
         elif ploter == 'matplotlib':
             fig, ax = _create_mpl_axes()
             ax.errorbar(
-                x, y, yerr=y_e, fmt='-', lw=0.75, color=Plot.colors[0], elinewidth=0.6, capsize=0
+                x,
+                y,
+                yerr=y_e,
+                fmt='-',
+                lw=0.75,
+                color=Plot.plt_colors[0],
+                elinewidth=0.6,
+                capsize=0,
             )
             ax.set_yscale('log')
             ax.set_xlabel('Channel')
@@ -480,7 +487,7 @@ class Plot:
 
         elif ploter == 'matplotlib':
             fig, ax = _create_mpl_axes()
-            ax.plot(x, y, lw=0.8, color=Plot.colors[0])
+            ax.plot(x, y, lw=0.8, color=Plot.plt_colors[0])
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Photon energy (keV)')
@@ -533,7 +540,7 @@ class Plot:
 
         elif ploter == 'matplotlib':
             fig, ax = _create_mpl_axes()
-            ax.plot(x, y, lw=0.8, color=Plot.colors[0])
+            ax.plot(x, y, lw=0.8, color=Plot.plt_colors[0])
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Channel energy (keV)')
@@ -629,7 +636,7 @@ class Plot:
                     xerr=[x_le, x_he],
                     yerr=fig_data[part]['y_e'],
                     fmt='none',
-                    ecolor=Plot.colors[i],
+                    ecolor=Plot.plt_colors[i],
                     elinewidth=0.6,
                     capsize=0,
                     label=label,
@@ -678,7 +685,7 @@ class Plot:
             fig, ax = _create_mpl_axes()
 
         fig_data = {}
-        palette = Plot.plotly_colors if ploter == 'plotly' else Plot.colors
+        palette = Plot.plotly_colors if ploter == 'plotly' else Plot.plt_colors
 
         for i, name in enumerate(cls.names):
             color = palette[i % len(palette)]
@@ -819,7 +826,7 @@ class Plot:
             ax2 = fig.add_subplot(gs[3, 0], sharex=ax1)
 
         fig_data = {}
-        palette = Plot.plotly_colors if ploter == 'plotly' else Plot.colors
+        palette = Plot.plotly_colors if ploter == 'plotly' else Plot.plt_colors
 
         for i, name in enumerate(names):
             color = palette[i % len(palette)]
@@ -1112,7 +1119,7 @@ class Plot:
 
         ndim = len(median)
         title_fmt = '$%.2f_{-%.2f}^{+%.2f}~(%.2f)$'
-        accent = Plot.colors[1]
+        accent = Plot.plt_colors[1]
         marker_size = float(np.sqrt(size))
         # pass zorder only when given: zorder=None would demote the marker below the default
         lift = {} if zorder is None else {'zorder': zorder}
@@ -1206,12 +1213,12 @@ class Plot:
         error = cls.par_error(median)
 
         if ploter == 'plotly':
-            accent = Plot.plotly_colors[1]
+            accent = Plot.plt_colors[1]
             fig = corner_plotly(
                 data,
                 bins=30,
                 weights=weights,
-                color=Plot.plotly_colors[0],
+                color=Plot.plt_colors[0],
                 smooth1d=2,
                 smooth=2,
                 labels=plabels,
@@ -1279,8 +1286,8 @@ class Plot:
                 mcsample,
                 plabels,
                 shaded=True,
-                contour_colors=[Plot.colors[0]],
-                line_args=[{'color': Plot.colors[0]}],
+                contour_colors=[Plot.plt_colors[0]],
+                line_args=[{'color': Plot.plt_colors[0]}],
             )
             Plot._overlay_mpl(
                 fig.subplots, median, error, truth, y_mark=0.05, lw=0.7, size=10, zorder=10
@@ -1294,7 +1301,7 @@ class Plot:
                 fig = corner.corner(
                     data,
                     bins=30,
-                    color=Plot.colors[0],
+                    color=Plot.plt_colors[0],
                     weights=weights,
                     labels=plabels,
                     show_titles=True,
@@ -1334,7 +1341,7 @@ class ModelPlot:
         model_index: Running count of models added; used for color cycling.
     """
 
-    colors = _PLT_COLORS
+    plt_colors = _PLT_COLORS
     plotly_colors = _PLOTLY_COLORS
 
     def __init__(self, ploter='plotly', style='NE', post=False, yrange=None):
@@ -1454,7 +1461,7 @@ class ModelPlot:
             y = getattr(model, quantity)(*args).astype(float)
 
         self.model_index += 1
-        palette = ModelPlot.plotly_colors if self.ploter == 'plotly' else ModelPlot.colors
+        palette = ModelPlot.plotly_colors if self.ploter == 'plotly' else ModelPlot.plt_colors
         color = palette[self.model_index % len(palette)]
 
         if self.ploter == 'plotly':
@@ -1594,7 +1601,6 @@ class Figure:
 
         if self.plotter == 'plotly':
             self.fig.write_html(f'{fname}.html', include_plotlyjs='cdn')
-            self.fig.write_image(f'{fname}.pdf')
         elif self.plotter == 'matplotlib' or self.plotter == 'cornerpy':
             self.fig.savefig(f'{fname}.pdf', bbox_inches='tight', pad_inches=0.1)
             plt.close(self.fig)
