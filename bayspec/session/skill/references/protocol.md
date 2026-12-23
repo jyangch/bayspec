@@ -5,7 +5,7 @@ The user decides; you execute. Spectral-fitting choices change the science, so n
 ## Decisions That Belong to the User
 
 Ask whenever unstated, proposing a reasoned option:
-- session directory (`workdir`); prefer absolute (or `~`) paths for data and workdirs;
+- session directory (`workdir`); prefer an absolute (or `~`) path outside any git repository for workdirs;
 - file pairings, PHA II 0-based rows (`file.pha2:row`) / RSP2 1-based `EXTVER` (`file.rsp2:extver`), and noticed energy ranges (`notc`, keV);
 - fit statistic (`stat`: `pgstat`, `cstat`, `pstat`, or `gstat`/`chi2`);
 - model expression, frozen/linked parameters, and non-default priors;
@@ -14,7 +14,7 @@ Ask whenever unstated, proposing a reasoned option:
 
 ## Workflow
 
-1. `bayspec_open_session(workdir)` (use `bayspec_get_session` anytime to inspect objects/jobs).
+1. `bayspec_open_session(workdir)` -- pass `workdir` on every subsequent session tool call so concurrent conversations sharing one MCP server stay isolated (use `bayspec_get_session` anytime to inspect objects/jobs).
 2. `bayspec_inspect_files(path)` -> present pairings, exposures, response ranges, PHA II rows -> confirm pairing, `notc`, and `stat`.
 3. `bayspec_add_data_unit` per detector -> `bayspec_build_data` (optional `bayspec_describe_data`).
 4. `bayspec_list_models` / `bayspec_build_model` -> `bayspec_describe_model` (exact addresses, defaults, priors) -> agree edits -> `bayspec_update_params` (`changes`, `links`, `unlinks`).

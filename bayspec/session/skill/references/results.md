@@ -22,8 +22,8 @@ and model plots via `bayspec_plot`:
 Relay every `warn` verbatim:
 
 - **Prior-boundary hitting (`heuristic:boundary_hit`)**: a parameter's 16th or
-  84th percentile lies within 2% of the prior width from a finite bound. Check
-  the corner plot:
+  84th percentile lies within `min(2% of prior width, 0.5 * posterior 1-sigma
+  width)` of a finite bound (or on the bound itself). Check the corner plot:
   - if the posterior climbs toward the boundary, the prior may be truncating a
     real tail — ask the user whether to widen the prior;
   - if the parameter is flat across the prior, the data do not constrain it —

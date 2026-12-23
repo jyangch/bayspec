@@ -76,9 +76,16 @@ Never confuse these two parameters (XSPEC App. B, "Low Count Spectra"):
 - **`grpg` changes the fit**: combines channels before evaluating the
   likelihood, changing the number of fitted data points (`dof`), `BIC`,
   `WAIC`, and `LOO`.
-  - Threshold grouping (default): e.g., `{"min_evt": 1}` (helpful for sparse
-    backgrounds in `cstat`), `{"min_evt": 20}` (for `chi2`), or
-    `{"min_sigma": 3, "max_bin": 10}`.
+  - Threshold grouping (default): supports `min_evt` (minimum source counts),
+    `min_nevt` (minimum net counts), `min_sigma`, and `max_bin`.
+    - For soft X-ray `cstat` spectra (e.g., EP-WXT, Swift-XRT), prefer a
+      practical starting group such as `{"min_nevt": 5}`–`10` (or
+      `{"min_evt": 5}`–`10`) rather than `{"min_evt": 1}` (which leaves
+      excessively noisy 1-count bins; `min_evt=1` is only the XSPEC App. B
+      minimum floor for ultra-sparse backgrounds).
+    - For `chi2`/`gstat`, use `{"min_evt": 20}` (at least `>= 5`).
+    - Optionally cap merged bin width with `max_bin`, e.g.,
+      `{"min_sigma": 3, "max_bin": 10}`.
   - Optimal grouping (Kaastra & Bleeker 2016): `{"method": "optimal"}` (can
     optionally combine with threshold keys to coarsen further).
   - OGIP `GROUPING` column (OGIP/92-007 Table 1): `1` starts a bin, `-1`

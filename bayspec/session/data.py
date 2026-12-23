@@ -23,6 +23,7 @@ _COMPRESSED_EXTS = ('.gz', '.z', '.bz2')
 _MATRIX_EXTS = ('MATRIX', 'SPECRESP MATRIX', 'SPECRESP_MATRIX')
 _RESPONSE_KEYS = ('rsp', 'rmf', 'arf')
 _ENTRY_KEYS = ('src', 'bkg', 'rmf', 'arf', 'rsp', 'stat', 'notc', 'grpg', 'rebn', 'time', 'weight')
+_MAX_ROW_PREVIEW = 20
 
 
 def split_row_suffix(path):
@@ -125,6 +126,30 @@ def _read_header_value(hdul, key):
     return None
 
 
+def _summarize_pha2_rows(hdu, column, values):
+    """Return per-row ``{'row', 'exposure', 'counts'}`` preview for compact PHA II files."""
+
+    nrows = int(values.shape[0])
+    if nrows > _MAX_ROW_PREVIEW:
+        return None
+    data = hdu.data
+    names = data.columns.names if data is not None else []
+    exposures = data['EXPOSURE'] if 'EXPOSURE' in names else None
+    header_exp = hdu.header.get('EXPOSURE')
+
+    summary = []
+    for i in range(nrows):
+        raw_exp = exposures[i] if exposures is not None else header_exp
+        exp = None if raw_exp is None or not np.isfinite(float(raw_exp)) else float(raw_exp)
+        counts = None
+        if column == 'COUNTS':
+            total = float(np.nansum(values[i]))
+            counts = total if np.isfinite(total) else None
+        summary.append({'row': i, 'exposure': exp, 'counts': counts})
+
+    return summary
+
+
 def _describe_spectrum(path, hdu):
     """Return role-specific metadata of a SPECTRUM extension."""
 
@@ -146,6 +171,7 @@ def _describe_spectrum(path, hdu):
         else (len(values) if values is not None else None),
         'exposure': None if is_type2 else hdu.header.get('EXPOSURE'),
         'counts': float(np.sum(values)) if column == 'COUNTS' and not is_type2 else None,
+        'row_summary': _summarize_pha2_rows(hdu, column, values) if is_type2 else None,
     }
 
     return row
@@ -169,6 +195,7 @@ def _describe_file(path):
             'exposure': None,
             'channels': None,
             'rows': None,
+            'row_summary': None,
             'energy_range': None,
             'counts': None,
             'backfile': None,

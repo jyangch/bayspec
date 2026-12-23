@@ -8,6 +8,7 @@ arithmetic operators, so no user string is ever executed.
 import ast
 import math
 import operator
+import os
 
 from ..model.local import local_models
 from ..util.prior import all_priors
@@ -27,8 +28,22 @@ _CHANGE_KEYS = ('address', 'value', 'prior', 'frozen', 'cfg')
 _CFG_BOUNDS = {'redshift': (0.0, True), 'pivot_energy': (0.0, False)}
 
 
+def _has_model_assets(model):
+    """Return ``False`` when a model declares external asset paths that are missing."""
+
+    for attr in ('mo_dir', 'cfg_dir'):
+        asset = getattr(model, attr, None)
+        if isinstance(asset, str) and not os.path.exists(asset):
+            return False
+
+    return True
+
+
 def list_local_models(kind=None, keyword=None):
-    """List the local models, optionally filtered.
+    """List the available local models, optionally filtered.
+
+    Models whose optional external binary/config assets are not installed
+    (such as ``katu`` or ``zxhsync`` in a pure wheel install) are skipped.
 
     Args:
         kind: ``'add'``, ``'mul'``, ``'math'`` or ``None`` for all.
@@ -46,7 +61,12 @@ def list_local_models(kind=None, keyword=None):
 
     rows = []
     for name in sorted(local_models):
-        model = local_models[name]()
+        try:
+            model = local_models[name]()
+        except FileNotFoundError:
+            continue
+        if not _has_model_assets(model):
+            continue
         doc = (type(model).__doc__ or '').strip().splitlines()
         row = {
             'name': name,

@@ -6,8 +6,10 @@ parameter priors and cross-calibration setups.
 
 ## 1. Local Model Catalog (MCP v1)
 
-MCP v1 exposes the 29 local models in `bayspec.model.local` (XSPEC `XS_*` and
-astromodels `AS_*` models are available via Python scripts; see `scripting`).
+MCP v1 exposes the local models in `bayspec.model.local` (`zxhsync` and `katu`
+require optional local binary assets and are listed only when installed; XSPEC
+`XS_*` and astromodels `AS_*` models are available via Python scripts; see
+`scripting`).
 Always call `bayspec_describe_model(name)` before calling
 `bayspec_update_params`: for a built session model, every parameter and config
 row returns its exact `address` (plus value, prior, and frozen state for

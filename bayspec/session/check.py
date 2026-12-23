@@ -30,7 +30,8 @@ THRESHOLDS = MappingProxyType(
         'high_bkg_fraction': (0.9, 'heuristic: scaled background over source counts'),
         'boundary_fraction': (
             0.02,
-            'heuristic: 1-sigma quantile within 2% of the prior width from a finite bound',
+            'heuristic: 1-sigma quantile within min(2% of prior width, 0.5 posterior 1-sigma '
+            'width) of a finite bound',
         ),
         'min_ess': (400, 'Vehtari et al. (2021); UltraNest default min_ess: nested-sampler ESS'),
         'emcee_tau_factor': (50, 'emcee docs (autocorr tutorial): nstep >= 50 tau'),
@@ -670,7 +671,14 @@ def check_power_likelihood(posts):
 
 
 def _check_boundaries(post, summary):
-    """Warn when a 1-sigma quantile sits at a finite prior bound."""
+    """Warn when a 1-sigma quantile piles up at a finite prior bound.
+
+    Requiring proximity relative to both the prior width and the posterior's
+    own 1-sigma width avoids false positives on narrow, well-constrained
+    posteriors sitting inside a wide linear prior (e.g. ``tbabs`` ``N_H``
+    near 1 on ``unif(0.0001, 50)``) while still catching true boundary hits
+    without flagging flat unconstrained posteriors.
+    """
 
     fraction = THRESHOLDS['boundary_fraction'][0]
     checks = []
@@ -678,11 +686,12 @@ def _check_boundaries(post, summary):
         low, high = float(par.prior.ppf(0.0)), float(par.prior.ppf(1.0))
         if not (np.isfinite(low) and np.isfinite(high)) or None in (row['low'], row['high']):
             continue
-        margin = fraction * (high - low)
+        post_width = max(row['high'] - row['low'], 0.0)
+        margin = min(fraction * (high - low), 0.5 * post_width)
         side = None
-        if row['low'] - low < margin:
+        if row['low'] <= low or row['low'] - low < margin:
             side = f'lower bound {low:g}'
-        elif high - row['high'] < margin:
+        elif row['high'] >= high or high - row['high'] < margin:
             side = f'upper bound {high:g}'
         if side:
             checks.append(
