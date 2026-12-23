@@ -16,7 +16,7 @@ from scipy.ndimage import gaussian_filter
 from .tools import validate_scalar
 
 SIGMA_LEVELS = tuple(1.0 - np.exp(-0.5 * np.array([1, 2]) ** 2))
-_DEFAULT_COLOR = '#4393C3'
+_DEFAULT_COLOR = '#2166AC'
 
 
 def _parse_input(xs):
