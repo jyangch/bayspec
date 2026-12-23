@@ -30,6 +30,7 @@ from ._mpi import require_single_rank
 from ._pool import (
     InferPool,
     bind_worker_infer,
+    notify_resume,
     precompute_posterior,
     publish_posterior,
     resample_equal_weighted,
@@ -244,6 +245,7 @@ def run_dynesty(
             )
             _sync_restored_queue_size(sampler, pool, queue_size)
             resumed_finished = _is_dynesty_finished(sampler, dynamic)
+            notify_resume('dynesty', checkpoint_file, completed=resumed_finished)
         else:
             sampler = sampler_cls(
                 worker_loglike,

@@ -105,7 +105,8 @@ class BayesInfer(Infer):
             ins: Enable Importance Nested Sampling (INS) evidence. Set
                 ``False`` for boundary-pinned fits where INS underflows.
             resume: Resume from any chain already present under ``savepath``.
-            verbose: Forward MultiNest's verbose flag.
+            verbose: Show MultiNest progress, Fortran banner, and Analyzer
+                status output (silent when ``False``).
             savepath: Directory for MultiNest outputs and parameter samples
                 (required; MultiNest always writes to disk).
             random_seed: Optional integer seed forwarded to MultiNest.
@@ -231,7 +232,9 @@ class BayesInfer(Infer):
                 outside MPI (keep ``1`` under ``mpirun`` or for fast models).
             resume: ``True`` (``'resume'``), ``False`` (``'overwrite'``), or
                 any UltraNest resume mode string (e.g. ``'subfolder'``).
-            verbose: Show UltraNest status output.
+            verbose: Show UltraNest status bar and console logs (silent when
+                ``False``; ``debug.log`` is still written when ``savepath`` is
+                set).
             savepath: Directory for ``1-ultranest/`` logs and posterior files,
                 or ``None`` to run purely in memory.
             random_seed: Optional integer seed for NumPy's global RNG, which
@@ -329,6 +332,7 @@ class BayesInfer(Infer):
         discard=500,
         n_workers=1,
         resume=True,
+        verbose=False,
         savepath='./',
         random_seed=None,
         sampler_kwargs=None,
@@ -349,13 +353,15 @@ class BayesInfer(Infer):
             n_workers: Number of worker processes (keep ``1`` on fast models;
                 use ``> 1`` for expensive likelihoods).
             resume: Reuse an existing chain cached under ``savepath``.
+            verbose: Show emcee's progress bar (silent when ``False`` unless
+                overridden via ``run_kwargs['progress']``).
             savepath: Directory for chain outputs (required; emcee always
                 writes its chain to disk).
             random_seed: Optional integer seed for reproducible runs.
             sampler_kwargs: Optional extra kwargs for ``emcee.EnsembleSampler``
                 (e.g. ``moves``); the worker ``pool`` follows ``n_workers``.
             run_kwargs: Optional extra kwargs for ``sampler.run_mcmc`` (e.g.
-                ``thin_by``); ``progress`` defaults to ``True``.
+                ``thin_by``); ``progress`` defaults to ``bool(verbose)``.
 
         Returns:
             A :class:`~bayspec.infer.analyzer.Posterior`.
@@ -368,6 +374,7 @@ class BayesInfer(Infer):
             discard=discard,
             n_workers=n_workers,
             resume=resume,
+            verbose=verbose,
             savepath=savepath,
             random_seed=random_seed,
             sampler_kwargs=sampler_kwargs,

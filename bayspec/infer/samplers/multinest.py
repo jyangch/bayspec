@@ -25,8 +25,15 @@ import warnings
 import numpy as np
 
 from ...util.tools import json_dump, validate_scalar
-from ._mpi import ensure_dir, get_mpi_context, mpi_barrier, run_on_root_and_sync
-from ._pool import precompute_posterior, publish_posterior, validate_savepath, validate_seed
+from ._mpi import ensure_dir, get_mpi_context, is_root, mpi_barrier, run_on_root_and_sync
+from ._pool import (
+    notify_resume,
+    precompute_posterior,
+    publish_posterior,
+    silence_stdout_fd,
+    validate_savepath,
+    validate_seed,
+)
 
 
 def get_multinest_evidence_from_plain(stats_file):
@@ -207,6 +214,7 @@ def run_multinest(
     )
 
     if capped:
+        notify_resume('multinest', savepath, completed=True, rank=rank)
 
         def _warn_capped():
             warnings.warn(
@@ -218,6 +226,8 @@ def run_multinest(
 
         run_on_root_and_sync(comm, rank, _warn_capped)
     else:
+        if resume and is_root(rank) and os.path.exists(savepath_prefix + 'resume.dat'):
+            notify_resume('multinest', savepath, rank=rank)
 
         def _clear_stale_warning():
             with suppress(FileNotFoundError):
@@ -229,19 +239,22 @@ def run_multinest(
         safe_prior, safe_loglike, get_callback_error = _make_multinest_callbacks(
             infer, comm=comm, rank=rank, size=size, abort_on_mpi_error=native_run
         )
-        pymultinest.run(
-            LogLikelihood=safe_loglike,
-            Prior=safe_prior,
-            n_dims=infer.free_nparams,
-            resume=resume,
-            verbose=verbose,
-            n_live_points=nlive,
-            outputfiles_basename=savepath_prefix,
-            importance_nested_sampling=ins,
-            max_iter=max_iter,
-            seed=-1 if random_seed is None else random_seed,
-            **run_opts,
-        )
+        pmn_mod = sys.modules.get(getattr(pymultinest.run, '__module__', ''))
+        pmn_lib = getattr(pmn_mod, 'lib', None) if pmn_mod is not None else None
+        with silence_stdout_fd(enabled=not verbose, extra_libs=(pmn_lib,)):
+            pymultinest.run(
+                LogLikelihood=safe_loglike,
+                Prior=safe_prior,
+                n_dims=infer.free_nparams,
+                resume=resume,
+                verbose=verbose,
+                n_live_points=nlive,
+                outputfiles_basename=savepath_prefix,
+                importance_nested_sampling=ins,
+                max_iter=max_iter,
+                seed=-1 if random_seed is None else random_seed,
+                **run_opts,
+            )
 
         cb_info, local_exc = get_callback_error()
         if comm is not None and size > 1:
@@ -280,7 +293,9 @@ def run_multinest(
 
     def _analyze_and_write_outputs():
         multinest_analyzer = pymultinest.Analyzer(
-            outputfiles_basename=savepath_prefix, n_params=infer.free_nparams
+            outputfiles_basename=savepath_prefix,
+            n_params=infer.free_nparams,
+            verbose=verbose,
         )
 
         try:

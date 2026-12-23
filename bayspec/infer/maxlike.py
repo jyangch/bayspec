@@ -5,7 +5,7 @@ import warnings
 
 import numpy as np
 
-from ..util.tools import json_dump
+from ..util.tools import json_dump, validate_scalar
 from .infer import Infer
 
 
@@ -276,10 +276,12 @@ class MaxLikeFit(Infer):
 
         return residual
 
-    def lmfit(self, savepath=None):
+    def lmfit(self, verbose=False, savepath=None):
         """Run ``lmfit.minimize`` on the pseudo-residuals and bootstrap the result.
 
         Args:
+            verbose: Display the ``lmfit.MinimizerResult`` summary table (silent
+                when ``False``).
             savepath: Optional directory (created if missing) for persisted
                 bootstrap samples and summary JSON; pass ``None`` to skip disk IO.
 
@@ -287,14 +289,17 @@ class MaxLikeFit(Infer):
             A :class:`~bayspec.infer.analyzer.Bootstrap`.
 
         Raises:
-            ValueError: If no parameter is free, or, with :attr:`prior_penalty`,
-                if :attr:`logprior_func` is set or a free parameter has a prior
-                other than ``unif`` or ``norm``.
+            ValueError: If ``verbose`` is not a bool, no parameter is free, or,
+                with :attr:`prior_penalty`, if :attr:`logprior_func` is set or a
+                free parameter has a prior other than ``unif`` or ``norm``.
         """
 
         import re
 
         import lmfit
+
+        if not isinstance(verbose, bool):
+            raise ValueError(f'verbose is expected to be bool, got {type(verbose).__name__}')
 
         self._rebuild_free_caches()
         self._require_free_params()
@@ -328,7 +333,8 @@ class MaxLikeFit(Infer):
 
         lmfit_result = lmfit.minimize(self.lmfit_residual, lmfit_params)
 
-        self._display_results(lmfit_result)
+        if verbose:
+            self._display_results(lmfit_result)
 
         values = np.array([lmfit_result.params[key].value for key in lmfit_keys])
         errors = np.array(
@@ -359,21 +365,28 @@ class MaxLikeFit(Infer):
         else:
             return 1e100
 
-    def iminuit(self, savepath=None, ncall=10000):
+    def iminuit(self, ncall=10000, verbose=False, savepath=None):
         """Run iminuit's ``migrad`` + ``hesse`` + ``minos`` and bootstrap the result.
 
         Args:
-            savepath: Optional directory (created if missing) for persisted
-                bootstrap samples and summary JSON.
             ncall: Approximate function-call budget for Migrad. Pass ``None``
                 to use iminuit's automatic budget.
+            verbose: Display the iminuit Migrad/Hesse/Minos diagnostic tables
+                (silent when ``False``).
+            savepath: Optional directory (created if missing) for persisted
+                bootstrap samples and summary JSON.
 
         Returns:
             A :class:`~bayspec.infer.analyzer.Bootstrap`.
 
         Raises:
-            ValueError: If no parameter is free.
+            ValueError: If ``ncall`` or ``verbose`` is invalid, or no parameter
+                is free.
         """
+
+        ncall = validate_scalar('ncall', ncall, int, allow_none=True, ge=1)
+        if not isinstance(verbose, bool):
+            raise ValueError(f'verbose is expected to be bool, got {type(verbose).__name__}')
 
         self._rebuild_free_caches()
         self._require_free_params()
@@ -383,17 +396,20 @@ class MaxLikeFit(Infer):
 
         minuit.migrad(ncall=ncall)
         if not minuit.valid:
-            self._display_results(minuit)
+            if verbose:
+                self._display_results(minuit)
             raise RuntimeError(f'Migrad did not converge: {minuit.fmin!r}')
 
         minuit.hesse()
         if not minuit.valid:
-            self._display_results(minuit)
+            if verbose:
+                self._display_results(minuit)
             raise RuntimeError(f'Fit is invalid after Hesse: {minuit.fmin!r}')
 
         minuit.minos()
 
-        self._display_results(minuit)
+        if verbose:
+            self._display_results(minuit)
 
         values = np.array([par.value for par in minuit.params])
         errors = np.array([par.error for par in minuit.params])

@@ -304,7 +304,7 @@ def run_maxlike(maxlike, method, savepath, addresses):
 
     saved = [(par, par.val) for par in maxlike.par.values()]
     try:
-        bootstrap = getattr(maxlike, method)(savepath)
+        bootstrap = getattr(maxlike, method)(savepath=savepath)
         best_values = {
             row['address']: float(row['value']) for row in _format_free_rows(maxlike, addresses)
         }

@@ -39,6 +39,7 @@ from ._pool import (
     InferPool,
     eval_loglike_serial_batch,
     eval_prior_batch,
+    notify_resume,
     precompute_posterior,
     publish_posterior,
     resample_equal_weighted,
@@ -111,6 +112,8 @@ def run_nautilus(
         savepath_prefix = os.path.join(savepath, '1-')
         if importlib.util.find_spec('h5py') is not None:
             checkpoint_file = savepath_prefix + 'nautilus.hdf5'
+            if resume and os.path.exists(checkpoint_file):
+                notify_resume('nautilus', checkpoint_file)
         else:
             warnings.warn(
                 'h5py is not installed; Nautilus HDF5 checkpoint/resume is disabled.',

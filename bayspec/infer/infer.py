@@ -889,14 +889,16 @@ class Infer:
     def all_stat(self):
         """Per-unit statistic summary plus a totals row, ready for ``Info.from_dict``.
 
-        Unit rows hold the unweighted statistic and its likelihood ``Weight``; the
-        ``Total`` row is the weighted sum, marked ``weighted`` in its ``Weight``
-        cell when any weight differs from one. The model is convolved once: the
-        total is summed from the unit values rather than read from :attr:`stat`.
+        Unit rows hold each unit's unweighted statistic; when any unit uses a
+        non-unit weight, a ``Weight`` column is added with per-unit weights and
+        ``weighted`` on the ``Total`` row, and omitted when every weight is one.
+        The model is convolved once: the total is summed from the unit values
+        rather than read from :attr:`stat`.
         """
 
         stat_list = self.stat_list
         weight_list = self.weight_list
+        weighted = self.has_nonunit_weights
         total_stat = np.sum(
             [
                 Pair._apply_weight(stat, weight)
@@ -908,7 +910,8 @@ class Infer:
         all_stat['Data'] = ['Total']
         all_stat['Model'] = ['Total']
         all_stat['Statistic'] = ['stat/dof']
-        all_stat['Weight'] = ['weighted' if self.has_nonunit_weights else '-']
+        if weighted:
+            all_stat['Weight'] = ['weighted']
         all_stat['Value'] = [f'{total_stat:.3f}/{self.dof:d}']
         all_stat['Bins'] = [self.npoint]
 
@@ -919,7 +922,8 @@ class Infer:
                 all_stat['Model'].insert(-1, mex)
                 all_stat['Statistic'].insert(-1, stat)
 
-        all_stat['Weight'] = [float(weight) for weight in weight_list] + all_stat['Weight']
+        if weighted:
+            all_stat['Weight'] = [float(weight) for weight in weight_list] + all_stat['Weight']
         all_stat['Value'] = [stat for stat in stat_list] + all_stat['Value']
         all_stat['Bins'] = [point for point in self.npoint_list] + all_stat['Bins']
 

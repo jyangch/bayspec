@@ -25,6 +25,7 @@ from ...util.tools import json_dump, validate_scalar
 from ._mpi import require_single_rank
 from ._pool import (
     InferPool,
+    notify_resume,
     precompute_posterior,
     publish_posterior,
     safe_loglike_value,
@@ -48,6 +49,7 @@ def run_emcee(
     discard=500,
     n_workers=1,
     resume=True,
+    verbose=False,
     savepath='./',
     random_seed=None,
     sampler_kwargs=None,
@@ -55,9 +57,10 @@ def run_emcee(
 ):
     """Run ``emcee.EnsembleSampler`` on ``infer`` and return a :class:`Posterior`.
 
-    ``run_kwargs`` defaults ``progress`` to ``True``. A resumed chain is reused
-    as saved, so ``1-nstep.json`` records its actual length, with a warning
-    when that differs from ``nstep``.
+    ``run_kwargs`` defaults ``progress`` to ``bool(verbose)`` so ``verbose=False``
+    stays silent while explicit ``run_kwargs={'progress': ...}`` overrides it. A
+    resumed chain is reused as saved, so ``1-nstep.json`` records its actual
+    length, with a warning when that differs from ``nstep``.
     """
 
     random_seed = validate_seed(random_seed)
@@ -68,7 +71,7 @@ def run_emcee(
 
     sampler_opts = dict(sampler_kwargs or {})
     run_opts = dict(run_kwargs or {})
-    run_opts.setdefault('progress', True)
+    run_opts.setdefault('progress', bool(verbose))
 
     import emcee
 
@@ -101,6 +104,7 @@ def run_emcee(
                 'set resume=False to run a new chain'
             )
             warnings.warn(msg, UserWarning, stacklevel=2)
+        notify_resume('emcee', chain_path, completed=True)
 
     infer._begin_sampler_run('mcmc')
 

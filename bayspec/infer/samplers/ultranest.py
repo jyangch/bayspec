@@ -26,6 +26,8 @@ Note:
 
 from contextlib import ExitStack, contextmanager
 import inspect
+import io
+import logging
 import os
 import sys
 import threading
@@ -38,6 +40,7 @@ from ._pool import (
     InferPool,
     eval_loglike_serial_batch,
     eval_prior_batch,
+    notify_resume,
     precompute_posterior,
     publish_posterior,
     suppress_blas_warnings,
@@ -127,6 +130,66 @@ def _is_comm_supported(sampler_cls):
     )
 
 
+def _is_console_handler(handler):
+    """Return True for a console ``StreamHandler`` (excluding file handlers)."""
+
+    return isinstance(handler, logging.StreamHandler) and not isinstance(
+        handler, logging.FileHandler
+    )
+
+
+@contextmanager
+def _silence_ultranest(enabled=True):
+    """Suppress UltraNest console output while keeping ``debug.log`` intact.
+
+    UltraNest logs status via a stdout ``StreamHandler`` on
+    ``logging.getLogger('ultranest')`` and prints a directory banner in
+    ``make_run_dir``. Calling the yielded ``silence_init`` context around
+    ``ReactiveNestedSampler(...)`` swallows that banner without leaving any
+    newly created ``StreamHandler`` bound to a temporary buffer.
+    """
+
+    if not enabled:
+
+        @contextmanager
+        def _noop():
+            yield
+
+        yield _noop
+        return
+
+    logger = logging.getLogger('ultranest')
+    saved_levels = {}
+
+    def _mute_console_handlers():
+        for handler in logger.handlers:
+            if _is_console_handler(handler):
+                if handler not in saved_levels:
+                    saved_levels[handler] = handler.level
+                handler.setLevel(logging.WARNING)
+
+    @contextmanager
+    def _silence_init():
+        orig_stdout = sys.stdout
+        buffer = io.StringIO()
+        sys.stdout = buffer
+        try:
+            yield
+        finally:
+            sys.stdout = orig_stdout
+            for handler in logger.handlers:
+                if _is_console_handler(handler) and handler.stream is buffer:
+                    handler.setStream(orig_stdout)
+            _mute_console_handlers()
+
+    _mute_console_handlers()
+    try:
+        yield _silence_init
+    finally:
+        for handler, level in saved_levels.items():
+            handler.setLevel(level)
+
+
 def run_ultranest(
     infer,
     nlive=400,
@@ -200,6 +263,16 @@ def run_ultranest(
         else str(resume)
     )
 
+    storage_backend = sampler_opts.get('storage_backend', 'hdf5')
+    if (
+        log_dir is not None
+        and resume_mode in ('resume', 'resume-similar')
+        and isinstance(storage_backend, str)
+    ):
+        pointstore_path = os.path.join(log_dir, 'results', f'points.{storage_backend}')
+        if rank == 0 and os.path.exists(pointstore_path):
+            notify_resume('ultranest', log_dir, rank=rank)
+
     def prior_transform_batch(u):
         return eval_prior_batch(infer, u)
 
@@ -220,23 +293,25 @@ def run_ultranest(
             def loglike_batch(thetas):
                 return eval_loglike_serial_batch(infer, thetas, nonfinite=_ULTRANEST_NONFINITE)
 
-        sampler = ultranest.ReactiveNestedSampler(
-            param_names,
-            loglike_batch,
-            transform=prior_transform_batch,
-            log_dir=log_dir,
-            resume=resume_mode,
-            vectorized=True,
-            **sampler_opts,
-        )
-        _attach_step_sampler(sampler, step_sampler, ndim)
-        results = sampler.run(
-            min_num_live_points=nlive,
-            dlogz=dlogz,
-            show_status=verbose,
-            viz_callback=False,
-            **run_opts,
-        )
+        with _silence_ultranest(enabled=not verbose) as silence_init:
+            with silence_init():
+                sampler = ultranest.ReactiveNestedSampler(
+                    param_names,
+                    loglike_batch,
+                    transform=prior_transform_batch,
+                    log_dir=log_dir,
+                    resume=resume_mode,
+                    vectorized=True,
+                    **sampler_opts,
+                )
+            _attach_step_sampler(sampler, step_sampler, ndim)
+            results = sampler.run(
+                min_num_live_points=nlive,
+                dlogz=dlogz,
+                show_status=verbose,
+                viz_callback=False,
+                **run_opts,
+            )
 
         logz = float(results['logz'])
         logz_err = float(results['logzerr'])

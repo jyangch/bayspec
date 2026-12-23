@@ -11,6 +11,7 @@ equal-weight posterior resampling.
 """
 
 from contextlib import contextmanager, nullcontext, suppress
+import ctypes
 import multiprocessing as mp
 import os
 import pickle
@@ -69,6 +70,101 @@ def validate_seed(random_seed, upper=2**32 - 1):
     """Validate and return ``random_seed`` as ``None`` or an integer in ``[0, upper]``."""
 
     return validate_scalar('random_seed', random_seed, int, allow_none=True, ge=0, le=upper)
+
+
+def notify_resume(sampler, path, completed=False, rank=0):
+    """Print a single-line notice on rank 0 when reusing or resuming saved outputs.
+
+    Args:
+        sampler: Canonical sampler name (e.g. ``'multinest'``, ``'emcee'``).
+        path: Checkpoint file or run directory being loaded or resumed.
+        completed: If ``True``, report that saved results are being analysed
+            directly without further sampling.
+        rank: Active MPI rank; non-zero ranks stay silent.
+    """
+
+    if rank != 0:
+        return
+
+    action = 'analysing data from' if completed else 'resuming from'
+    print(f'[{sampler}] {action} {os.fspath(path)}')
+
+
+def flush_native_stdout(extra_libs=()):
+    """Flush Python, C stdio, and gfortran unit-6 stdout buffers.
+
+    Args:
+        extra_libs: Optional ``ctypes.CDLL`` handles (such as ``pymultinest``'s
+            loaded ``libmultinest``) to probe first for ``_gfortran_flush_i4`` so
+            a library's own linked ``libgfortran`` is flushed even when another
+            package (e.g. ``scipy``) loaded a separate copy first.
+    """
+
+    with suppress(Exception):
+        sys.stdout.flush()
+
+    with suppress(Exception):
+        libc = ctypes.CDLL(None)
+        fflush = getattr(libc, 'fflush', None)
+        if fflush is not None:
+            fflush(None)
+
+    unit = ctypes.c_int32(6)
+    seen_addrs = set()
+    for lib in extra_libs:
+        if lib is None:
+            continue
+        with suppress(Exception):
+            gf_flush = getattr(lib, '_gfortran_flush_i4', None)
+            if gf_flush is not None:
+                addr = ctypes.cast(gf_flush, ctypes.c_void_p).value
+                if addr not in seen_addrs:
+                    seen_addrs.add(addr)
+                    gf_flush(ctypes.byref(unit))
+
+    with suppress(Exception):
+        gf_flush = getattr(ctypes.CDLL(None), '_gfortran_flush_i4', None)
+        if gf_flush is not None:
+            addr = ctypes.cast(gf_flush, ctypes.c_void_p).value
+            if addr not in seen_addrs:
+                gf_flush(ctypes.byref(unit))
+
+
+@contextmanager
+def silence_stdout_fd(enabled=True, extra_libs=()):
+    """Redirect OS file descriptor 1 to ``os.devnull`` while ``enabled`` is True.
+
+    Used around compiled C/Fortran libraries (such as MultiNest) that write
+    directly to fd 1 and bypass ``contextlib.redirect_stdout``. Flushes native
+    buffers before and after switching descriptors so buffered output neither
+    leaks into the silent block nor spills out after restoring fd 1.
+    """
+
+    if not enabled:
+        try:
+            yield
+        finally:
+            flush_native_stdout(extra_libs=extra_libs)
+        return
+
+    flush_native_stdout(extra_libs=extra_libs)
+    try:
+        saved_fd = os.dup(1)
+    except OSError:
+        yield
+        return
+
+    devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    try:
+        os.dup2(devnull_fd, 1)
+        try:
+            yield
+        finally:
+            flush_native_stdout(extra_libs=extra_libs)
+    finally:
+        os.dup2(saved_fd, 1)
+        os.close(saved_fd)
+        os.close(devnull_fd)
 
 
 def safe_loglike_value(loglike, nonfinite=-np.inf):
