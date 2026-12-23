@@ -83,30 +83,23 @@ def run_sampler(infer, sampler, n_workers, savepath):
 
     if sampler == 'nautilus':
         return infer.nautilus(
-            nlive=400,
-            neff=1500,
             n_workers=n_workers,
             resume=False,
             savepath=savepath,
-            random_seed=42,
         )
 
     if sampler == 'ultranest':
         return infer.ultranest(
-            nlive=400,
             n_workers=n_workers,
             resume=False,
             savepath=savepath,
-            random_seed=42,
         )
 
     if sampler == 'dynesty':
         return infer.dynesty(
-            nlive=400,
             n_workers=n_workers,
             resume=False,
             savepath=savepath,
-            random_seed=42,
         )
 
     if sampler == 'emcee':
@@ -114,7 +107,6 @@ def run_sampler(infer, sampler, n_workers, savepath):
             n_workers=n_workers,
             resume=False,
             savepath=savepath,
-            random_seed=42,
         )
 
     if sampler == 'multinest':
@@ -124,10 +116,8 @@ def run_sampler(infer, sampler, n_workers, savepath):
             )
 
         return infer.multinest(
-            nlive=400,
             resume=False,
             savepath=savepath,
-            random_seed=42,
         )
 
     supported = ('nautilus', 'ultranest', 'dynesty', 'emcee', 'multinest')

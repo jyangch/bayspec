@@ -3,24 +3,21 @@
         "Data": "LE",
         "Model": "(tbabs*cpl)",
         "Statistic": "cstat",
-        "Weight": 1.0,
-        "Value": 38.25140829694269,
+        "Value": 38.09366717466329,
         "Bins": 43
     },
     {
         "Data": "ME",
         "Model": "(tbabs*cpl)",
         "Statistic": "pgstat",
-        "Weight": 1.0,
-        "Value": 94.87274378343939,
+        "Value": 95.05012999802743,
         "Bins": 119
     },
     {
         "Data": "Total",
         "Model": "Total",
         "Statistic": "stat/dof",
-        "Weight": "-",
-        "Value": "133.124/158",
+        "Value": "133.144/158",
         "Bins": 162
     }
 ]
