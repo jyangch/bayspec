@@ -1113,6 +1113,7 @@ class Plot:
         ndim = len(median)
         title_fmt = '$%.2f_{-%.2f}^{+%.2f}~(%.2f)$'
         accent = Plot.colors[1]
+        marker_size = float(np.sqrt(size))
         # pass zorder only when given: zorder=None would demote the marker below the default
         lift = {} if zorder is None else {'zorder': zorder}
 
@@ -1125,7 +1126,8 @@ class Plot:
                 xerr=[[error[i][0]], [error[i][1]]],
                 fmt='o',
                 color=accent,
-                ms=2,
+                ms=marker_size,
+                mew=0,
                 ecolor=accent,
                 elinewidth=lw,
             )
@@ -1308,7 +1310,7 @@ class Plot:
                 )
 
                 axes = np.array(fig.axes).reshape((cls.free_nparams, cls.free_nparams))
-                Plot._overlay_mpl(axes, median, error, truth, y_mark=0.005, lw=1.0, size=20)
+                Plot._overlay_mpl(axes, median, error, truth, y_mark=0.005, lw=0.85, size=14)
 
         fig_data = None
 
