@@ -531,7 +531,8 @@ def build_server(workdir=None, root_dir=None, log_level='WARNING'):
         """Summarise a posterior result with convergence and fit checks; the corner plot is inline.
 
         Reports per-parameter median and 68.27% interval, lnZ, WAIC, LOO, AIC,
-        AICc, BIC and stat/dof. Relay every warn verbatim.
+        AICc, BIC, stat/dof and sampler diagnostics (ess, ncall, max_tau).
+        Relay every warn verbatim.
         """
 
         return _attach_image(_call(holder.require().summarize_posterior, name))

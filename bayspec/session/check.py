@@ -39,6 +39,10 @@ THRESHOLDS = MappingProxyType(
         'max_stat_per_dof': (2.0, 'heuristic: poor fit'),
         'min_stat_per_dof': (0.5, 'heuristic (Kaastra 2017): gstat/chi2 only'),
         'residual_run': (7, 'heuristic: same-sign residual run, channels'),
+        'residual_run_sigma': (
+            3.5,
+            'heuristic: Stouffer combined |sum(r)| / sqrt(L) over a same-sign residual run',
+        ),
     }
 )
 
@@ -429,6 +433,25 @@ def find_sign_runs(values, min_run):
     return runs
 
 
+def _find_significant_sign_runs(values, min_run, min_sigma):
+    r"""Return ``[(start, length, sigma)]`` of same-sign runs exceeding ``min_sigma``.
+
+    ``sigma`` is the run's Stouffer combined significance
+    :math:`|\sum r_i| / \sqrt{L}` for residuals ``r_i`` over a run of length
+    ``L >= min_run``. Filtering on combined significance avoids flagging
+    small-amplitude random sign runs on detectors with many channels.
+    """
+
+    arr = np.asarray(values, dtype=float)
+    hits = []
+    for start, length in find_sign_runs(arr, min_run):
+        sigma = float(abs(np.sum(arr[start : start + length])) / np.sqrt(length))
+        if sigma >= min_sigma:
+            hits.append((start, length, sigma))
+
+    return hits
+
+
 def _read_output(savepath, name):
     """Read ``1-<name>`` from a sampler's output folder, or ``None``."""
 
@@ -437,6 +460,85 @@ def _read_output(savepath, name):
         return None
     with open(path) as f:
         return json.load(f)
+
+
+def _read_nested_stats(sampler, savepath):
+    """Read a nested sampler's ``1-*_stats.json`` dict, or an empty dict."""
+
+    stats_name = {'multinest': 'posterior_stats.json'}.get(sampler, f'{sampler}_stats.json')
+    stats = _read_output(savepath, stats_name)
+    if stats is None and sampler == 'dynesty':
+        stats = _read_output(savepath, 'dynesty_dynamic_stats.json')
+
+    return stats if isinstance(stats, dict) else {}
+
+
+def _parse_emcee_tau(raw):
+    """Return the finite max autocorrelation time from ``1-autocorr_time.json``, or ``None``."""
+
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (list, tuple)) and any(isinstance(x, bool) for x in raw):
+        return None
+    try:
+        values = np.asarray(raw, dtype=float)
+    except (TypeError, ValueError):
+        return None
+    if values.size == 0 or not np.all(np.isfinite(values)):
+        return None
+
+    return float(np.max(values))
+
+
+def _to_finite_float(value):
+    """Return a non-bool finite float, or ``None``."""
+
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        return None
+    number = float(value)
+
+    return number if np.isfinite(number) else None
+
+
+def _to_nonneg_int(value):
+    """Return a non-bool non-negative integer, or ``None``."""
+
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, np.integer)):
+        number = int(value)
+        return number if number >= 0 else None
+    if isinstance(value, (float, np.floating)):
+        number = float(value)
+        if np.isfinite(number) and number.is_integer() and number >= 0:
+            return int(number)
+
+    return None
+
+
+def read_sampler_diagnostics(sampler, savepath):
+    """Read sampler-reported convergence diagnostics from ``savepath``.
+
+    Args:
+        sampler: Sampler name.
+        savepath: Folder holding the ``1-*`` output files.
+
+    Returns:
+        Dict ``{'ess', 'ncall', 'max_tau'}``, each ``None`` when the sampler
+        does not report that diagnostic or its recorded value is not finite.
+    """
+
+    if sampler == 'emcee':
+        max_tau = _parse_emcee_tau(_read_output(savepath, 'autocorr_time.json'))
+        return {'ess': None, 'ncall': None, 'max_tau': max_tau}
+
+    stats = _read_nested_stats(sampler, savepath)
+
+    return {
+        'ess': _to_finite_float(stats.get('ess')),
+        'ncall': _to_nonneg_int(stats.get('ncall')),
+        'max_tau': None,
+    }
 
 
 def check_sampler_output(sampler, savepath, lnz_err):
@@ -462,12 +564,11 @@ def check_sampler_output(sampler, savepath, lnz_err):
 
     checks = []
     if sampler == 'emcee':
-        tau = _read_output(savepath, 'autocorr_time.json')
+        max_tau = _parse_emcee_tau(_read_output(savepath, 'autocorr_time.json'))
         nstep = _read_output(savepath, 'nstep.json')
         discard = _read_output(savepath, 'discard.json')
         factor = THRESHOLDS['emcee_tau_factor'][0]
-        tau = None if tau is None else np.asarray(tau, dtype=float)
-        if tau is None or nstep is None or tau.size == 0 or not np.all(np.isfinite(tau)):
+        if max_tau is None or nstep is None:
             checks.append(
                 make_check(
                     'warn',
@@ -477,7 +578,6 @@ def check_sampler_output(sampler, savepath, lnz_err):
                 )
             )
             return checks
-        max_tau = float(np.max(tau))
         if nstep < factor * max_tau:
             checks.append(
                 make_check(
@@ -499,11 +599,7 @@ def check_sampler_output(sampler, savepath, lnz_err):
             )
         return checks
 
-    stats_name = {'multinest': 'posterior_stats.json'}.get(sampler, f'{sampler}_stats.json')
-    stats = _read_output(savepath, stats_name)
-    if stats is None and sampler == 'dynesty':
-        stats = _read_output(savepath, 'dynesty_dynamic_stats.json')
-    stats = stats if isinstance(stats, dict) else {}
+    stats = _read_nested_stats(sampler, savepath)
     capped = sampler == 'multinest' and os.path.exists(
         os.path.join(savepath, '1-max_iter_warning.txt')
     )
@@ -626,22 +722,25 @@ def _check_fit_quality(post, summary):
             )
 
     min_run = THRESHOLDS['residual_run'][0]
+    min_sigma = THRESHOLDS['residual_run_sigma'][0]
     post.at_par(post.par_median)
     try:
         residuals = post.residual
     finally:
         post.at_par(post.par_best)
     for name, values in zip(names, residuals, strict=True):
-        runs = find_sign_runs(values, min_run)
+        runs = _find_significant_sign_runs(values, min_run, min_sigma)
         if runs:
-            longest = max(length for _, length in runs)
+            longest = max(length for _, length, _ in runs)
+            peak_sigma = max(sigma for _, _, sigma in runs)
             checks.append(
                 make_check(
                     'warn',
                     'heuristic:residual_run',
                     f'{name}: {len(runs)} run(s) of >= {min_run} adjacent channels with '
-                    f'residuals of one sign (longest {longest}); the model misses a '
-                    'feature there',
+                    f'residuals of one sign and combined significance >= {min_sigma:g} sigma '
+                    f'(longest {longest}, max {peak_sigma:.1f} sigma); check the residual plot '
+                    'for an unmodeled feature or calibration offset',
                 )
             )
 

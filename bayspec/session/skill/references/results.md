@@ -9,7 +9,8 @@ scientific results.
 Call `bayspec_summarize_posterior(name)` (returns `summary` with per-parameter
 `{median, low, high, best}` at `interval=0.6827`, `lnZ`/`lnZ_err`,
 `WAIC`/`WAIC_err`, `LOO`/`LOO_err`/`LOO_scale`, `AIC`, `AICc`, `BIC`, `stat`,
-`dof`, `nsample`, checks, and the inline corner plot). Also inspect spectrum
+`dof`, `nsample`, sampler diagnostics `ess`/`ncall`/`max_tau`, checks, and the
+inline corner plot). Also inspect spectrum
 and model plots via `bayspec_plot`:
 
 - `kind='corner'`, `style='default'`: posterior corner plot.
@@ -28,8 +29,9 @@ Relay every `warn` verbatim:
   - if the parameter is flat across the prior, the data do not constrain it —
     consider fixing it, simplifying the model, or reporting a limit.
 - **Systematic residual runs (`heuristic:residual_run`)**: $\ge 7$ consecutive
-  noticed channels with same-sign residuals at the median parameters. Inspect
-  the residual panel for an unmodeled break, thermal hump, absorption edge, or
+  noticed channels with same-sign residuals and combined significance
+  $|\sum r_i| / \sqrt{L} \ge 3.5\sigma$ at the median parameters. Inspect the
+  residual panel for an unmodeled break, thermal hump, absorption edge, or
   inter-detector calibration offset.
 - **Goodness-of-fit `stat / dof` (`heuristic:stat_per_dof`)**:
   - Flagged as `warn` when `stat / dof > 2.0`, or `< 0.5` **only** for

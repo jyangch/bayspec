@@ -18,7 +18,12 @@ from ..infer import BayesInfer, Posterior
 from ..util.tools import select_model
 from . import job
 from .build import build_objects
-from .check import check_posterior, check_power_likelihood, make_check
+from .check import (
+    check_posterior,
+    check_power_likelihood,
+    make_check,
+    read_sampler_diagnostics,
+)
 
 INTERVAL = 0.6827
 
@@ -115,7 +120,8 @@ def summarize_posterior(post, addresses, sampler, savepath):
         ``WAIC_err`` (deviance scale, smaller is better), ``LOO``/``LOO_err``
         (elpd, log scale, larger is better; ``LOO_scale`` names it),
         ``AIC``, ``AICc``, ``BIC``, ``stat`` and ``dof`` at the best draw,
-        and ``nsample``.
+        ``nsample``, and sampler diagnostics ``ess``, ``ncall`` and
+        ``max_tau`` (each ``None`` when not reported by the sampler).
 
     Raises:
         ValueError: If ``len(addresses)`` does not match ``post.free_nparams``.
@@ -137,6 +143,7 @@ def summarize_posterior(post, addresses, sampler, savepath):
 
     criteria = post.ic_criteria['criteria']
     loo = post.loo(scale='log', pointwise=False)
+    diagnostics = read_sampler_diagnostics(sampler, savepath)
     post.at_par(post.par_best)
     summary = {
         'params': params,
@@ -154,6 +161,9 @@ def summarize_posterior(post, addresses, sampler, savepath):
         'stat': _to_finite_float(post.stat),
         'dof': int(post.dof),
         'nsample': len(post.posterior_sample),
+        'ess': diagnostics['ess'],
+        'ncall': diagnostics['ncall'],
+        'max_tau': diagnostics['max_tau'],
     }
 
     return summary, check_posterior(post, summary, sampler, savepath)
