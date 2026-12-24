@@ -139,7 +139,7 @@ To pull components from
 
 ## BaySpec App
 
-[**BaySpec App**](https://github.com/jyangch/bayspec_app) is the
+[**BaySpec App**](https://github.com/jyangch/bayspec-app) is the
 browser front-end for `bayspec` — a FastAPI + HTMX workbench that loads
 OGIP spectra, composes models, and runs inference without notebook glue.
 A public, hosted deployment runs on Hugging Face Spaces:

@@ -13,7 +13,7 @@ the box, and bridges to local,
 model libraries.
 
 For a point-and-click workflow, see the companion
-`BaySpec App <https://github.com/jyangch/bayspec_app>`_ — a FastAPI + HTMX
+`BaySpec App <https://github.com/jyangch/bayspec-app>`_ — a FastAPI + HTMX
 browser workbench that wraps the same fitting machinery
 (`live demo on Hugging Face Spaces <https://huggingface.co/spaces/jyangch/bayspec>`_).
 
