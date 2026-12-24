@@ -1,11 +1,23 @@
 Installation
 ============
 
-*BaySpec* is available on PyPI:
+*BaySpec* requires Python 3.10+ and is available on PyPI:
 
 .. code:: bash
 
    pip install bayspec
+
+The base installation includes ``emcee``, ``lmfit``, ``iminuit``, and the
+``pymultinest`` interface. To install all pure-pip optional dependencies
+(the ``nautilus``, ``UltraNest``, and ``dynesty`` samplers together with
+``bayspec-mcp``):
+
+.. code:: bash
+
+   pip install "bayspec[all]"
+
+Compiled or external tools (``MultiNest``, ``mpi4py``, ``astromodels``,
+and ``Xspec``) are installed separately as described below.
 
 
 Optional: ``nautilus``, ``UltraNest``, and ``dynesty`` samplers

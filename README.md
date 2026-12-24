@@ -47,7 +47,7 @@ model libraries.
   spectra, plus `RMF`, `RSP`/`RSP2`, and `ARF`/`ARF2` responses —
   multi-extension archives are row-indexed so individual spectra plug in
   directly.
-- **Multi-dimensional.** Time-evolving spectra fit with time-involved
+- **Multi-dimensional.** Time-evolving spectra fit with time-dependent
   physical models, such as the synchrotron models `uzsync` (decaying
   magnetic field) and `eatssync` (equal-arrival-time surface). A spectrum
   can carry a single time or a `(t1, t2)` interval, over which the model
@@ -63,15 +63,30 @@ model libraries.
 - **Browser workbench (optional).** [BaySpec App](#bayspec-app) is a
   FastAPI + HTMX front-end that exposes the same fitting machinery
   through a web UI.
+- **Chat assistants (optional).** [`bayspec-mcp`](#chat-assistants-mcp)
+  connects MCP-compatible chat assistants to the same fitting engine and
+  exports reproducible Python scripts.
 
 
 ## Installation
 
-`BaySpec` is available on PyPI:
+`BaySpec` requires Python 3.10+ and is available on PyPI:
 
 ```bash
 pip install bayspec
 ```
+
+The base installation includes `emcee`, `lmfit`, `iminuit`, and the
+`pymultinest` interface. To install all pure-pip optional dependencies
+(the `nautilus`, `UltraNest`, and `dynesty` samplers together with
+`bayspec-mcp`):
+
+```bash
+pip install "bayspec[all]"
+```
+
+Compiled or external tools (`MultiNest`, `mpi4py`, `astromodels`, and
+`Xspec`) are installed separately as described below.
 
 ### Optional: `nautilus`, `UltraNest`, and `dynesty` samplers
 
@@ -82,6 +97,16 @@ pip install "bayspec[samplers]"
 installs all three; `bayspec[nautilus]`, `bayspec[ultranest]`, or
 `bayspec[dynesty]` installs one. MPI runs also need
 [`mpi4py`](https://mpi4py.readthedocs.io/).
+
+### Optional: chat assistants (MCP)
+
+```bash
+pip install "bayspec[mcp]"
+```
+
+installs the `bayspec-mcp` server together with all pure-pip samplers
+(`nautilus`, `UltraNest`, and `dynesty`). See
+[Chat assistants (MCP)](#chat-assistants-mcp) below for client setup.
 
 ### Optional: `MultiNest` sampler
 
@@ -109,7 +134,7 @@ To pull components from
 > `Multiplicative` `Xspec` models. `xspec-models-cxc` starts with
 > `h0 = 0`, so models that use the cosmology (such as `zkerrbb`) return
 > `NaN` until it is set, for example to the `Xspec` defaults with
-> `bayspec.model.xspec.cosmo({'h0': 70.0, 'q0': 0.0, 'lambda0': 0.73})`.
+> `from bayspec.model.xspec import cosmo; cosmo({'h0': 70.0, 'q0': 0.0, 'lambda0': 0.73})`.
 
 
 ## BaySpec App
@@ -125,14 +150,14 @@ A public, hosted deployment runs on Hugging Face Spaces:
 ## Chat assistants (MCP)
 
 `bayspec-mcp` lets you fit spectra by talking to a chat assistant
-(Claude Desktop, Claude Code, Cursor, Antigravity and other MCP apps)
+(Claude Desktop, Claude Code, Cursor, Antigravity, and other MCP apps)
 instead of writing code. The assistant asks you before it chooses energy
-ranges, statistics, models, priors or sampling plans, and every session
+ranges, statistics, models, priors, or sampling plans, and every session
 exports a standalone script that reproduces the fit.
 
 ```bash
-pip install "bayspec[mcp]"
-which bayspec-mcp    # absolute path for the app's configuration
+pip install "bayspec[mcp]"   # also includes nautilus, UltraNest, and dynesty
+which bayspec-mcp            # absolute path for the app's configuration
 ```
 
 For Claude Desktop, add to `claude_desktop_config.json`
@@ -143,7 +168,7 @@ For Claude Desktop, add to `claude_desktop_config.json`
 ```
 
 The [chat assistant guide](https://bayspec.readthedocs.io/en/latest/mcp.html)
-covers the other apps, server options and the *BaySpec* skill.
+covers the other apps, server options, and the *BaySpec* skill.
 
 
 ## Documentation
@@ -157,8 +182,10 @@ for typical workflows end to end.
 
 If you use `BaySpec` in your research, please cite the software version
 used in your analysis. Citation metadata are provided in
-[`CITATION.cff`](CITATION.cff), and a reusable BibTeX entry is available in
-[`CITATION.bib`](CITATION.bib). For version 0.4.5:
+[`CITATION.cff`](https://github.com/jyangch/bayspec/blob/main/CITATION.cff),
+and a reusable BibTeX entry is available in
+[`CITATION.bib`](https://github.com/jyangch/bayspec/blob/main/CITATION.bib).
+For version 0.4.5:
 
 > Yang, J. (2026). *BaySpec: Bayesian inference for high-energy astrophysical
 > spectra* (Version 0.4.5) [Computer software].

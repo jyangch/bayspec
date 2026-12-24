@@ -7,7 +7,7 @@ with open('bayspec/__info__.py') as f:
     exec(f.read(), _info_)
 
 
-# pure-pip samplers, shared by the 'samplers' and 'mcp' extras
+# pure-pip samplers and MCP extras (all pure-pip optional dependencies)
 PURE_PIP_SAMPLERS = [
     'nautilus-sampler>=1.0',
     'ultranest>=4.0',
@@ -15,6 +15,7 @@ PURE_PIP_SAMPLERS = [
     'h5py>=3.0',
     'dill>=0.3',
 ]
+MCP_EXTRA = ['mcp>=1.27,<2', *PURE_PIP_SAMPLERS]
 
 
 readme_path = Path(__file__).parent / 'README.md'
@@ -63,7 +64,8 @@ setup(
         'ultranest': ['ultranest>=4.0', 'dill>=0.3'],
         'dynesty': ['dynesty>=2.0', 'dill>=0.3'],
         'samplers': PURE_PIP_SAMPLERS,
-        'mcp': ['mcp>=1.27,<2', *PURE_PIP_SAMPLERS],
+        'mcp': MCP_EXTRA,
+        'all': MCP_EXTRA,
     },
     entry_points={'console_scripts': ['bayspec-mcp = bayspec.mcp.cli:main']},
     packages=find_packages(include=['bayspec*']),

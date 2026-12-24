@@ -7,7 +7,7 @@ with open('../../bayspec/__info__.py') as f:
     exec(f.read(), _info_)
 
 project = 'bayspec'
-copyright = '2024, Jun Yang'
+copyright = '2024-2026, Jun Yang'
 author = 'Jun Yang'
 release = _info_['__version__']
 
