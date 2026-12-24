@@ -185,23 +185,23 @@ used in your analysis. Citation metadata are provided in
 [`CITATION.cff`](https://github.com/jyangch/bayspec/blob/main/CITATION.cff),
 and a reusable BibTeX entry is available in
 [`CITATION.bib`](https://github.com/jyangch/bayspec/blob/main/CITATION.bib).
-For version 0.4.5:
+For version 0.5.0:
 
 > Yang, J. (2026). *BaySpec: Bayesian inference for high-energy astrophysical
-> spectra* (Version 0.4.5) [Computer software].
-> Zenodo. https://doi.org/10.5281/zenodo.23291373
+> spectra* (Version 0.5.0) [Computer software].
+> Zenodo. https://doi.org/10.5281/zenodo.25589896
 
 ```bibtex
 @software{bayspec,
   author  = {Yang, Jun},
   title   = {{BaySpec}: Bayesian inference for high-energy astrophysical spectra},
-  version = {0.4.5},
+  version = {0.5.0},
   year    = {2026},
-  month   = oct,
-  date    = {2026-10-11},
+  month   = dec,
+  date    = {2026-12-24},
   publisher = {Zenodo},
-  doi     = {10.5281/zenodo.23291373},
-  url     = {https://doi.org/10.5281/zenodo.23291373}
+  doi     = {10.5281/zenodo.25589896},
+  url     = {https://doi.org/10.5281/zenodo.25589896}
 }
 ```
 

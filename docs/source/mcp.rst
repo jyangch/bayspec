@@ -44,10 +44,9 @@ environment for the MCP SDK; it should print a 1.x version:
 
 .. note::
 
-   Once a release with the ``mcp`` extra is on PyPI, ``uv`` users can skip the
-   install and let ``uvx`` run the server. In the configuration, ``command`` is
-   the absolute path of ``uvx`` (from ``which uvx``, often ``~/.local/bin/uvx``)
-   and the rest goes into ``args``:
+   ``uv`` users can skip the install and let ``uvx`` run the server directly.
+   In the configuration, ``command`` is the absolute path of ``uvx`` (from
+   ``which uvx``, often ``~/.local/bin/uvx``) and the rest goes into ``args``:
 
    .. code:: json
 
