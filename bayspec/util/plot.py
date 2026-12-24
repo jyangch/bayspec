@@ -10,6 +10,7 @@ returns a :class:`Figure`.
 """
 
 from contextlib import nullcontext
+import html
 from itertools import chain
 import os
 import sys
@@ -32,7 +33,7 @@ from ..model.model import Model
 from .corner import SIGMA_LEVELS, _parse_levels, corner_plotly
 from .tools import json_dump
 
-_PLT_COLORS = (
+_DARK_COLORS = (
     '#2166AC',
     '#B2182B',
     '#147A6E',
@@ -59,7 +60,7 @@ _PLT_COLORS = (
     '#737373',
 )
 
-_PLOTLY_COLORS = (
+_LIGHT_COLORS = (
     '#4393C3',
     '#D6604D',
     '#44AA99',
@@ -91,7 +92,7 @@ _PLT_RCPARAMS = {
     'font.sans-serif': ['Arial', 'Helvetica'],
     'font.size': 7,
     'font.weight': 'normal',
-    'text.color': '0.20',
+    'text.color': '0.15',
     'text.usetex': False,
     'text.antialiased': True,
     'mathtext.fontset': 'stixsans',
@@ -108,7 +109,7 @@ _PLT_RCPARAMS = {
     'axes.linewidth': 0.55,
     'axes.grid': False,
     'axes.axisbelow': True,
-    'axes.labelcolor': '0.30',
+    'axes.labelcolor': '0.15',
     'axes.labelsize': 7,
     'axes.labelweight': 'normal',
     'axes.labelpad': 4,
@@ -118,11 +119,11 @@ _PLT_RCPARAMS = {
     'axes.titlepad': 4,
     'axes.unicode_minus': True,
     'axes.formatter.use_mathtext': True,
-    'axes.prop_cycle': mpl.cycler(color=_PLT_COLORS[:8]),
+    'axes.prop_cycle': mpl.cycler(color=_DARK_COLORS[:8]),
     'xtick.color': '0.15',
     'ytick.color': '0.15',
-    'xtick.labelcolor': '0.30',
-    'ytick.labelcolor': '0.30',
+    'xtick.labelcolor': '0.15',
+    'ytick.labelcolor': '0.15',
     'xtick.labelsize': 6.5,
     'ytick.labelsize': 6.5,
     'xtick.direction': 'in',
@@ -148,7 +149,7 @@ _PLT_RCPARAMS = {
     'patch.antialiased': True,
     'legend.fontsize': 6.5,
     'legend.title_fontsize': 6.5,
-    'legend.labelcolor': '0.30',
+    'legend.labelcolor': '0.15',
     'legend.frameon': False,
     'legend.handlelength': 1.5,
     'legend.handletextpad': 0.5,
@@ -180,19 +181,49 @@ _CORNERPY_RCPARAMS = {
 }
 
 _STYLE = {
-    'CC': ('ctsrate', 'Counts/s/channel'),
-    'CE': ('ctsspec', 'Counts/s/keV'),
-    'NE': ('phtspec', 'Photons/cm2/s/keV'),
-    'Fv': ('flxspec', 'erg/cm2/s/keV'),
-    'ENE': ('flxspec', 'erg/cm2/s/keV'),
-    'vFv': ('ergspec', 'erg/cm2/s'),
-    'EENE': ('ergspec', 'erg/cm2/s'),
-    'NoU': ('nouspec', 'Dimensionless'),
+    'CC': (
+        'ctsrate',
+        r'Counts s$^{-1}$ channel$^{-1}$',
+        'Counts s<sup>-1</sup> channel<sup>-1</sup>',
+    ),
+    'CE': ('ctsspec', r'Counts s$^{-1}$ keV$^{-1}$', 'Counts s<sup>-1</sup> keV<sup>-1</sup>'),
+    'NE': (
+        'phtspec',
+        r'Photons cm$^{-2}$ s$^{-1}$ keV$^{-1}$',
+        'Photons cm<sup>-2</sup> s<sup>-1</sup> keV<sup>-1</sup>',
+    ),
+    'Fv': (
+        'flxspec',
+        r'erg cm$^{-2}$ s$^{-1}$ keV$^{-1}$',
+        'erg cm<sup>-2</sup> s<sup>-1</sup> keV<sup>-1</sup>',
+    ),
+    'ENE': (
+        'flxspec',
+        r'erg cm$^{-2}$ s$^{-1}$ keV$^{-1}$',
+        'erg cm<sup>-2</sup> s<sup>-1</sup> keV<sup>-1</sup>',
+    ),
+    'vFv': (
+        'ergspec',
+        r'$\nu F_\nu$ (erg cm$^{-2}$ s$^{-1}$)',
+        '&nu;F<sub>&nu;</sub> (erg cm<sup>-2</sup> s<sup>-1</sup>)',
+    ),
+    'EENE': (
+        'ergspec',
+        r'$\nu F_\nu$ (erg cm$^{-2}$ s$^{-1}$)',
+        '&nu;F<sub>&nu;</sub> (erg cm<sup>-2</sup> s<sup>-1</sup>)',
+    ),
+    'NoU': ('nouspec', 'Dimensionless', 'Dimensionless'),
 }
 _CTS_STYLES = ('CC', 'CE')
 _ADD_STYLES = ('NE', 'Fv', 'ENE', 'vFv', 'EENE')
 _FIT_STYLES = (*_CTS_STYLES, *_ADD_STYLES)
 _MODEL_STYLES = (*_ADD_STYLES, 'NoU')
+
+_UL_SNR_THRESHOLD = 1.0
+_UL_SIGMA = 2.0
+_UL_ARROW_FRAC = 0.38
+_MAX_LOG_DECADES = 6.5
+_GAP_REL_TOL = 1e-5
 
 _AT_PAR = {
     'best': 'par_best',
@@ -256,13 +287,413 @@ def _check_ploter(ploter, supported=('plotly', 'matplotlib')):
         raise ValueError(f'unsupported ploter: {ploter}, expected one of {supported}')
 
 
-def _get_style_entry(style, supported):
-    """Return ``(quantity, ylabel)`` for ``style``, which must be in ``supported``."""
+def _get_style_entry(style, supported, ploter='matplotlib'):
+    """Return ``(quantity, ylabel)`` for ``style`` formatted for ``ploter``."""
 
     if style not in supported:
         raise ValueError(f'unsupported style argument: {style}')
 
-    return _STYLE[style]
+    quantity, mpl_label, plotly_label = _STYLE[style]
+
+    return quantity, plotly_label if ploter == 'plotly' else mpl_label
+
+
+def _split_upper_limits(y, y_e, snr_thresh=_UL_SNR_THRESHOLD, ul_sigma=_UL_SIGMA):
+    """Split spectrum points into detections and approximate upper-limit bins.
+
+    Bins with ``y_e > 0`` and ``y <= snr_thresh * y_e`` (whose symmetric
+    lower error bar hits or crosses zero on a log axis) are marked as
+    visual upper limits placed at ``max(y, 0) + ul_sigma * y_e``. Points
+    with non-finite values or negative ``y_e`` are excluded from both masks.
+
+    Returns:
+        Tuple ``(det_mask, ul_mask, ul_top)`` of boolean masks and upper-limit
+        ordinates (``NaN`` outside ``ul_mask``).
+    """
+
+    y_arr = np.asarray(y, dtype=float)
+    ye_arr = np.asarray(y_e, dtype=float)
+    valid = np.isfinite(y_arr) & np.isfinite(ye_arr) & (ye_arr >= 0)
+    ul_mask = valid & (ye_arr > 0) & (y_arr <= snr_thresh * ye_arr)
+    det_mask = valid & (y_arr > 0) & (~ul_mask)
+    ul_top = np.full(y_arr.shape, np.nan, dtype=float)
+    if np.any(ul_mask):
+        ul_top[ul_mask] = np.maximum(y_arr[ul_mask], 0.0) + ul_sigma * ye_arr[ul_mask]
+
+    return det_mask, ul_mask, ul_top
+
+
+def _bound_log_yrange(low_val, high_val, low_mult, high_mult):
+    """Clamp a positive ``(ymin, ymax)`` pair to finite log-safe bounds."""
+
+    fmax = float(np.finfo(float).max)
+    fmin = float(np.nextafter(0.0, 1.0))
+    ymax = high_val * high_mult if high_val <= fmax / high_mult else fmax
+    ymin = max(low_val * low_mult, ymax / (10.0**_MAX_LOG_DECADES), fmin)
+    if not (np.isfinite(ymin) and np.isfinite(ymax) and 0.0 < ymin < ymax):
+        return None
+
+    return (ymin, ymax)
+
+
+def _calc_log_yrange(y_list, y_e_list, mo_list=()):
+    """Compute log-axis ``(ymin, ymax)`` anchored on detected bins.
+
+    Uses finite bins with ``SNR > 1`` so low-significance tail noise does not
+    collapse the y-axis; falls back to upper-limit bars, positive observations,
+    or positive model values when no bin exceeds the detection threshold. All
+    branches enforce ``_MAX_LOG_DECADES`` and finite positive float bounds.
+    """
+
+    det_low = []
+    det_high = []
+    ul_vals = []
+
+    for y, y_e in zip(y_list, y_e_list, strict=True):
+        y_arr = np.asarray(y, dtype=float)
+        ye_arr = np.asarray(y_e, dtype=float)
+        det_mask, ul_mask, ul_top = _split_upper_limits(y_arr, ye_arr)
+        if np.any(det_mask):
+            low = y_arr[det_mask] - np.minimum(ye_arr[det_mask], 0.5 * y_arr[det_mask])
+            high = y_arr[det_mask] + ye_arr[det_mask]
+            finite_det = np.isfinite(low) & (low > 0) & np.isfinite(high) & (high > 0)
+            if np.any(finite_det):
+                det_low.append(low[finite_det])
+                det_high.append(high[finite_det])
+        if np.any(ul_mask):
+            ul_pos = ul_top[ul_mask]
+            ul_pos = ul_pos[np.isfinite(ul_pos) & (ul_pos > 0)]
+            if ul_pos.size:
+                ul_vals.append(ul_pos)
+
+    if det_low:
+        return _bound_log_yrange(
+            float(np.min(np.concatenate(det_low))),
+            float(np.max(np.concatenate(det_high))),
+            low_mult=0.25,
+            high_mult=2.2,
+        )
+
+    for fallback in (ul_vals, y_list, mo_list):
+        if not fallback:
+            continue
+        flat = np.array(list(chain.from_iterable(fallback)), dtype=float)
+        pos = flat[np.isfinite(flat) & (flat > 0)]
+        if pos.size:
+            return _bound_log_yrange(
+                float(np.min(pos)),
+                float(np.max(pos)),
+                low_mult=0.5,
+                high_mult=2.0,
+            )
+
+    return None
+
+
+def _clamp_log_x_edges(x_arr, le_arr, he_arr):
+    """Return strictly positive ``(e_lo, e_hi)`` bin edges safe for log x-axes."""
+
+    e_lo = x_arr - le_arr
+    e_hi = x_arr + he_arr
+    non_pos = (e_lo <= 0) & (e_hi > 0)
+    if np.any(non_pos):
+        e_lo = e_lo.copy()
+        fallback = np.where(x_arr[non_pos] > 0, 0.5 * x_arr[non_pos], 0.5 * e_hi[non_pos])
+        e_lo[non_pos] = np.minimum(fallback, 0.5 * e_hi[non_pos])
+
+    return e_lo, e_hi
+
+
+def _build_model_polyline(x, x_le, x_he, y, step=False, gap_tol=_GAP_REL_TOL):
+    """Build model ``(mx, my)`` coordinates with ``NaN`` breaks across gaps.
+
+    When ``step`` is ``True``, each bin spans its exact ``[e_lo, e_hi]`` edges
+    as a horizontal step histogram (with ``e_lo <= 0`` clamped positive for log
+    x-axes). Non-contiguous energy intervals are separated by ``NaN`` so
+    neither backend draws across ignored bands. When ``step`` is ``False``,
+    isolated single bins fall back to a horizontal bin-edge segment so they
+    remain visible in line-only renderers.
+    """
+
+    x_arr = np.asarray(x, dtype=float)
+    le_arr = np.asarray(x_le, dtype=float)
+    he_arr = np.asarray(x_he, dtype=float)
+    y_arr = np.asarray(y, dtype=float)
+    n = len(x_arr)
+    if n == 0:
+        return np.array([], dtype=float), np.array([], dtype=float)
+
+    e_lo, e_hi = _clamp_log_x_edges(x_arr, le_arr, he_arr)
+    # raw edges for gap detection so clamping E_MIN=0 never creates a fake gap
+    raw_lo = x_arr - le_arr
+    raw_hi = x_arr + he_arr
+
+    has_gap_before = np.zeros(n, dtype=bool)
+    for k in range(1, n):
+        if x_arr[k] >= x_arr[k - 1]:
+            gap = raw_lo[k] - raw_hi[k - 1]
+            scale = max(abs(raw_hi[k - 1]), 1e-12)
+        else:
+            gap = raw_lo[k - 1] - raw_hi[k]
+            scale = max(abs(raw_lo[k - 1]), 1e-12)
+        has_gap_before[k] = bool(gap > gap_tol * scale)
+
+    finite_y = np.isfinite(y_arr) & (y_arr > 0)
+
+    xs = []
+    ys = []
+    for k in range(n):
+        if k > 0 and has_gap_before[k]:
+            xs.append(np.nan)
+            ys.append(np.nan)
+        if step:
+            xs.extend((e_lo[k], e_hi[k]))
+            ys.extend((y_arr[k], y_arr[k]))
+        else:
+            left_isolated = k == 0 or has_gap_before[k] or not finite_y[k - 1]
+            right_isolated = k == n - 1 or has_gap_before[k + 1] or not finite_y[k + 1]
+            if left_isolated and right_isolated:
+                xs.extend((e_lo[k], e_hi[k]))
+                ys.extend((y_arr[k], y_arr[k]))
+            else:
+                xs.append(x_arr[k])
+                ys.append(y_arr[k])
+
+    return np.asarray(xs, dtype=float), np.asarray(ys, dtype=float)
+
+
+def _calc_residual_ylim(res_list):
+    """Return symmetric residual y-limits, expanding past +/-3.5 for outliers."""
+
+    finite_parts = [arr[np.isfinite(arr)] for arr in (np.asarray(r, dtype=float) for r in res_list)]
+    non_empty = [part for part in finite_parts if part.size]
+    peak = float(np.max(np.abs(np.concatenate(non_empty)))) if non_empty else 0.0
+    if peak <= 3.0:
+        return (-3.5, 3.5)
+
+    fmax = float(np.finfo(float).max)
+    scaled = peak * 1.15 if peak <= fmax / 1.15 else fmax
+    padded = float(np.ceil(peak) + 0.5) if peak <= fmax - 2.0 else fmax
+    lim = min(max(padded, scaled), fmax)
+
+    return (-lim, lim)
+
+
+def _visible_upper_limits(ul_mask, ul_top, y_range):
+    """Return visible mask and arrow bottoms for upper limits within ``y_range``."""
+
+    vis = np.isfinite(ul_top) & (ul_top > 0) & ul_mask
+    y_min = None if y_range is None else y_range[0]
+    y_max = None if y_range is None else y_range[1]
+    if y_min is not None:
+        vis &= ul_top > y_min * 1.35
+    if y_max is not None:
+        vis &= ul_top < y_max
+
+    ul_bot = ul_top * (1.0 - _UL_ARROW_FRAC)
+    if y_min is not None:
+        ul_bot = np.maximum(ul_bot, y_min * 1.08)
+
+    return vis, ul_bot
+
+
+def _draw_mpl_obs(ax, x, x_le, x_he, y, y_e, color, y_range=None, label=None, alpha=0.82, zorder=2):
+    """Draw observed spectrum points and capless 2-sigma upper limits on ``ax``."""
+
+    x_arr = np.asarray(x, dtype=float)
+    le_arr = np.asarray(x_le, dtype=float)
+    he_arr = np.asarray(x_he, dtype=float)
+    y_arr = np.asarray(y, dtype=float)
+    ye_arr = np.asarray(y_e, dtype=float)
+    det_mask, ul_mask, ul_top = _split_upper_limits(y_arr, ye_arr)
+    e_lo, e_hi = _clamp_log_x_edges(x_arr, le_arr, he_arr)
+    le_safe = x_arr - e_lo
+
+    used_label = False
+    if np.any(det_mask):
+        ax.errorbar(
+            x_arr[det_mask],
+            y_arr[det_mask],
+            xerr=[le_safe[det_mask], he_arr[det_mask]],
+            yerr=ye_arr[det_mask],
+            fmt='o',
+            ms=1.35,
+            mew=0,
+            color=color,
+            ecolor=color,
+            elinewidth=0.55,
+            alpha=alpha,
+            capsize=0,
+            zorder=zorder,
+            label=label,
+        )
+        used_label = True
+
+    if np.any(ul_mask):
+        vis, ul_bot = _visible_upper_limits(ul_mask, ul_top, y_range)
+        if np.any(vis):
+            ul_x = x_arr[vis]
+            ul_y = ul_top[vis]
+            ul_tip = ul_bot[vis]
+            # draw bar, stem and downward tip separately to avoid any end-caps or top-caps
+            ax.hlines(
+                ul_y,
+                e_lo[vis],
+                e_hi[vis],
+                colors=color,
+                lw=0.55,
+                alpha=alpha,
+                zorder=zorder,
+                label=None if used_label else label,
+            )
+            ax.vlines(
+                ul_x,
+                ul_tip,
+                ul_y,
+                colors=color,
+                lw=0.55,
+                alpha=alpha,
+                zorder=zorder,
+            )
+            ax.plot(
+                ul_x,
+                ul_tip,
+                linestyle='none',
+                marker='v',
+                ms=2.4,
+                mew=0,
+                color=color,
+                alpha=alpha,
+                zorder=zorder,
+            )
+            used_label = True
+
+    if label is not None and not used_label:
+        ax.errorbar(
+            [],
+            [],
+            fmt='o',
+            ms=1.35,
+            mew=0,
+            color=color,
+            ecolor=color,
+            elinewidth=0.55,
+            alpha=alpha,
+            capsize=0,
+            label=label,
+        )
+
+
+def _add_plotly_obs(
+    fig,
+    x,
+    x_le,
+    x_he,
+    y,
+    y_e,
+    color,
+    name,
+    y_range=None,
+    showlegend=True,
+    legend_group=None,
+    row=None,
+    col=None,
+):
+    """Add observed spectrum points and capless 2-sigma upper limits to ``fig``."""
+
+    x_arr = np.asarray(x, dtype=float)
+    le_arr = np.asarray(x_le, dtype=float)
+    he_arr = np.asarray(x_he, dtype=float)
+    y_arr = np.asarray(y, dtype=float)
+    ye_arr = np.asarray(y_e, dtype=float)
+    det_mask, ul_mask, ul_top = _split_upper_limits(y_arr, ye_arr)
+    e_lo, _ = _clamp_log_x_edges(x_arr, le_arr, he_arr)
+    le_safe = x_arr - e_lo
+
+    group = name if legend_group is None else legend_group
+    safe_name = html.escape(str(name))
+    trace_loc = {} if row is None else {'row': row, 'col': col}
+    has_det = bool(np.any(det_mask))
+    ul_vis, ul_bot = _visible_upper_limits(ul_mask, ul_top, y_range)
+    has_ul = bool(np.any(ul_vis))
+
+    if has_det or (showlegend and not has_ul):
+        det_x = x_arr[det_mask] if has_det else np.array([], dtype=float)
+        det_y = y_arr[det_mask] if has_det else np.array([], dtype=float)
+        det_le = le_safe[det_mask] if has_det else np.array([], dtype=float)
+        det_he = he_arr[det_mask] if has_det else np.array([], dtype=float)
+        det_ye = ye_arr[det_mask] if has_det else np.array([], dtype=float)
+        obs = go.Scatter(
+            x=det_x,
+            y=det_y,
+            mode='markers',
+            name=name,
+            legendgroup=group,
+            showlegend=showlegend,
+            error_x=dict(
+                type='data',
+                symmetric=False,
+                array=det_he,
+                arrayminus=det_le,
+                color=color,
+                thickness=1.3,
+                width=0,
+            ),
+            error_y=dict(
+                type='data',
+                array=det_ye,
+                color=color,
+                thickness=1.3,
+                width=0,
+            ),
+            marker=dict(symbol='circle', size=3.5, color=color),
+        )
+        fig.add_trace(obs, **trace_loc)
+
+    if has_ul:
+        ul_x = x_arr[ul_vis]
+        ul_y = ul_top[ul_vis]
+        ul_tip_y = ul_bot[ul_vis]
+        ul_bar = go.Scatter(
+            x=ul_x,
+            y=ul_y,
+            mode='markers',
+            name=name,
+            legendgroup=group,
+            showlegend=False,
+            hovertemplate=f'E=%{{x:.4g}} keV<br>2&sigma; UL=%{{y:.3e}}<extra>{safe_name}</extra>',
+            marker=dict(symbol='circle', size=0.1, color=color, opacity=0),
+            error_x=dict(
+                type='data',
+                symmetric=False,
+                array=he_arr[ul_vis],
+                arrayminus=le_safe[ul_vis],
+                color=color,
+                thickness=1.3,
+                width=0,
+            ),
+            error_y=dict(
+                type='data',
+                symmetric=False,
+                array=np.zeros_like(ul_y),
+                arrayminus=ul_y - ul_tip_y,
+                color=color,
+                thickness=1.3,
+                width=0,
+            ),
+        )
+        ul_tip = go.Scatter(
+            x=ul_x,
+            y=ul_tip_y,
+            mode='markers',
+            name=name,
+            legendgroup=group,
+            showlegend=showlegend and not has_det,
+            hoverinfo='skip',
+            marker=dict(symbol='triangle-down', size=5.5, color=color),
+        )
+        fig.add_trace(ul_bar, **trace_loc)
+        fig.add_trace(ul_tip, **trace_loc)
 
 
 def _find_range_index(mean, value_range):
@@ -299,7 +730,7 @@ def _apply_plotly_layout(fig, height=600):
 
     fig.update_layout(
         template='plotly_white',
-        colorway=list(_PLOTLY_COLORS),
+        colorway=list(_LIGHT_COLORS),
         height=height,
         width=600,
         legend=dict(x=1, y=1, xanchor='right', yanchor='bottom'),
@@ -315,8 +746,8 @@ class Plot:
     the default backend; ``matplotlib`` is available for static output.
     """
 
-    plt_colors = _PLT_COLORS
-    plotly_colors = _PLOTLY_COLORS
+    dark_colors = _DARK_COLORS
+    light_colors = _LIGHT_COLORS
 
     @staticmethod
     def get_rgb(color, opacity=1.0):
@@ -349,7 +780,7 @@ class Plot:
         y_e = cls.errors.astype(float)
 
         if ploter == 'plotly':
-            color = Plot.plotly_colors[0]
+            color = Plot.light_colors[0]
             fig = go.Figure()
             spec = go.Scatter(
                 x=x,
@@ -373,7 +804,7 @@ class Plot:
                 yerr=y_e,
                 fmt='-',
                 lw=0.75,
-                color=Plot.plt_colors[0],
+                color=Plot.dark_colors[0],
                 elinewidth=0.6,
                 capsize=0,
             )
@@ -477,7 +908,7 @@ class Plot:
         if ploter == 'plotly':
             fig = go.Figure()
             resp = go.Scatter(
-                x=x, y=y, mode='lines', showlegend=False, line=dict(color=Plot.plotly_colors[0])
+                x=x, y=y, mode='lines', showlegend=False, line=dict(color=Plot.light_colors[0])
             )
             fig.add_trace(resp)
 
@@ -487,7 +918,7 @@ class Plot:
 
         elif ploter == 'matplotlib':
             fig, ax = _create_mpl_axes()
-            ax.plot(x, y, lw=0.8, color=Plot.plt_colors[0])
+            ax.plot(x, y, lw=0.8, color=Plot.dark_colors[0])
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Photon energy (keV)')
@@ -530,7 +961,7 @@ class Plot:
         if ploter == 'plotly':
             fig = go.Figure()
             obs = go.Scatter(
-                x=x, y=y, mode='lines', showlegend=False, line=dict(color=Plot.plotly_colors[0])
+                x=x, y=y, mode='lines', showlegend=False, line=dict(color=Plot.light_colors[0])
             )
             fig.add_trace(obs)
 
@@ -540,7 +971,7 @@ class Plot:
 
         elif ploter == 'matplotlib':
             fig, ax = _create_mpl_axes()
-            ax.plot(x, y, lw=0.8, color=Plot.plt_colors[0])
+            ax.plot(x, y, lw=0.8, color=Plot.dark_colors[0])
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Channel energy (keV)')
@@ -553,6 +984,11 @@ class Plot:
     @staticmethod
     def dataunit(cls, ploter='plotly', style='CE'):
         """Plot a single ``DataUnit``'s observed spectrum.
+
+        Bins with ``SNR <= 1`` (``y <= y_e``) are shown as approximate
+        2-sigma Gaussian upper limits at ``max(y, 0) + 2 * y_e`` for display;
+        use ``DataUnit.net_ctsrate_upperlimit`` (with ``Pair.conv_rate_to_flux``)
+        for formal flux upper limits.
 
         Args:
             cls: ``DataUnit`` to plot; must be complete.
@@ -572,7 +1008,7 @@ class Plot:
         if not isinstance(cls, DataUnit):
             raise TypeError('cls is not DataUnit type, cannot call dataunit method')
         _check_ploter(ploter)
-        quantity, ylabel = _get_style_entry(style, _CTS_STYLES)
+        quantity, ylabel = _get_style_entry(style, _CTS_STYLES, ploter=ploter)
 
         if not cls.completeness:
             raise AttributeError('failed for completeness check')
@@ -592,59 +1028,56 @@ class Plot:
             }
             for _, part in parts
         }
+        y_range = _calc_log_yrange(
+            [fig_data[part]['y'] for _, part in parts],
+            [fig_data[part]['y_e'] for _, part in parts],
+        )
 
         if ploter == 'plotly':
             fig = go.Figure()
             for i, (label, part) in enumerate(parts):
-                color = Plot.plotly_colors[i]
-                trace = go.Scatter(
-                    x=x,
-                    y=fig_data[part]['y'],
-                    mode='markers',
-                    name=label,
+                _add_plotly_obs(
+                    fig,
+                    x,
+                    x_le,
+                    x_he,
+                    fig_data[part]['y'],
+                    fig_data[part]['y_e'],
+                    Plot.light_colors[i],
+                    label,
+                    y_range=y_range,
                     showlegend=True,
-                    error_x=dict(
-                        type='data',
-                        symmetric=False,
-                        array=x_he,
-                        arrayminus=x_le,
-                        color=color,
-                        thickness=1.5,
-                        width=0,
-                    ),
-                    error_y=dict(
-                        type='data',
-                        array=fig_data[part]['y_e'],
-                        color=color,
-                        thickness=1.5,
-                        width=0,
-                    ),
-                    marker=dict(symbol='circle', size=3, color=color),
+                    legend_group=f'{label}_{i}',
                 )
-                fig.add_trace(trace)
 
             fig.update_xaxes(title_text='Energy (keV)', type='log')
-            fig.update_yaxes(title_text=ylabel, type='log')
+            fig.update_yaxes(
+                title_text=ylabel,
+                type='log',
+                range=None if y_range is None else list(np.log10(y_range)),
+            )
             _apply_plotly_layout(fig)
 
         elif ploter == 'matplotlib':
             fig, ax = _create_mpl_axes()
             for i, (label, part) in enumerate(parts):
-                ax.errorbar(
+                _draw_mpl_obs(
+                    ax,
                     x,
+                    x_le,
+                    x_he,
                     fig_data[part]['y'],
-                    xerr=[x_le, x_he],
-                    yerr=fig_data[part]['y_e'],
-                    fmt='none',
-                    ecolor=Plot.plt_colors[i],
-                    elinewidth=0.6,
-                    capsize=0,
+                    fig_data[part]['y_e'],
+                    Plot.dark_colors[i],
+                    y_range=y_range,
                     label=label,
                 )
             ax.set_xscale('log')
             ax.set_yscale('log')
             ax.set_xlabel('Energy (keV)')
             ax.set_ylabel(ylabel)
+            if y_range is not None:
+                ax.set_ylim(y_range)
             _apply_axes_ticks(ax)
             apply_plt_legend(ax)
 
@@ -653,6 +1086,11 @@ class Plot:
     @staticmethod
     def data(cls, ploter='plotly', style='CE'):
         """Plot every ``DataUnit`` in a ``Data`` container on one figure.
+
+        Bins with ``SNR <= 1`` (``y <= y_e``) are shown as approximate
+        2-sigma Gaussian upper limits at ``max(y, 0) + 2 * y_e`` for display;
+        use ``Data.net_ctsrate_upperlimit`` (with ``Pair.conv_rate_to_flux``)
+        for formal flux upper limits.
 
         Args:
             cls: ``Data`` whose units are drawn together.
@@ -670,13 +1108,15 @@ class Plot:
         if not isinstance(cls, Data):
             raise TypeError('cls is not Data type, cannot call data method')
         _check_ploter(ploter)
-        quantity, ylabel = _get_style_entry(style, _CTS_STYLES)
+        quantity, ylabel = _get_style_entry(style, _CTS_STYLES, ploter=ploter)
 
         x = cls.rsp_chbin_mean
         x_le = [chw / 2 for chw in cls.rsp_chbin_width]
         x_he = [chw / 2 for chw in cls.rsp_chbin_width]
         y = getattr(cls, f'net_{quantity}')
         y_e = getattr(cls, f'net_{quantity}_error')
+
+        y_range = _calc_log_yrange(y, y_e)
 
         if ploter == 'plotly':
             fig = go.Figure()
@@ -685,49 +1125,36 @@ class Plot:
             fig, ax = _create_mpl_axes()
 
         fig_data = {}
-        palette = Plot.plotly_colors if ploter == 'plotly' else Plot.plt_colors
+        palette = Plot.light_colors if ploter == 'plotly' else Plot.dark_colors
 
         for i, name in enumerate(cls.names):
             color = palette[i % len(palette)]
 
             if ploter == 'plotly':
-                obs = go.Scatter(
-                    x=x[i].astype(float),
-                    y=y[i].astype(float),
-                    mode='markers',
-                    name=f'{name}',
+                _add_plotly_obs(
+                    fig,
+                    x[i],
+                    x_le[i],
+                    x_he[i],
+                    y[i],
+                    y_e[i],
+                    color,
+                    f'{name}',
+                    y_range=y_range,
                     showlegend=True,
-                    error_x=dict(
-                        type='data',
-                        symmetric=False,
-                        array=x_he[i].astype(float),
-                        arrayminus=x_le[i].astype(float),
-                        color=color,
-                        thickness=1.5,
-                        width=0,
-                    ),
-                    error_y=dict(
-                        type='data',
-                        array=y_e[i].astype(float),
-                        color=color,
-                        thickness=1.5,
-                        width=0,
-                    ),
-                    marker=dict(symbol='circle', size=3, color=color),
+                    legend_group=f'{name}_{i}',
                 )
-                fig.add_trace(obs)
 
             elif ploter == 'matplotlib':
-                ax.errorbar(
+                _draw_mpl_obs(
+                    ax,
                     x[i],
+                    x_le[i],
+                    x_he[i],
                     y[i],
-                    xerr=[x_le[i], x_he[i]],
-                    yerr=y_e[i],
-                    fmt='none',
-                    ecolor=color,
-                    elinewidth=0.6,
-                    capsize=0,
-                    capthick=0,
+                    y_e[i],
+                    color,
+                    y_range=y_range,
                     label=name,
                 )
 
@@ -737,7 +1164,11 @@ class Plot:
 
         if ploter == 'plotly':
             fig.update_xaxes(title_text='Energy (keV)', type='log')
-            fig.update_yaxes(title_text=ylabel, type='log')
+            fig.update_yaxes(
+                title_text=ylabel,
+                type='log',
+                range=None if y_range is None else list(np.log10(y_range)),
+            )
             _apply_plotly_layout(fig)
 
         elif ploter == 'matplotlib':
@@ -745,6 +1176,8 @@ class Plot:
             ax.set_yscale('log')
             ax.set_xlabel('Energy (keV)')
             ax.set_ylabel(ylabel)
+            if y_range is not None:
+                ax.set_ylim(y_range)
             _apply_axes_ticks(ax)
             apply_plt_legend(ax)
 
@@ -777,12 +1210,30 @@ class Plot:
         return modelplot
 
     @staticmethod
-    def _build_fit_figure(names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter):
+    def _build_fit_figure(
+        names,
+        x,
+        x_le,
+        x_he,
+        y,
+        y_e,
+        mo_y,
+        res_y,
+        ylabel,
+        ploter,
+        step=True,
+        mo_x=None,
+        mo_x_le=None,
+        mo_x_he=None,
+        mo_curve_y=None,
+    ):
         """Draw data, model and sigma residuals per data unit on a two-panel figure.
 
-        The top panel spans the finite positive observed values, or the model
-        values when no observed value is positive (e.g. background-dominated
-        net spectra); with neither, the backend chooses the range.
+        Data points use ``light_colors`` with approximate 2-sigma Gaussian
+        upper limits for ``SNR <= 1`` bins (``max(y, 0) + 2 * y_e``), while
+        models use matching ``dark_colors`` (step histograms for folded count
+        spectra, smooth curves on fine channels for deconvolved spectra, with
+        ``NaN`` breaks across non-contiguous ``notc`` intervals).
 
         Args:
             names: Data-unit names, used as legend labels and ``fig_data`` keys.
@@ -791,22 +1242,27 @@ class Plot:
             x_he: Per-unit upper half-widths of the channels (keV).
             y: Per-unit observed spectra.
             y_e: Per-unit observed spectrum errors.
-            mo_y: Per-unit model spectra on the same channels.
+            mo_y: Per-unit model spectra on ``x`` (saved to ``fig_data``).
             res_y: Per-unit residuals in units of sigma.
             ylabel: Label of the top-panel y-axis.
             ploter: Backend -- ``'plotly'`` or ``'matplotlib'`` (already validated).
+            step: Draw model as exact bin-edge step histogram when ``True``.
+            mo_x: Optional finer energy centres for drawing smooth model curves.
+            mo_x_le: Optional lower half-widths matching ``mo_x``.
+            mo_x_he: Optional upper half-widths matching ``mo_x``.
+            mo_curve_y: Optional model values matching ``mo_x``.
 
         Returns:
             A :class:`Figure` wrapping the plot.
         """
 
-        y_range = None
-        for spectra in (y, mo_y):
-            y_flat = np.array(list(chain.from_iterable(spectra)), dtype=float)
-            y_positive = y_flat[np.isfinite(y_flat) & (y_flat > 0)]
-            if y_positive.size:
-                y_range = (0.5 * np.min(y_positive), 2 * np.max(y_positive))
-                break
+        curve_x = x if mo_x is None else mo_x
+        curve_x_le = x_le if mo_x_le is None else mo_x_le
+        curve_x_he = x_he if mo_x_he is None else mo_x_he
+        curve_y = mo_y if mo_curve_y is None else mo_curve_y
+
+        y_range = _calc_log_yrange(y, y_e, mo_list=curve_y)
+        res_ylim = _calc_residual_ylim(res_y)
 
         if ploter == 'plotly':
             fig = make_subplots(
@@ -826,70 +1282,104 @@ class Plot:
             ax2 = fig.add_subplot(gs[3, 0], sharex=ax1)
 
         fig_data = {}
-        palette = Plot.plotly_colors if ploter == 'plotly' else Plot.plt_colors
 
         for i, name in enumerate(names):
-            color = palette[i % len(palette)]
+            light = Plot.light_colors[i % len(Plot.light_colors)]
+            dark = Plot.dark_colors[i % len(Plot.dark_colors)]
+            mx, my = _build_model_polyline(
+                curve_x[i], curve_x_le[i], curve_x_he[i], curve_y[i], step=step
+            )
 
             if ploter == 'plotly':
-                obs = go.Scatter(
-                    x=x[i].astype(float),
-                    y=y[i].astype(float),
-                    mode='markers',
-                    name=name,
+                legend_group = f'{name}_{i}'
+                _add_plotly_obs(
+                    fig,
+                    x[i],
+                    x_le[i],
+                    x_he[i],
+                    y[i],
+                    y_e[i],
+                    light,
+                    name,
+                    y_range=y_range,
                     showlegend=False,
+                    legend_group=legend_group,
+                    row=1,
+                    col=1,
+                )
+                mo = go.Scatter(
+                    x=mx,
+                    y=my,
+                    name=name,
+                    legendgroup=legend_group,
+                    showlegend=True,
+                    mode='lines',
+                    line=dict(width=2.2, color=dark),
+                )
+                rx = np.asarray(x[i], dtype=float)
+                rle_safe = (
+                    rx
+                    - _clamp_log_x_edges(
+                        rx, np.asarray(x_le[i], dtype=float), np.asarray(x_he[i], dtype=float)
+                    )[0]
+                )
+                res = go.Scatter(
+                    x=rx,
+                    y=np.asarray(res_y[i], dtype=float),
+                    name=name,
+                    legendgroup=legend_group,
+                    showlegend=False,
+                    mode='markers',
                     error_x=dict(
                         type='data',
                         symmetric=False,
-                        array=x_he[i].astype(float),
-                        arrayminus=x_le[i].astype(float),
-                        color=color,
-                        thickness=1.5,
+                        array=np.asarray(x_he[i], dtype=float),
+                        arrayminus=rle_safe,
+                        color=light,
+                        thickness=1.3,
                         width=0,
                     ),
-                    error_y=dict(
-                        type='data', array=y_e[i].astype(float), color=color, thickness=1.5, width=0
-                    ),
-                    marker=dict(symbol='cross-thin', size=0, color=color),
-                )
-                mo = go.Scatter(
-                    x=x[i].astype(float),
-                    y=mo_y[i].astype(float),
-                    name=name,
-                    showlegend=True,
-                    mode='lines',
-                    line=dict(width=2, color=color),
-                )
-                res = go.Scatter(
-                    x=x[i].astype(float),
-                    y=res_y[i].astype(float),
-                    name=name,
-                    showlegend=False,
-                    mode='markers',
-                    marker=dict(
-                        symbol='cross-thin', size=10, color=color, line=dict(width=1.5, color=color)
-                    ),
+                    marker=dict(symbol='circle', size=4.5, color=dark),
                 )
 
-                fig.add_trace(obs, row=1, col=1)
                 fig.add_trace(mo, row=1, col=1)
                 fig.add_trace(res, row=2, col=1)
 
             elif ploter == 'matplotlib':
-                ax1.errorbar(
+                _draw_mpl_obs(
+                    ax1,
                     x[i],
+                    x_le[i],
+                    x_he[i],
                     y[i],
-                    xerr=[x_le[i], x_he[i]],
-                    yerr=y_e[i],
-                    fmt='none',
-                    ecolor=color,
-                    elinewidth=0.6,
-                    capsize=0,
-                    capthick=0,
-                    label=name,
+                    y_e[i],
+                    light,
+                    y_range=y_range,
+                    alpha=0.82,
+                    zorder=2,
                 )
-                ax1.plot(x[i], mo_y[i], color=color, lw=0.75)
-                ax2.scatter(x[i], res_y[i], marker='+', color=color, s=12, linewidths=0.6)
+                ax1.plot(mx, my, color=dark, lw=0.85, zorder=4, label=name)
+                rx = np.asarray(x[i], dtype=float)
+                rle_safe = (
+                    rx
+                    - _clamp_log_x_edges(
+                        rx, np.asarray(x_le[i], dtype=float), np.asarray(x_he[i], dtype=float)
+                    )[0]
+                )
+                ax2.errorbar(
+                    rx,
+                    res_y[i],
+                    xerr=[rle_safe, x_he[i]],
+                    fmt='o',
+                    color=dark,
+                    ecolor=light,
+                    ms=1.45,
+                    mew=0,
+                    elinewidth=0.55,
+                    alpha=0.85,
+                    capsize=0,
+                    zorder=3,
+                )
 
             fig_data[name] = {
                 'obs': {'x': x[i], 'y': y[i], 'x_le': x_le[i], 'x_he': x_he[i], 'y_e': y_e[i]},
@@ -898,6 +1388,21 @@ class Plot:
             }
 
         if ploter == 'plotly':
+            fig.add_hrect(
+                y0=-1.0,
+                y1=1.0,
+                row=2,
+                col=1,
+                fillcolor='rgba(180, 180, 180, 0.22)',
+                line_width=0,
+                layer='below',
+            )
+            fig.add_hline(
+                y=0.0,
+                row=2,
+                col=1,
+                line=dict(color='rgba(90, 90, 90, 0.75)', width=1, dash='dash'),
+            )
             fig.update_xaxes(title_text='', row=1, col=1, type='log')
             fig.update_xaxes(title_text='Energy (keV)', row=2, col=1, type='log')
             fig.update_yaxes(
@@ -907,7 +1412,13 @@ class Plot:
                 type='log',
                 range=None if y_range is None else list(np.log10(y_range)),
             )
-            fig.update_yaxes(title_text='Sigma', showgrid=False, range=[-3.5, 3.5], row=2, col=1)
+            fig.update_yaxes(
+                title_text='Residuals (&sigma;)',
+                showgrid=False,
+                range=list(res_ylim),
+                row=2,
+                col=1,
+            )
             _apply_plotly_layout(fig, height=700)
 
         elif ploter == 'matplotlib':
@@ -918,10 +1429,17 @@ class Plot:
                 ax1.set_ylim(y_range)
             _apply_axes_ticks(ax1, labelbottom=False)
             apply_plt_legend(ax1)
-            ax2.axhline(0, c='grey', lw=0.6, ls='--')
+            ax2.axhspan(-1.0, 1.0, color='0.86', alpha=0.40, lw=0, zorder=0)
+            ax2.axhline(0, c='0.35', lw=0.6, ls='--', zorder=1)
             ax2.set_xlabel('Energy (keV)')
-            ax2.set_ylabel('Sigma')
-            ax2.set_ylim([-3.49, 3.49])
+            ax2.set_ylabel(r'Residuals ($\sigma$)')
+            ax2.set_ylim(res_ylim)
+            if res_ylim[1] <= 3.6:
+                ax2.set_yticks([-2, 0, 2])
+            else:
+                ax2.yaxis.set_major_locator(
+                    mpl.ticker.MaxNLocator(nbins=4, symmetric=True, prune='upper')
+                )
             _apply_axes_ticks(ax2)
 
         return Figure(fig, fig_data, ploter)
@@ -931,7 +1449,10 @@ class Plot:
         """Plot data and model together for a ``Pair``, with residual panel.
 
         The top panel shows observed and model spectra for every data unit;
-        the bottom panel shows residuals in units of sigma.
+        the bottom panel shows residuals in units of sigma. Bins with
+        ``SNR <= 1`` are drawn as approximate 2-sigma Gaussian upper limits
+        at ``max(y, 0) + 2 * y_e``; use ``Data.net_ctsrate_upperlimit`` with
+        ``Pair.conv_rate_to_flux`` for formal flux upper limits.
 
         Args:
             cls: ``Pair`` whose data and model are drawn.
@@ -950,13 +1471,14 @@ class Plot:
         if not isinstance(cls, Pair):
             raise TypeError('cls is not Pair type, cannot call pair method')
         _check_ploter(ploter)
-        quantity, ylabel = _get_style_entry(style, _FIT_STYLES)
+        quantity, ylabel = _get_style_entry(style, _FIT_STYLES, ploter=ploter)
 
         x = cls.data.rsp_chbin_mean
         x_le = [chw / 2 for chw in cls.data.rsp_chbin_width]
         x_he = [chw / 2 for chw in cls.data.rsp_chbin_width]
 
-        if style in _CTS_STYLES:
+        step = style in _CTS_STYLES
+        if step:
             y = getattr(cls.data, f'net_{quantity}')
             y_e = getattr(cls.data, f'net_{quantity}_error')
             mo_y = getattr(cls, f'conv_{quantity}')
@@ -967,7 +1489,7 @@ class Plot:
         res_y = [(oi - mi) / si for oi, mi, si in zip(y, mo_y, y_e, strict=True)]
 
         return Plot._build_fit_figure(
-            cls.data.names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter
+            cls.data.names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter, step=step
         )
 
     @staticmethod
@@ -1056,6 +1578,14 @@ class Plot:
     def infer(cls, ploter='plotly', style='CE', rebin=True, at_par=None):
         """Plot data vs. inferred model (with residuals) from an ``Infer``.
 
+        Bins with ``SNR <= 1`` (``y <= y_e``) are drawn as approximate
+        2-sigma Gaussian upper limits at ``max(y, 0) + 2 * y_e``; use
+        ``Data.net_ctsrate_upperlimit`` (with ``Pair.conv_rate_to_flux``)
+        for formal flux upper limits. Folded count styles (``'CC'``, ``'CE'``)
+        draw step-histogram models on the plotted bins; deconvolved styles
+        (``'NE'``, ``'Fv'``/``'ENE'``, ``'vFv'``/``'EENE'``) draw smooth
+        curves on the un-rebinned (fit-grouped) channels when finer.
+
         Args:
             cls: ``Infer`` or one of its subclasses (``Posterior``,
                 ``Bootstrap``) to visualize.
@@ -1080,13 +1610,14 @@ class Plot:
         if not isinstance(cls, Infer):
             raise TypeError('cls is not Infer type, cannot call infer method')
         _check_ploter(ploter)
-        quantity, ylabel = _get_style_entry(style, _FIT_STYLES)
+        quantity, ylabel = _get_style_entry(style, _FIT_STYLES, ploter=ploter)
 
         replay_ctx = nullcontext()
         if isinstance(cls, (Posterior, Bootstrap)):
             replay_ctx = cls._replay_state(Plot._resolve_at_par_theta(cls, at_par))
 
         re_prefix = 're_' if rebin else ''
+        step = style in _CTS_STYLES
         with replay_ctx:
             x = getattr(cls, f'data_{re_prefix}chbin_mean')
             x_le = [chw / 2 for chw in getattr(cls, f'data_{re_prefix}chbin_width')]
@@ -1095,9 +1626,41 @@ class Plot:
             y_e = getattr(cls, f'data_{re_prefix}{quantity}_error')
             mo_y = getattr(cls, f'model_{re_prefix}{quantity}')
             res_y = getattr(cls, f'{re_prefix}residual')
+            mo_x = mo_x_le = mo_x_he = mo_curve_y = None
+            if rebin and not step:
+                fine_x = cls.data_chbin_mean
+                if any(len(fx) > len(rx) for fx, rx in zip(fine_x, x, strict=True)):
+                    fine_half = [chw / 2 for chw in cls.data_chbin_width]
+                    fine_y = getattr(cls, f'model_{quantity}')
+                    mo_x, mo_x_le, mo_x_he, mo_curve_y = [], [], [], []
+                    for i in range(len(x)):
+                        if len(fine_x[i]) > len(x[i]):
+                            mo_x.append(fine_x[i])
+                            mo_x_le.append(fine_half[i])
+                            mo_x_he.append(fine_half[i])
+                            mo_curve_y.append(fine_y[i])
+                        else:
+                            mo_x.append(x[i])
+                            mo_x_le.append(x_le[i])
+                            mo_x_he.append(x_he[i])
+                            mo_curve_y.append(mo_y[i])
 
         return Plot._build_fit_figure(
-            cls.data_names, x, x_le, x_he, y, y_e, mo_y, res_y, ylabel, ploter
+            cls.data_names,
+            x,
+            x_le,
+            x_he,
+            y,
+            y_e,
+            mo_y,
+            res_y,
+            ylabel,
+            ploter,
+            step=step,
+            mo_x=mo_x,
+            mo_x_le=mo_x_le,
+            mo_x_he=mo_x_he,
+            mo_curve_y=mo_curve_y,
         )
 
     @staticmethod
@@ -1119,7 +1682,7 @@ class Plot:
 
         ndim = len(median)
         title_fmt = '$%.2f_{-%.2f}^{+%.2f}~(%.2f)$'
-        accent = Plot.plt_colors[1]
+        accent = Plot.dark_colors[1]
         marker_size = float(np.sqrt(size))
         # pass zorder only when given: zorder=None would demote the marker below the default
         lift = {} if zorder is None else {'zorder': zorder}
@@ -1213,12 +1776,12 @@ class Plot:
         error = cls.par_error(median)
 
         if ploter == 'plotly':
-            accent = Plot.plt_colors[1]
+            accent = Plot.dark_colors[1]
             fig = corner_plotly(
                 data,
                 bins=30,
                 weights=weights,
-                color=Plot.plt_colors[0],
+                color=Plot.dark_colors[0],
                 smooth1d=2,
                 smooth=2,
                 labels=plabels,
@@ -1286,8 +1849,8 @@ class Plot:
                 mcsample,
                 plabels,
                 shaded=True,
-                contour_colors=[Plot.plt_colors[0]],
-                line_args=[{'color': Plot.plt_colors[0]}],
+                contour_colors=[Plot.dark_colors[0]],
+                line_args=[{'color': Plot.dark_colors[0]}],
             )
             Plot._overlay_mpl(
                 fig.subplots, median, error, truth, y_mark=0.05, lw=0.7, size=10, zorder=10
@@ -1301,7 +1864,7 @@ class Plot:
                 fig = corner.corner(
                     data,
                     bins=30,
-                    color=Plot.plt_colors[0],
+                    color=Plot.dark_colors[0],
                     weights=weights,
                     labels=plabels,
                     show_titles=True,
@@ -1341,8 +1904,8 @@ class ModelPlot:
         model_index: Running count of models added; used for color cycling.
     """
 
-    plt_colors = _PLT_COLORS
-    plotly_colors = _PLOTLY_COLORS
+    dark_colors = _DARK_COLORS
+    light_colors = _LIGHT_COLORS
 
     def __init__(self, ploter='plotly', style='NE', post=False, yrange=None):
         """Initialize the figure for the requested backend and style.
@@ -1365,7 +1928,7 @@ class ModelPlot:
         """
 
         _check_ploter(ploter)
-        _, ylabel = _get_style_entry(style, _MODEL_STYLES)
+        _, ylabel = _get_style_entry(style, _MODEL_STYLES, ploter=ploter)
         if yrange is not None:
             ymin, ymax = (float(value) for value in yrange)
             if not (np.isfinite(ymax) and 0 < ymin < ymax):
@@ -1461,15 +2024,17 @@ class ModelPlot:
             y = getattr(model, quantity)(*args).astype(float)
 
         self.model_index += 1
-        palette = ModelPlot.plotly_colors if self.ploter == 'plotly' else ModelPlot.plt_colors
+        palette = ModelPlot.light_colors if self.ploter == 'plotly' else ModelPlot.dark_colors
         color = palette[self.model_index % len(palette)]
 
         if self.ploter == 'plotly':
+            legend_group = f'{model.expr}_{self.model_index}'
             mo = go.Scatter(
                 x=x,
                 y=y,
                 mode='lines',
                 name=model.expr,
+                legendgroup=legend_group,
                 showlegend=True,
                 line=dict(width=2, color=color),
             )
@@ -1481,6 +2046,7 @@ class ModelPlot:
                     y=y_ci[0],
                     mode='lines',
                     name=f'{model.expr} lower',
+                    legendgroup=legend_group,
                     fill=None,
                     line_color='rgba(0,0,0,0)',
                     showlegend=False,
@@ -1492,10 +2058,11 @@ class ModelPlot:
                     y=y_ci[1],
                     mode='lines',
                     name=f'{model.expr} CI',
+                    legendgroup=legend_group,
                     fill='tonexty',
                     line_color='rgba(0,0,0,0)',
                     fillcolor=_color_to_rgba(color, 0.5),
-                    showlegend=True,
+                    showlegend=False,
                 )
                 self.fig.add_trace(upp)
 
@@ -1507,8 +2074,8 @@ class ModelPlot:
                     y_ci[0],
                     y_ci[1],
                     fc=color,
+                    ec='none',
                     alpha=0.5,
-                    label=f'{model.expr} CI',
                 )
             apply_plt_legend(self.ax)
 
