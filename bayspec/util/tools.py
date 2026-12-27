@@ -286,26 +286,31 @@ class WeakRefSet:
 def get_fingerprint(x):
     """Recursively build a hashable fingerprint of ``x``.
 
-    Used as cache-key material for :func:`memoized`. The output is a
-    nested tuple containing only hashable leaves, so it can be used
-    directly as a ``dict`` key.
+    Used as cache-key material for :func:`memoized` and
+    :func:`memoized_property`. The output is a nested tuple containing
+    only hashable leaves, so it can be used directly as a ``dict`` key.
 
     Handling by type:
-        - ``np.ndarray``: ``(tag, shape, dtype, blake2b(content))``.
+        - ``np.ndarray``: ``(tag, shape, dtype, blake2b(content))`` for
+          numeric/fixed-width buffers (zero-copy when C-contiguous), or
+          element-wise recursion when ``dtype.hasobject`` is true.
           Content hashing means identical buffers hit the cache and
           in-place modifications correctly invalidate it.
+        - ``np.void``: recursed field-wise for structured scalars, else
+          tagged raw bytes.
+        - ``bool`` / ``np.bool_``: tagged, so ``True`` and ``1`` (equal
+          and equally hashed) give different fingerprints.
+        - Scalar ``NaN`` (``float`` / ``np.floating``): tagged as
+          ``('float_nan',)`` so identical ``NaN`` keys match.
         - ``list`` / ``tuple``: recursed element-wise; the container
           type is preserved in the tag so a list and a tuple with the
           same items produce different fingerprints. A flat sequence of
-          plain ``int``/``float``/``str`` scalars (the common parameter
-          value tuple) skips the recursion and gives the same result.
+          non-``NaN`` plain scalars skips recursion and gives the same
+          result.
         - ``set`` / ``frozenset``: recursed element-wise into a
           ``frozenset``, so element order does not matter.
         - ``dict``: recursed key- and value-wise into a ``frozenset`` of
           pairs, so insertion order and mixed key types do not matter.
-        - ``bool`` / ``np.bool_``: tagged, so ``True`` and ``1`` (equal and
-          equally hashed) give different fingerprints and a validated
-          ``True`` cannot let ``1`` skip validation.
         - Anything else: returned as-is. The caller is responsible for
           ensuring it is hashable; unhashable values will raise when
           the fingerprint is used as a key.
@@ -319,26 +324,51 @@ def get_fingerprint(x):
     """
 
     if isinstance(x, np.ndarray):
+        if x.dtype.hasobject:
+            return (
+                'ndarray_obj',
+                x.shape,
+                x.dtype,
+                tuple(get_fingerprint(elem) for elem in x.flat),
+            )
+
+        buf = x if x.flags.c_contiguous else np.ascontiguousarray(x)
+
         return (
             'ndarray',
             x.shape,
-            x.dtype.str,
-            hashlib.blake2b(x.tobytes(), digest_size=16).digest(),
+            x.dtype,
+            hashlib.blake2b(buf, digest_size=16).digest(),
         )
 
-    if isinstance(x, (list, tuple)):
-        if all(type(i) in _PLAIN_SCALAR_TYPES for i in x):
-            return (type(x).__name__, tuple(x))
-        return (type(x).__name__, tuple(get_fingerprint(i) for i in x))
-
-    if isinstance(x, (set, frozenset)):
-        return (type(x).__name__, frozenset(get_fingerprint(i) for i in x))
-
-    if isinstance(x, dict):
-        return ('dict', frozenset((get_fingerprint(k), get_fingerprint(v)) for k, v in x.items()))
+    if isinstance(x, np.void):
+        if x.dtype.names:
+            return (
+                'np_void',
+                x.dtype,
+                tuple(get_fingerprint(x[name]) for name in x.dtype.names),
+            )
+        return ('np_void', x.dtype, bytes(x))
 
     if isinstance(x, (bool, np.bool_)):
         return ('bool', bool(x))
+
+    if isinstance(x, (float, np.floating)) and np.isnan(x):
+        return ('float_nan',)
+
+    if isinstance(x, (list, tuple)):
+        if all(type(elem) in _PLAIN_SCALAR_TYPES and (elem == elem) for elem in x):
+            return (type(x).__name__, tuple(x))
+        return (type(x).__name__, tuple(get_fingerprint(elem) for elem in x))
+
+    if isinstance(x, (set, frozenset)):
+        return (type(x).__name__, frozenset(get_fingerprint(elem) for elem in x))
+
+    if isinstance(x, dict):
+        return (
+            'dict',
+            frozenset((get_fingerprint(k), get_fingerprint(v)) for k, v in x.items()),
+        )
 
     return x
 
@@ -380,6 +410,7 @@ def memoized(func):
 
         if fingerprint in cache:
             cache.move_to_end(fingerprint)
+
             return cache[fingerprint]
 
         result = func(self, *args, **kwargs)
@@ -393,16 +424,24 @@ def memoized(func):
     return wrapper
 
 
-def clear_memoized(obj):
-    """Drop every :func:`memoized` cache from ``obj``.
+def clear_memoized(obj, *names):
+    """Drop :func:`memoized` caches from ``obj``.
 
     Args:
         obj: Instance whose caches should be cleared.
+        *names: Method names to clear; clears every memoized method when
+            empty.
     """
 
-    for attr in list(vars(obj).keys()):
-        if attr.startswith(_MEMOIZED_PREFIX):
-            delattr(obj, attr)
+    if names:
+        for name in names:
+            attr = f'{_MEMOIZED_PREFIX}{name}'
+            if hasattr(obj, attr):
+                delattr(obj, attr)
+    else:
+        for attr in list(vars(obj).keys()):
+            if attr.startswith(_MEMOIZED_PREFIX):
+                delattr(obj, attr)
 
 
 def memoized_property(dep_getter=None):
@@ -416,8 +455,6 @@ def memoized_property(dep_getter=None):
     :func:`get_fingerprint` (numpy arrays are content-hashed by BLAKE2b
     along with shape and dtype). When the fingerprint differs from the
     last observed one, the cache is invalidated and the method is re-run.
-    A scalar ``NaN`` dependency never equals itself, so it re-runs on every
-    access.
 
     Cache state lives on the instance as ``_cached_<name>`` and
     ``_cached_dep_<name>``; drop it with :func:`clear_memoized_property`.
@@ -596,13 +633,13 @@ def _leggauss_cached(n):
     return np.polynomial.legendre.leggauss(n)
 
 
-def _is_real_scalar(val):
+def _is_real_scalar(value):
     """Return ``True`` for finite real numeric scalars (excluding booleans)."""
 
     return (
-        isinstance(val, (int, float, np.integer, np.floating))
-        and not isinstance(val, (bool, np.bool_))
-        and np.isfinite(val)
+        isinstance(value, (int, float, np.integer, np.floating))
+        and not isinstance(value, (bool, np.bool_))
+        and bool(np.isfinite(value))
     )
 
 
@@ -641,6 +678,7 @@ def validate_scalar(
         raise ValueError(f'unsupported scalar dtype {dtype!r}; expected bool, int, or float')
     if not isinstance(allow_none, (bool, np.bool_)):
         raise ValueError(f"flag 'allow_none' must be bool, got {allow_none!r}")
+
     bounds = (
         ('gt', gt, operator.gt, '>'),
         ('ge', ge, operator.ge, '>='),
@@ -656,6 +694,7 @@ def validate_scalar(
     if dtype is bool:
         if not isinstance(value, (bool, np.bool_)):
             raise ValueError(f"'{name}' must be bool, got {value!r}")
+
         return bool(value)
 
     if dtype is int:

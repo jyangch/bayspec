@@ -2,15 +2,16 @@
 
 Adapted from ``gv_significance`` (Giacomo Vianello, 2018, BSD 3-Clause,
 https://github.com/giacomov/gv_significance) and the corresponding
-Vianello 2018 ApJS (https://doi.org/10.3847/1538-4365/aab780) and Li &
-Ma (1983) formulations. ``pgsig`` treats the background as Gaussian;
-``ppsig`` dispatches to Li & Ma, Vianello eq. 7, or Vianello eq. 9
-based on the systematic-uncertainty inputs.
+Vianello (2018) ApJS (https://doi.org/10.3847/1538-4365/aab780) and
+Li & Ma (1983) ApJ 272, 317 formulations. ``pgsig`` treats the
+background as Gaussian; ``ppsig`` dispatches to Li & Ma, symmetric
+Vianello eq. 7, or exact Vianello eq. 9 based on the systematic
+uncertainty inputs. ``pgsig_inv`` and ``ppsig_inv`` invert the two
+forward significance functions.
 """
 
 import numpy as np
 import scipy.optimize
-from scipy.special import xlogy
 
 __all__ = ['pgsig', 'pgsig_inv', 'ppsig', 'ppsig_inv']
 
@@ -42,6 +43,49 @@ def _broadcast_to_n(value, n_arr, name):
         raise ValueError(msg) from None
 
 
+def _poisson_kl_u(rel_diff):
+    """Evaluate ``u - log(1 + u) >= 0`` without cancellation for small ``|u|``."""
+
+    kl_vals = np.empty_like(rel_diff, dtype=float)
+    small = np.abs(rel_diff) < 1e-4
+    if np.any(small):
+        small_diff = rel_diff[small]
+        kl_vals[small] = (
+            small_diff
+            * small_diff
+            * (0.5 - small_diff / 3.0 + small_diff * small_diff * 0.25 - small_diff**3 * 0.2)
+        )
+    large = ~small
+    if np.any(large):
+        large_diff = rel_diff[large]
+        kl_vals[large] = large_diff - np.log1p(large_diff)
+
+    return kl_vals
+
+
+def _poisson_kl_scalar(obs, mu):
+    """Evaluate single-point Poisson KL ``obs * log(obs / mu) + mu - obs >= 0``."""
+
+    if obs == 0.0:
+        return float(mu)
+    if mu <= 0.0:
+        return float('inf')
+
+    rel_diff = (mu - obs) / obs
+
+    if abs(rel_diff) < 1e-4:
+        return (
+            obs
+            * rel_diff
+            * rel_diff
+            * (0.5 - rel_diff / 3.0 + rel_diff * rel_diff * 0.25 - rel_diff**3 * 0.2)
+        )
+    if abs(rel_diff) < 0.5:
+        return obs * (rel_diff - np.log1p(rel_diff))
+
+    return obs * (np.log(obs) - np.log(mu)) + (mu - obs)
+
+
 def pgsig(n, b, sigma):
     """Compute the Gaussian-background detection significance.
 
@@ -52,22 +96,21 @@ def pgsig(n, b, sigma):
 
     Args:
         n: Observed counts; scalar or array.
-        b: Background expectation; scalar or same shape as ``n``.
-        sigma: Background uncertainty; broadcasts against ``n``.
+        b: Background expectation; scalar or broadcastable to ``n``.
+        sigma: Background uncertainty; scalar or broadcastable to ``n``.
 
     Returns:
         Signed significance (``z`` score); negative when ``n < b``.
 
     Raises:
         ValueError: If any input is not finite, ``n`` is negative,
-            ``sigma`` is not positive, or ``b`` or ``sigma`` does not broadcast
-            to the shape of ``n``. A negative ``b`` is accepted, since a
-            fitted Gaussian background can dip below zero.
+            ``sigma`` is not positive, or ``b`` or ``sigma`` does not
+            broadcast to the shape of ``n``. A negative ``b`` is accepted,
+            since a fitted Gaussian background can dip below zero.
     """
 
     n_ = np.array(n, dtype=float, ndmin=1)
     b_ = _broadcast_to_n(b, n_, 'b')
-
     sigma_ = _broadcast_to_n(sigma, n_, 'sigma')
 
     if not all(np.all(np.isfinite(arr)) for arr in (n_, b_, sigma_)):
@@ -77,83 +120,180 @@ def pgsig(n, b, sigma):
     if np.any(sigma_ <= 0):
         raise ValueError(f'sigma must be positive, got {sigma_.min()}')
 
-    sign = np.where(n_ >= b_, 1, -1)
+    sign = np.where(n_ >= b_, 1.0, -1.0)
 
-    # positive root of B**2 - d*B - n*sigma**2 = 0, written without cancellation
-    d = b_ - sigma_**2
-    disc = np.hypot(d, 2 * np.sqrt(n_) * sigma_)
-    small = np.divide(2 * n_ * sigma_**2, disc - d, out=np.zeros_like(n_), where=d < 0)
-    B0_mle = np.where(d >= 0, 0.5 * (d + disc), small)
+    # compute B0_mle without catastrophic cancellation when b - sigma^2 < 0
+    diff = b_ - sigma_**2
+    disc = np.hypot(diff, 2.0 * np.sqrt(n_) * sigma_)
+    b0_mle = np.where(
+        diff >= 0.0,
+        0.5 * (diff + disc),
+        np.divide(
+            2.0 * n_ * sigma_**2,
+            disc - diff,
+            out=np.zeros_like(n_),
+            where=(diff < 0.0) & (n_ > 0.0),
+        ),
+    )
+    b0_mle = np.clip(b0_mle, 0.0, None)
 
-    ratio = np.divide(n_, B0_mle, out=np.ones_like(n_), where=n_ > 0)
-    half_ts = xlogy(n_, ratio) + (b_ - B0_mle) ** 2 / (2 * sigma_**2) + B0_mle - n_
+    # evaluate Poisson KL term n * log(n / B0) + B0 - n separately from the
+    # Gaussian term so large n does not cancel small (b - B0)^2 / (2 sigma^2);
+    # use u - log1p(u) only near n == B0 to avoid log1p(-1) collapse when B0 << n
+    poisson_kl = np.where(n_ == 0.0, b0_mle, 0.0)
+    pos = n_ > 0.0
+    if np.any(pos):
+        n_pos = n_[pos]
+        b0_pos = b0_mle[pos]
+        pos_b0 = b0_pos > 0.0
+        kl_pos = np.full_like(n_pos, np.inf)
+        if np.any(pos_b0):
+            n_eval = n_pos[pos_b0]
+            b0_eval = b0_pos[pos_b0]
+            rel_diff = (b0_eval - n_eval) / n_eval
+            near = np.abs(rel_diff) < 0.5
+            kl_eval = np.empty_like(n_eval)
+            if np.any(near):
+                kl_eval[near] = n_eval[near] * _poisson_kl_u(rel_diff[near])
+            far = ~near
+            if np.any(far):
+                kl_eval[far] = n_eval[far] * (np.log(n_eval[far]) - np.log(b0_eval[far])) + (
+                    b0_eval[far] - n_eval[far]
+                )
+            kl_pos[pos_b0] = kl_eval
+        poisson_kl[pos] = kl_pos
 
-    return np.squeeze(np.sqrt(np.maximum(2 * half_ts, 0.0)) * sign)
+    gauss_term = (b_ - b0_mle) ** 2 / (2.0 * sigma_**2)
+    log_lr = poisson_kl + gauss_term
+    result = np.sqrt(2.0 * np.maximum(log_lr, 0.0)) * sign
+
+    return np.squeeze(result)
 
 
 def _li_and_ma(n_, b_, alpha):
-    """Return the Li & Ma (1983) significance for array inputs."""
+    """Evaluate unsigned Li & Ma (1983) Eq. 17 significance with cancellation protection."""
 
-    n_ += 1e-25
-    b_ += 1e-25
+    total = n_ + b_
+    sig_vals = np.zeros_like(n_, dtype=float)
+    nonzero_mask = total > 0.0
+    if np.any(nonzero_mask):
+        n_nz = n_[nonzero_mask]
+        b_nz = b_[nonzero_mask]
+        alpha_nz = alpha[nonzero_mask]
+        total_nz = total[nonzero_mask]
 
-    n_plus_b = n_ + b_
-    ap1 = alpha + 1
+        delta = n_nz - alpha_nz * b_nz
+        near = np.abs(delta) < 0.5 * np.minimum(alpha_nz, 1.0) * total_nz
+        lr_nz = np.zeros_like(n_nz)
 
-    res = n_ * np.log(ap1 / alpha * (n_ / n_plus_b))
+        # near n == alpha * b, decompose L = delta^2 / (alpha * (n + b)) - n * g(x1) - b * g(x2)
+        # with g(x) = x - log1p(x) to avoid catastrophic cancellation at large counts
+        if np.any(near):
+            n_near = n_nz[near]
+            b_near = b_nz[near]
+            alpha_near = alpha_nz[near]
+            total_near = total_nz[near]
+            delta_near = delta[near]
+            x1 = delta_near / (alpha_near * total_near)
+            x2 = -delta_near / total_near
+            lr_nz[near] = (
+                (delta_near * delta_near) / (alpha_near * total_near)
+                - n_near * _poisson_kl_u(x1)
+                - b_near * _poisson_kl_u(x2)
+            )
 
-    res += b_ * np.log(ap1 * (b_ / n_plus_b))
+        far = ~near
+        if np.any(far):
+            n_far = n_nz[far]
+            b_far = b_nz[far]
+            alpha_far = alpha_nz[far]
+            total_far = total_nz[far]
+            alpha_plus_1 = alpha_far + 1.0
+            term = np.zeros_like(n_far)
+            pos_n = n_far > 0.0
+            if np.any(pos_n):
+                term[pos_n] += n_far[pos_n] * np.log(
+                    (alpha_plus_1[pos_n] / alpha_far[pos_n]) * (n_far[pos_n] / total_far[pos_n])
+                )
+            pos_b = b_far > 0.0
+            if np.any(pos_b):
+                term[pos_b] += b_far[pos_b] * np.log(
+                    alpha_plus_1[pos_b] * (b_far[pos_b] / total_far[pos_b])
+                )
+            lr_nz[far] = term
 
-    return np.sqrt(np.maximum(2 * res, 0.0))
+        sig_vals[nonzero_mask] = np.sqrt(2.0 * np.maximum(lr_nz, 0.0))
+
+    return sig_vals
 
 
-def _likelihood_with_sys(o, b, a, s, k, B, M):
-    """Log-likelihood for the Vianello 2018 eq. 9 model with a systematic term.
+def _calc_profile_ts(n_, b_, alpha, sigma):
+    """Compute exact Vianello (2018) Eq. 9 LRT statistic via cubic roots and KL decomposition."""
 
-    Returns a large negative number in unphysical regions so that
-    :func:`scipy.optimize.minimize` steers away.
-    """
-
-    if M + a * B <= 0 or k + 1 <= 0 or B <= 0:
-        return -1000
-
-    Ba = B * a
-    Bak = B * a * k
-
-    res = -Bak - Ba - B - M + xlogy(b, B) - k**2 / (2 * s**2) + xlogy(o, Bak + Ba + M)
-
-    return res
-
-
-def _get_TS_by_numerical_optimization(n_, b_, alpha, sigma):
-    """Return the likelihood-ratio test statistic for Vianello 2018 eq. 9.
-
-    Uses the paper's closed-form ``B_mle`` to reduce the null-hypothesis
-    optimization to a single variable ``kk``, then computes
-    ``TS = 2 * (logL_H0 - logL_H1)``. With no counts in either region both
-    hypotheses fit ``B = M = 0`` exactly, so ``TS`` is 0.
-    """
-
-    if n_ == 0 and b_ == 0:
+    if n_ == 0.0 and b_ == 0.0:
         return 0.0
 
-    def wrapper(kk):
-        return -1 * _likelihood_with_sys(
-            n_, b_, alpha, sigma, kk, B=(b_ + n_) / (alpha * kk + alpha + 1), M=0
+    # profile null LRT half-TS in terms of u = k + 1 > 0 with B_mle(u) = (n + b) / (alpha * u + 1):
+    # half_TS(u) = KL(n || mu_n(u)) + KL(b || mu_b(u)) + (u - 1)^2 / (2 * sigma^2) >= 0;
+    # stationary points satisfy alpha*u^3 + (1 - alpha)*u^2 + (alpha*b*sigma^2 - 1)*u - n*sigma^2 = 0
+    total = n_ + b_
+    sigma_sq = sigma * sigma
+    inv_sigma_sq = 1.0 / sigma_sq
+    c3 = alpha
+    c2 = 1.0 - alpha
+    c1 = alpha * b_ * sigma_sq - 1.0
+    c0 = -n_ * sigma_sq
+
+    def calc_half_ts(scale_u):
+        denom = alpha * scale_u + 1.0
+        mu_b = total / denom
+        mu_n = alpha * scale_u * mu_b
+
+        return (
+            _poisson_kl_scalar(n_, mu_n)
+            + _poisson_kl_scalar(b_, mu_b)
+            + 0.5 * (scale_u - 1.0) ** 2 * inv_sigma_sq
         )
 
-    res = scipy.optimize.minimize(wrapper, [0.0], tol=1e-3)
+    candidates = [1.0]
+    min_half_ts = calc_half_ts(1.0)
 
-    h0_mlike_value = res['fun']
+    if n_ == 0.0:
+        # exact continuous u -> 0+ boundary limit when n == 0
+        min_half_ts = min(min_half_ts, 0.5 * inv_sigma_sq)
+        roots = np.roots([c3, c2, c1])
+    else:
+        roots = np.roots([c3, c2, c1, c0])
+        # asymptotic small-root seed prevents precision loss when c1 >> |c0|
+        if c1 > 0.0 and -c0 < c1:
+            candidates.append(-c0 / c1)
 
-    h1_mlike_value = -(xlogy(b_, b_) - b_ + xlogy(n_, n_) - n_)
+    for root in roots:
+        if abs(root.imag) <= 1e-7 * max(1.0, abs(root.real)) and root.real > 0.0:
+            candidates.append(float(root.real))
 
-    TS = 2 * (h0_mlike_value - h1_mlike_value)
+    for init_u in candidates:
+        scale_u = init_u
+        for _ in range(8):
+            poly_val = ((c3 * scale_u + c2) * scale_u + c1) * scale_u + c0
+            deriv = (3.0 * c3 * scale_u + 2.0 * c2) * scale_u + c1
+            if deriv == 0.0:
+                break
+            next_u = scale_u - poly_val / deriv
+            if not np.isfinite(next_u) or next_u <= 0.0:
+                break
+            next_poly_val = ((c3 * next_u + c2) * next_u + c1) * next_u + c0
+            if abs(next_poly_val) > abs(poly_val):
+                break
+            scale_u = next_u
+            if abs(next_poly_val) <= 1e-15 * max(1.0, abs(c1 * scale_u), abs(c0)):
+                break
+        min_half_ts = min(min_half_ts, calc_half_ts(scale_u))
 
-    return TS
+    return max(2.0 * min_half_ts, 0.0)
 
 
-_get_TS_by_numerical_optimization_v = np.vectorize(_get_TS_by_numerical_optimization)
+_calc_profile_ts_vec = np.vectorize(_calc_profile_ts, otypes=[float])
 
 
 def ppsig(n, b, alpha, sigma=0, k=0):
@@ -161,41 +301,41 @@ def ppsig(n, b, alpha, sigma=0, k=0):
 
     Dispatches per-element among three formulations:
 
-    - Both ``sigma == 0`` and ``k == 0``: classic Li & Ma (1983).
-    - ``sigma > 0``: Vianello 2018 eq. 9, assuming a Gaussian systematic
-      with standard deviation ``sigma``; takes precedence, so ``k`` is
-      ignored.
-    - ``k > 0`` with ``sigma == 0``: Vianello 2018 eq. 7, treating ``k`` as
-      an upper bound on the fractional systematic uncertainty.
+    - Both ``sigma == 0`` and ``k == 0``: classic Li & Ma (1983) Eq. 17.
+    - ``k > 0`` with ``sigma == 0``: symmetric Vianello (2018) Eq. 7,
+      treating ``k`` as an upper bound on the fractional systematic
+      uncertainty; returns ``0`` inside
+      ``[alpha * max(1 - k, 0) * b, alpha * (1 + k) * b]``.
+    - ``sigma > 0`` with ``k == 0``: exact Vianello (2018) Eq. 9,
+      assuming a Gaussian systematic with standard deviation ``sigma``.
 
     Args:
         n: Observed counts; scalar or array.
-        b: Expected background counts under the null; scalar or same shape
-            as ``n``.
+        b: Expected background counts under the null; scalar or
+            broadcastable to ``n``.
         alpha: Ratio of source to background observation efficiencies;
-            scalar or same shape as ``n``.
-        sigma: Gaussian systematic standard deviation; scalar or matching ``n``.
+            scalar or broadcastable to ``n``.
+        sigma: Gaussian systematic standard deviation; scalar or
+            broadcastable to ``n``.
         k: Upper bound on fractional systematic uncertainty; scalar or
-            matching ``n``.
+            broadcastable to ``n``.
 
     Returns:
         Signed significance (``z`` score) for each element; negative when
         ``n < alpha * b``.
 
     Raises:
-        ValueError: If any input is not finite, ``n`` or ``b`` is negative,
-            ``alpha`` is not positive, ``sigma`` or ``k`` is negative, or
-            ``b``, ``alpha``, ``sigma`` or ``k`` does not broadcast to the
+        ValueError: If any input is not finite, ``n`` or ``b`` is
+            negative, ``alpha`` is not positive, ``sigma`` or ``k`` is
+            negative, both ``k > 0`` and ``sigma > 0`` are set on the
+            same element, or any parameter does not broadcast to the
             shape of ``n``.
     """
 
     n_ = np.array(n, dtype=float, ndmin=1)
     b_ = _broadcast_to_n(b, n_, 'b')
-
     k_ = _broadcast_to_n(k, n_, 'k')
-
     sigma_ = _broadcast_to_n(sigma, n_, 'sigma')
-
     alpha_ = _broadcast_to_n(alpha, n_, 'alpha')
 
     if not all(np.all(np.isfinite(arr)) for arr in (n_, b_, alpha_, sigma_, k_)):
@@ -210,28 +350,35 @@ def ppsig(n, b, alpha, sigma=0, k=0):
         raise ValueError(f'sigma must be non-negative, got {sigma_.min()}')
     if np.any(k_ < 0):
         raise ValueError(f'k must be non-negative, got {k_.min()}')
+    if np.any((k_ > 0) & (sigma_ > 0)):
+        raise ValueError('cannot specify both k > 0 and sigma > 0')
 
-    sign = np.where(n_ >= alpha_ * b_, 1, -1)
-
-    res = np.zeros(n_.shape, dtype=float)
+    sign = np.where(n_ >= alpha_ * b_, 1.0, -1.0)
+    unsigned_sig = np.zeros(n_.shape, dtype=float)
 
     idx_lima = (sigma_ == 0) & (k_ == 0)
+    if np.any(idx_lima):
+        unsigned_sig[idx_lima] = _li_and_ma(n_[idx_lima], b_[idx_lima], alpha_[idx_lima])
 
-    res[idx_lima] = _li_and_ma(n_[idx_lima], b_[idx_lima], alpha_[idx_lima])
-
-    idx_eq7 = (k_ > 0) & (sigma_ == 0)
-    res[idx_eq7] = _li_and_ma(n_[idx_eq7], b_[idx_eq7], alpha_[idx_eq7] * (k_[idx_eq7] + 1))
-
-    idx_eq9 = sigma_ > 0
-
-    if np.any(idx_eq9):
-        TS = _get_TS_by_numerical_optimization_v(
-            n_[idx_eq9], b_[idx_eq9], alpha_[idx_eq9], sigma_[idx_eq9]
+    # bounded fractional systematic uncertainty (Vianello 2018, Eq. 7):
+    # zero inside [alpha * max(1 - k, 0) * b, alpha * (1 + k) * b], Li & Ma outside
+    idx_eq7_hi = (k_ > 0) & (n_ > alpha_ * (1.0 + k_) * b_)
+    if np.any(idx_eq7_hi):
+        unsigned_sig[idx_eq7_hi] = _li_and_ma(
+            n_[idx_eq7_hi], b_[idx_eq7_hi], alpha_[idx_eq7_hi] * (1.0 + k_[idx_eq7_hi])
+        )
+    idx_eq7_lo = (k_ > 0) & (k_ < 1.0) & (n_ < alpha_ * (1.0 - k_) * b_)
+    if np.any(idx_eq7_lo):
+        unsigned_sig[idx_eq7_lo] = _li_and_ma(
+            n_[idx_eq7_lo], b_[idx_eq7_lo], alpha_[idx_eq7_lo] * (1.0 - k_[idx_eq7_lo])
         )
 
-        res[idx_eq9] = np.sqrt(np.maximum(TS, 0.0))
+    idx_eq9 = sigma_ > 0
+    if np.any(idx_eq9):
+        ts_vals = _calc_profile_ts_vec(n_[idx_eq9], b_[idx_eq9], alpha_[idx_eq9], sigma_[idx_eq9])
+        unsigned_sig[idx_eq9] = np.sqrt(np.maximum(ts_vals, 0.0))
 
-    return np.squeeze(sign * res)
+    return np.squeeze(sign * unsigned_sig)
 
 
 def _solve_inverse_scalar(forward, sig, zero_point, negative_upper=None):
@@ -242,13 +389,12 @@ def _solve_inverse_scalar(forward, sig, zero_point, negative_upper=None):
 
     if sig < 0:
         upper = zero_point if negative_upper is None else negative_upper
-        upper_is_zero = negative_upper is None
 
         if upper <= 0:
             raise ValueError(f'sig={sig} is not reachable for non-negative counts')
 
         lower_value = forward(0.0)
-        upper_value = 0.0 if upper_is_zero else forward(upper)
+        upper_value = 0.0 if negative_upper is None else forward(upper)
 
         if sig < lower_value or sig > upper_value:
             raise ValueError(f'sig={sig} is not reachable on the low-count branch')
@@ -259,10 +405,11 @@ def _solve_inverse_scalar(forward, sig, zero_point, negative_upper=None):
             return upper, (0.0, upper)
 
         root = scipy.optimize.brentq(
-            lambda n: -sig if upper_is_zero and n == upper else forward(n) - sig,
+            lambda n: -sig if n == upper and upper_value == 0.0 else forward(n) - sig,
             0.0,
             upper,
         )
+
         return root, (0.0, upper)
 
     lower = zero_point
@@ -281,6 +428,7 @@ def _solve_inverse_scalar(forward, sig, zero_point, negative_upper=None):
         lower,
         upper,
     )
+
     return root, (lower, None)
 
 
@@ -381,13 +529,15 @@ def _ppsig_inv_scalar(sig, b, alpha, sigma, k, integer):
         raise ValueError('sigma must be non-negative')
     if k < 0:
         raise ValueError('k must be non-negative')
+    if k > 0 and sigma > 0:
+        raise ValueError('cannot specify both k > 0 and sigma > 0')
 
     def forward(n):
         return float(ppsig(n, b, alpha, sigma=sigma, k=k))
 
     if sigma == 0 and k > 0:
-        zero_point = alpha * (1 + k) * b
-        negative_upper = np.nextafter(alpha * b, 0.0)
+        zero_point = alpha * (1.0 + k) * b
+        negative_upper = alpha * (1.0 - k) * b if k < 1.0 else 0.0
     else:
         zero_point = alpha * b
         negative_upper = None
@@ -406,10 +556,10 @@ def ppsig_inv(sig, b, alpha, sigma=0, k=0, integer=False):
     """Invert :func:`ppsig` to obtain the observed source-region counts.
 
     The inverse follows the same Li & Ma / Vianello dispatch as :func:`ppsig`.
-    For Vianello eq. 7 (``k > 0`` and ``sigma == 0``), positive targets use
-    the high-count branch beginning at ``alpha * (1 + k) * b`` and negative
-    targets use the low-count branch below ``alpha * b``. Targets in the gap
-    introduced by the existing signed eq. 7 definition are rejected.
+    For symmetric Vianello eq. 7 (``k > 0`` and ``sigma == 0``), positive
+    targets (and ``sig == 0``) use the high-count branch beginning at
+    ``alpha * (1 + k) * b`` and negative targets use the low-count branch
+    below ``alpha * (1 - k) * b`` (unreachable when ``k >= 1``).
 
     Args:
         sig: Target signed significance; scalar or array.

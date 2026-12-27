@@ -81,10 +81,12 @@ target on the selected branch::
    gaussian_count = pgsig_inv(5, b=10, sigma=2)
    poisson_count = ppsig_inv(5, b=20, alpha=0.5, integer=True)
 
-For the bounded-systematic form (Vianello 2018 eq. 7), positive targets use
-the high-count branch beginning at ``alpha * (1 + k) * b``.  Negative targets
-use the low-count branch below ``alpha * b``; targets in the discontinuity
-between those branches are not reachable and raise ``ValueError``.
+For the symmetric bounded-systematic form (Vianello 2018 eq. 7, ``k > 0`` and
+``sigma == 0``), counts inside ``[alpha * max(1 - k, 0) * b, alpha * (1 + k) * b]``
+have zero significance.  Non-negative targets use the high-count branch
+beginning at ``alpha * (1 + k) * b``; negative targets use the continuous
+low-count branch below ``alpha * (1 - k) * b`` and raise ``ValueError`` when
+``k >= 1`` or below the ``n = 0`` floor.
 
 .. automodule:: bayspec.util.significance
    :members:
