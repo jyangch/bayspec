@@ -32,66 +32,6 @@ from .bayes import BayesInfer
 from .infer import Infer
 from .maxlike import MaxLikeFit
 
-_ANALYZER_LOCKS = WeakKeyDictionary()
-_ANALYZER_LOCKS_GUARD = threading.Lock()
-
-
-def _preserve_external_attr(val, memo):
-    """Deepcopy ``val`` when supported, or share external non-bayspec handles as-is."""
-
-    if id(val) in memo or val is None or isinstance(val, (int, float, bool, str, bytes)):
-        return
-    mod = getattr(type(val), '__module__', '') or ''
-    if mod.startswith('bayspec.') or isinstance(val, (dict, list, tuple, set)):
-        return
-    try:
-        memo[id(val)] = copy.deepcopy(val, memo)
-    except (TypeError, copy.Error):
-        memo[id(val)] = val
-
-
-def _share_data_arrays(obj, memo):
-    """Share every ndarray on ``obj`` (direct or in a list/tuple) via ``memo``."""
-
-    for val in vars(obj).values():
-        for item in val if isinstance(val, (list, tuple)) else (val,):
-            if isinstance(item, np.ndarray):
-                memo[id(item)] = item
-
-
-def _clone_infer_snapshot(infer):
-    """Clone ``infer`` into an isolated snapshot while sharing read-only data arrays.
-
-    The data layer replaces its arrays (inputs and cached properties) wholesale and never writes
-    into them, so every array held by a ``Data``, its units, or their components is shared.
-    """
-
-    memo = {}
-    for key, val in infer.__dict__.items():
-        if key in ('mcmc_chain', 'posterior_sample', 'bootstrap_sample') or isinstance(
-            val, types.ModuleType
-        ):
-            memo[id(val)] = val
-        else:
-            _preserve_external_attr(val, memo)
-
-    for md in infer.Model:
-        for mo in md.mdicts.values():
-            for val in vars(mo).values():
-                _preserve_external_attr(val, memo)
-
-    for data in infer.Data:
-        _share_data_arrays(data, memo)
-        for unit in data.data.values():
-            _share_data_arrays(unit, memo)
-            for comp in vars(unit).values():
-                if type(comp).__module__.startswith('bayspec.data.'):
-                    _share_data_arrays(comp, memo)
-                    if hasattr(comp, '_balrog_drm'):
-                        _preserve_external_attr(comp._balrog_drm, memo)
-
-    return copy.deepcopy(infer, memo)
-
 
 class SampleAnalyzer(Infer):
     """Wrap an :class:`Infer` with posterior-/bootstrap-driven summary views.
@@ -131,6 +71,8 @@ class SampleAnalyzer(Infer):
         }
     )
     _IC_SCALES = ('log', 'negative_log', 'deviance')
+    _ANALYZER_LOCKS = WeakKeyDictionary()
+    _ANALYZER_LOCKS_GUARD = threading.Lock()
 
     def __init__(self, infer):
         """Absorb ``infer`` and populate the free-parameter posteriors.
@@ -304,11 +246,12 @@ class SampleAnalyzer(Infer):
     def _get_lock(self):
         """Return a per-analyzer re-entrant lock stored outside ``__dict__``."""
 
-        with _ANALYZER_LOCKS_GUARD:
-            lock = _ANALYZER_LOCKS.get(self)
+        with SampleAnalyzer._ANALYZER_LOCKS_GUARD:
+            lock = SampleAnalyzer._ANALYZER_LOCKS.get(self)
             if lock is None:
                 lock = threading.RLock()
-                _ANALYZER_LOCKS[self] = lock
+                SampleAnalyzer._ANALYZER_LOCKS[self] = lock
+
             return lock
 
     def _sync_live_rebin(self):
@@ -356,11 +299,69 @@ class SampleAnalyzer(Infer):
         with self._replay_state(theta=self.par_best):
             self._stat_snapshot = OrderedDict((k, list(v)) for k, v in self.all_stat.items())
 
+    @staticmethod
+    def _preserve_external_attr(val, memo):
+        """Deepcopy ``val`` when supported, or share external non-bayspec handles as-is."""
+
+        if id(val) in memo or val is None or isinstance(val, (int, float, bool, str, bytes)):
+            return
+        mod = getattr(type(val), '__module__', '') or ''
+        if mod.startswith('bayspec.') or isinstance(val, (dict, list, tuple, set)):
+            return
+        try:
+            memo[id(val)] = copy.deepcopy(val, memo)
+        except (TypeError, copy.Error):
+            memo[id(val)] = val
+
+    @staticmethod
+    def _share_data_arrays(obj, memo):
+        """Share every ndarray on ``obj`` (direct or in a list/tuple) via ``memo``."""
+
+        for val in vars(obj).values():
+            for item in val if isinstance(val, (list, tuple)) else (val,):
+                if isinstance(item, np.ndarray):
+                    memo[id(item)] = item
+
+    @classmethod
+    def _clone_infer_snapshot(cls, infer):
+        """Clone ``infer`` into an isolated snapshot while sharing read-only data arrays.
+
+        The data layer replaces its arrays (inputs and cached properties) wholesale and never
+        writes into them, so every array held by a ``Data``, its units, or their components is
+        shared.
+        """
+
+        memo = {}
+        for key, val in infer.__dict__.items():
+            if key in ('mcmc_chain', 'posterior_sample', 'bootstrap_sample') or isinstance(
+                val, types.ModuleType
+            ):
+                memo[id(val)] = val
+            else:
+                cls._preserve_external_attr(val, memo)
+
+        for md in infer.Model:
+            for mo in md.mdicts.values():
+                for val in vars(mo).values():
+                    cls._preserve_external_attr(val, memo)
+
+        for data in infer.Data:
+            cls._share_data_arrays(data, memo)
+            for unit in data.data.values():
+                cls._share_data_arrays(unit, memo)
+                for comp in vars(unit).values():
+                    if type(comp).__module__.startswith('bayspec.data.'):
+                        cls._share_data_arrays(comp, memo)
+                        if hasattr(comp, '_balrog_drm'):
+                            cls._preserve_external_attr(comp._balrog_drm, memo)
+
+        return copy.deepcopy(infer, memo)
+
     def _capture_snapshot(self):
         """Detach an isolated evaluation clone from ``self._infer`` and freeze summaries."""
 
         source_infer = self._infer
-        eval_infer = _clone_infer_snapshot(source_infer)
+        eval_infer = SampleAnalyzer._clone_infer_snapshot(source_infer)
         self._install_eval_clone(eval_infer, source_infer)
         self._capture_stat_snapshot()
 
@@ -506,7 +507,7 @@ class SampleAnalyzer(Infer):
             snap_theta = self.par_truth if hasattr(self, '_allot_truth') else self.par_best
             try:
                 self.at_par(snap_theta)
-                eval_infer = _clone_infer_snapshot(live_infer)
+                eval_infer = SampleAnalyzer._clone_infer_snapshot(live_infer)
             finally:
                 self.at_par(live_vals)
             self._install_eval_clone(eval_infer, live_infer, copy_posts=False)
