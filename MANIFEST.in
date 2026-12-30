@@ -1,0 +1,15 @@
+include LICENSE README.md pyproject.toml setup.py
+include bayspec/docs/xsect/*.fits
+include bayspec/docs/xsect/*.npz
+include bayspec/session/skill/*.md
+include bayspec/session/skill/references/*.md
+
+prune tests
+prune .github
+prune docs
+prune examples
+prune .superpowers
+prune bayspec/docs/katu
+prune bayspec/docs/zxhsync
+
+global-exclude .DS_Store *.py[cod] __pycache__

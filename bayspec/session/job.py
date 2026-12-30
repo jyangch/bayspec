@@ -141,7 +141,7 @@ def read_raw_status(job_dir):
 def now_iso():
     """Return the current UTC time as an ISO-8601 string."""
 
-    return datetime.now(timezone.utc).isoformat(timespec='seconds')  # noqa: UP017
+    return datetime.now(timezone.utc).isoformat(timespec='seconds')
 
 
 @contextlib.contextmanager
@@ -213,7 +213,7 @@ def _elapsed_seconds_since(stamp):
 
     if stamp is None:
         return float('inf')
-    elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(stamp)  # noqa: UP017
+    elapsed = datetime.now(timezone.utc) - datetime.fromisoformat(stamp)
 
     return elapsed.total_seconds()
 

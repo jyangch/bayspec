@@ -1,87 +1,99 @@
-# Ignore Python bytecode cache directories
+# Python bytecode, caches, and compiled extensions
 __pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.ruff_cache/
+.mypy_cache/
+.pytype/
+.cache/
 
-# Ignore copilot instructions files
-.github/
-
-# Ignore Visual Studio Code directories and settings
-.vscode/
-
-# Ignore JetBrains IDE project files
-.idea/
-
-# Environment variables file
+# Virtual environments and environment secrets
 .env
-
-# Python virtual environments
+.env.*
+!.env.example
 venv/
-env/
 .venv/
+env/
+ENV/
 .pyenv/
 
-# Byte-compiled Python files
-*.py[cod]
-
-# Log files
-*.log
-
-# Jupyter Notebook checkpoints
-.ipynb_checkpoints/
-
-# macOS Finder metadata files
-.DS_Store
-
-# macOS resource fork files
-.AppleDouble
-.LSOverride
-
-# Icon file
-Icon?
-
-# Thumbnails
-._*
-
-# Files that might appear on external disk drives
-.Spotlight-V100
-.Trashes
-
-# macOS-specific temp files
-*.swp
-
-# distribute files
-*.egg-info/
+# Packaging and distribution
 build/
 dist/
+sdist/
+wheels/
+*.egg-info/
+*.egg
+.eggs/
+MANIFEST
 
-# cache files
+# Testing, coverage, and local test artifacts
 .pytest_cache/
-.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.tox/
+.nox/
+tests/.pytest_cache_runtime/
+/tests/mcp/accept_fresh_install.py
 
-# test files
-tests/
+# Jupyter notebooks
+.ipynb_checkpoints/
 
-# Local pgstat_marg documentation
-/docs/pgstat_marginal_zh.md
-/docs/pgstat_marginal_zh.tex
+# Logs and HEASoft temporaries
+*.log
+pfiles/
 
-# private models
-bayspec/docs/katu/
-bayspec/docs/zxhsync/
+# IDE and editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.project
+.pydevproject
 
-# Local documentation
+# OS metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db
+Desktop.ini
+
+# Local documentation and Sphinx builds
 /docs/build/
 /docs/_build/
 /docs/**/.doctrees/
 /docs/design/
+/docs/superpowers/
 /docs/docstring-standard.md
 /docs/zenodo-archive.md
-/docs/superpowers/
+/docs/pgstat_marginal_zh.md
+/docs/pgstat_marginal_zh.tex
 
-# AI agent collaboration files
+# Local private model assets
+/bayspec/docs/katu/
+/bayspec/docs/zxhsync/
+
+# AI assistant and collaboration files (keep .github/workflows/ tracked)
+.github/copilot-instructions.md
+.github/instructions/
+.claude/
+.codex/
+.gemini/
+.gemini_worktree
+.cursor/
 /AGENTS.md
 /AGENT_LOG.md
 /AGENT_LOG_ARCHIVE.md
 /CLAUDE.md
 /read_peer_chat.py
-/.licenses/
 /.superpowers/
+/.licenses/

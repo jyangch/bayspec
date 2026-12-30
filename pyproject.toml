@@ -1,15 +1,20 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [tool.ruff]
 line-length = 100
 indent-width = 4
-target-version = "py312"
+target-version = "py310"
 extend-include = ["*.ipynb"]
 extend-exclude = [
     ".venv",
     "venv",
     "build",
     "dist",
-    "migrations",
     "__pycache__",
+    "bayspec/docs/katu",
+    "bayspec/docs/zxhsync",
 ]
 
 [tool.ruff.format]
@@ -22,10 +27,11 @@ line-ending = "auto"
 select = ["E", "W", "F", "I", "UP", "B", "SIM", "RUF"]
 ignore = ["E501", "RUF001", "RUF002", "RUF003"]
 fixable = ["ALL"]
-unfixable = ["F841", "F601", "F811", "B006",  "RUF100"]
+unfixable = ["F841", "F601", "F811", "B006", "RUF100"]
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401", "I001"]
+"bayspec/infer/analyzer.py" = ["RUF012"]
 "tests/**/*.py" = ["B011"]
 "**/conftest.py" = ["F401"]
 "*.ipynb" = ["E402", "E501", "F401", "F403", "F405", "F811", "T201", "B018"]
@@ -33,7 +39,18 @@ unfixable = ["F841", "F601", "F811", "B006",  "RUF100"]
 [tool.ruff.lint.isort]
 combine-as-imports = true
 force-sort-within-sections = true
+known-first-party = ["bayspec", "_test_support"]
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
-markers = ["slow: tests that build wheels or install packages"]
+pythonpath = [".", "tests"]
+addopts = "--strict-markers"
+markers = [
+    "sampler: tests exercising optional pure-pip sampler backends",
+    "multinest: tests requiring the native MultiNest shared library",
+    "xspec: tests requiring xspec_models_cxc with initialized HEASoft models",
+    "astromodels: tests requiring optional astromodels (and ebltable)",
+    "heasoft: tests requiring external HEASoft CLI tools (e.g. ftgrouppha)",
+    "mcp: tests requiring the optional mcp extra (MCP SDK and anyio)",
+    "anyio: async tests driven by the anyio pytest plugin",
+    "slow: tests that build distributions or run long end-to-end checks",
+]

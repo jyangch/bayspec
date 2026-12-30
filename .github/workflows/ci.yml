@@ -1,0 +1,237 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out source (v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python (v7.1.0)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+
+      - name: Install Ruff
+        run: python -m pip install --upgrade pip && python -m pip install ruff==0.17.8
+
+      - name: Lint and format check
+        run: |
+          ruff check bayspec tests setup.py
+          ruff format --check bayspec tests setup.py
+
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.12']
+
+    steps:
+      - name: Check out source (v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python (v7.1.0)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install build setuptools wheel
+
+      - name: Build and verify wheel, sdist, and base install
+        env:
+          MPLBACKEND: Agg
+        run: |
+          work_dir=$(mktemp -d "$RUNNER_TEMP/bayspec-pkg.XXXXXXXX")
+          trap 'rm -rf "$work_dir"' EXIT
+
+          python -m build --wheel --sdist --no-isolation --outdir "$work_dir" .
+          python -m venv "$work_dir/venv"
+          "$work_dir/venv/bin/python" -m pip install --upgrade pip
+          "$work_dir/venv/bin/python" -m pip install "$work_dir"/*.whl pytest mpmath
+
+          cd "$work_dir"
+          "$work_dir/venv/bin/python" -I - <<'PY'
+          import os
+          from pathlib import Path
+          import sys
+          import tarfile
+          import zipfile
+
+          import numpy as np
+
+          import bayspec
+          from bayspec import Data, DataUnit, MaxLikeFit
+          from bayspec.data.response import Response
+          from bayspec.data.spectrum import Source
+          from bayspec.model.local import cpl, pl, tbabs, uzsync
+
+          source = Path(os.environ['GITHUB_WORKSPACE']) / 'bayspec'
+          installed = Path(bayspec.__file__).resolve().parent
+          assert installed.is_relative_to(Path(sys.prefix).resolve()), installed
+
+          (wheel,) = Path.cwd().glob('bayspec-*.whl')
+          (sdist,) = Path.cwd().glob('bayspec-*.tar.gz')
+
+          forbidden_parts = {'tests', '.github', 'examples', 'docs', '.superpowers', '.DS_Store'}
+          forbidden_prefixes = ('bayspec/docs/katu/', 'bayspec/docs/zxhsync/')
+
+          xsect_assets = sorted((source / 'docs' / 'xsect').glob('*.fits')) + sorted(
+              (source / 'docs' / 'xsect').glob('*.npz')
+          )
+          skill_assets = sorted((source / 'session' / 'skill').rglob('*.md'))
+          assert len(xsect_assets) == 12, len(xsect_assets)
+          assert len(skill_assets) >= 7, len(skill_assets)
+          assets = xsect_assets + skill_assets
+
+          with zipfile.ZipFile(wheel) as archive:
+              wheel_names = set(archive.namelist())
+              for name in wheel_names:
+                  parts = Path(name).parts
+                  assert not (forbidden_parts - {'docs'}).intersection(parts), name
+                  assert not name.startswith(('docs/', *forbidden_prefixes)), name
+              for asset in assets:
+                  rel = asset.relative_to(source).as_posix()
+                  expected = asset.read_bytes()
+                  assert archive.read(f'bayspec/{rel}') == expected, rel
+                  assert (installed / rel).read_bytes() == expected, rel
+              dist_info = next(
+                  n.split('/')[0] for n in wheel_names if n.endswith('.dist-info/METADATA')
+              )
+              entry_points = archive.read(f'{dist_info}/entry_points.txt').decode()
+              metadata = archive.read(f'{dist_info}/METADATA').decode()
+              assert 'bayspec-mcp = bayspec.mcp.cli:main' in entry_points
+              assert 'Provides-Extra: mcp' in metadata
+
+          with tarfile.open(sdist) as archive:
+              sdist_members = {
+                  m.name.split('/', 1)[1]: m for m in archive.getmembers() if '/' in m.name
+              }
+              for name in sdist_members:
+                  parts = Path(name).parts
+                  assert not (forbidden_parts - {'docs'}).intersection(parts), name
+                  assert not name.startswith(('docs/', *forbidden_prefixes)), name
+              for asset in assets:
+                  rel = asset.relative_to(source).as_posix()
+                  member = sdist_members[f'bayspec/{rel}']
+                  assert archive.extractfile(member).read() == asset.read_bytes(), rel
+
+          grid = np.array([1.0, 10.0, 100.0])
+          assert np.all(np.isfinite((tbabs() * cpl()).func(grid)))
+          assert np.all(np.isfinite(uzsync().func(grid, np.ones_like(grid))))
+
+          bins = np.column_stack((np.arange(1.0, 5.0), np.arange(2.0, 6.0)))
+          counts = np.array([100.0, 102.0, 98.0, 100.0])
+          unit = DataUnit(
+              Source(counts, np.sqrt(counts), 10.0),
+              rsp=Response(bins, bins, np.eye(4) * 10.0),
+              stat='pstat',
+          )
+          model = pl()
+          model.params[r'$\alpha$'].frozen_at(0.0)
+          boot = MaxLikeFit([(Data([('toy', unit)]), model)]).iminuit(savepath=None)
+          assert np.isfinite(boot.max_loglike)
+          PY
+
+          "$work_dir/venv/bin/bayspec-mcp" --version
+          "$work_dir/venv/bin/bayspec-mcp" export-skill "$work_dir/exported-skill"
+          test -f "$work_dir/exported-skill/bayspec/SKILL.md"
+
+          "$work_dir/venv/bin/python" -m pytest \
+            -c "$GITHUB_WORKSPACE/pyproject.toml" \
+            -o "pythonpath=$GITHUB_WORKSPACE/tests" \
+            -q -rs -m "not slow" "$GITHUB_WORKSPACE/tests"
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.10', '3.12']
+
+    steps:
+      - name: Check out source (v7.0.1)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python (v7.1.0)
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package with optional Python extras and test tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[all]" pytest mpmath ruff==0.17.8 build setuptools wheel
+
+      - name: Run full pure-Python test suite
+        env:
+          MPLBACKEND: Agg
+        run: python -m pytest -q -rs -m "not slow"
+
+      - name: Verify installed bayspec-mcp CLI and stdio handshake
+        env:
+          MPLBACKEND: Agg
+        run: |
+          work_dir=$(mktemp -d "$RUNNER_TEMP/bayspec-mcp.XXXXXXXX")
+          trap 'rm -rf "$work_dir"' EXIT
+
+          python -m pip wheel --no-deps --no-build-isolation -w "$work_dir" .
+          python -m venv "$work_dir/venv"
+          cd "$work_dir"
+          wheel=$(ls "$work_dir"/bayspec-*.whl)
+          venv/bin/python -m pip install --upgrade pip
+          venv/bin/python -m pip install "${wheel}[mcp]"
+
+          venv/bin/bayspec-mcp --version
+          venv/bin/bayspec-mcp export-skill "$work_dir/skill"
+          test -f "$work_dir/skill/bayspec/SKILL.md"
+
+          venv/bin/python -I - "$work_dir/venv/bin/bayspec-mcp" "$work_dir" <<'PY'
+          from pathlib import Path
+          import sys
+
+          import anyio
+          from mcp import ClientSession, StdioServerParameters
+          from mcp.client.stdio import stdio_client
+
+          import bayspec
+
+          installed = Path(bayspec.__file__).resolve().parent
+          assert installed.is_relative_to(Path(sys.prefix).resolve()), installed
+
+          cli, root = sys.argv[1], sys.argv[2]
+
+          async def main():
+              params = StdioServerParameters(command=cli, args=['--root-dir', root])
+              with anyio.fail_after(60):
+                  async with (
+                      stdio_client(params) as (read, write),
+                      ClientSession(read, write) as session,
+                  ):
+                      await session.initialize()
+                      tools = (await session.list_tools()).tools
+                      assert len(tools) == 31, len(tools)
+
+          anyio.run(main)
+          PY
