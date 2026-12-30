@@ -1,5 +1,7 @@
 """Tests for sampling plan creation, sampler recommendation, and planning guards."""
 
+import ctypes
+import ctypes.util
 from importlib.metadata import version
 import json
 import os
@@ -158,6 +160,38 @@ def test_replanning_same_name_replaces_unstarted_plan(me_cpl_session):
 
 def test_capabilities_use_sampler_names():
     assert set(Session.capabilities()['samplers']) == set(fitting.SAMPLERS)
+
+
+def test_installed_samplers_silent_when_linux_multinest_library_missing(monkeypatch, capfd):
+    for name in [k for k in sys.modules if k == 'pymultinest' or k.startswith('pymultinest.')]:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(sys, 'platform', 'linux')
+
+    def _missing_lib(libname):
+        raise OSError(f'{libname}: cannot open shared object file: No such file or directory')
+
+    monkeypatch.setattr(ctypes.cdll, 'LoadLibrary', _missing_lib)
+
+    installed = fitting.installed_samplers()
+    captured = capfd.readouterr()
+
+    assert installed['multinest'] is False
+    assert captured.out == ''
+    assert captured.err == ''
+
+
+def test_installed_samplers_rejects_macos_null_multinest_handle(monkeypatch, capfd):
+    for name in [k for k in sys.modules if k == 'pymultinest' or k.startswith('pymultinest.')]:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    monkeypatch.setattr(ctypes.util, 'find_library', lambda _name: None)
+
+    installed = fitting.installed_samplers()
+    captured = capfd.readouterr()
+
+    assert installed['multinest'] is False
+    assert captured.out == ''
+    assert captured.err == ''
 
 
 def test_recommend_reason_matches_choice():

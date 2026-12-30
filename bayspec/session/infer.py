@@ -6,11 +6,14 @@ Sampling itself runs in a worker process (``worker.py``); this module only
 validates settings, times the likelihood and recommends a sampler.
 """
 
+import ctypes
+import ctypes.util
 import importlib.util
 import inspect
 import json
 import math
 import os
+import sys
 import time
 from types import MappingProxyType
 
@@ -67,24 +70,59 @@ def _read_sampler_defaults():
 SAMPLER_DEFAULTS = _read_sampler_defaults()
 
 
+def _is_multinest_available():
+    """Return whether ``pymultinest`` and its native MultiNest library are usable.
+
+    Probes the shared library via ``ctypes`` before importing ``pymultinest``
+    so a missing native library neither prints PyMultiNest's stdout error
+    banner nor calls ``sys.exit(1)``, and avoids the macOS ``LoadLibrary(None)``
+    false positive when ``find_library('multinest')`` returns ``None``.
+    """
+
+    pmn_run = sys.modules.get('pymultinest.run')
+    if pmn_run is not None:
+        lib = getattr(pmn_run, 'lib', None)
+
+        return lib is not None and hasattr(lib, 'run')
+
+    try:
+        has_pkg = importlib.util.find_spec('pymultinest') is not None
+    except (ImportError, ValueError):
+        return False
+
+    if not has_pkg:
+        return False
+
+    if sys.platform == 'darwin':
+        lib_path = ctypes.util.find_library('multinest')
+        if not lib_path:
+            return False
+    elif sys.platform in ('win32', 'cygwin'):
+        lib_path = 'libmultinest.dll'
+    else:
+        lib_path = 'libmultinest.so'
+
+    try:
+        lib = ctypes.cdll.LoadLibrary(lib_path)
+    except OSError:
+        return False
+
+    return hasattr(lib, 'run')
+
+
 def installed_samplers():
     """Return ``{sampler: installed}`` for the five bayspec samplers.
 
-    MultiNest counts as installed only when ``pymultinest`` imports, since it
-    also needs the compiled MultiNest library.
+    MultiNest counts as installed only when ``pymultinest`` and its native
+    MultiNest shared library are both available.
     """
 
     installed = {}
     for sampler, module in SAMPLER_MODULES.items():
-        if sampler != 'multinest':
+        if sampler == 'multinest':
+            installed[sampler] = _is_multinest_available()
+        else:
             installed[sampler] = importlib.util.find_spec(module) is not None
-            continue
-        try:
-            import pymultinest  # noqa: F401
-
-            installed[sampler] = True
-        except (ImportError, OSError, SystemExit):
-            installed[sampler] = False
 
     return installed
 

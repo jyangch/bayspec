@@ -4,7 +4,6 @@ import importlib
 import importlib.util
 import os
 import shutil
-import sys
 
 import pytest
 
@@ -91,15 +90,9 @@ def require_xspec():
 def has_multinest():
     """Return whether ``pymultinest`` and its native ``libmultinest`` library are usable."""
 
-    try:
-        importlib.import_module('pymultinest')
-    except (ImportError, OSError, SystemExit):
-        return False
+    from bayspec.session.infer import _is_multinest_available
 
-    pmn_run = sys.modules.get('pymultinest.run')
-    lib = getattr(pmn_run, 'lib', None)
-
-    return lib is not None and hasattr(lib, 'run')
+    return _is_multinest_available()
 
 
 def require_multinest():
@@ -108,7 +101,7 @@ def require_multinest():
     if not has_multinest():
         pytest.skip('native MultiNest shared library is not available')
 
-    return sys.modules['pymultinest']
+    return importlib.import_module('pymultinest')
 
 
 def require_astromodels():
